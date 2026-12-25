@@ -1,7 +1,7 @@
 {
   "name": "@ferrum/engine",
-  "version": "2.0.0",
-  "description": "Photorealistic WebGPU-first HDR 3D engine powered by a zero-dependency Rust WebAssembly SoA, animation, skinning & glTF 2.0 kernel.",
+  "version": "2.1.0",
+  "description": "Photorealistic WebGPU-first HDR 3D engine with Rust WASM SoA, 3D rigid-body physics, 500k+ GPU Compute particles, glTF 2.0/Draco animation & drop-in Three.js compatibility.",
   "type": "module",
   "license": "MIT",
   "sideEffects": false,
@@ -11,6 +11,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./three": {
+      "types": "./dist/compat/three.d.ts",
+      "import": "./dist/compat/three.js"
     },
     "./ferrum.wasm": "./dist/ferrum.wasm"
   },

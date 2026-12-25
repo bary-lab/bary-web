@@ -13,6 +13,7 @@ import {
   SHADOW_STATIC_WGSL,
   SKY_WGSL,
 } from './renderer/shaders.js';
+import * as THREE_COMPAT from './compat/three.js';
 import { PerspectiveCamera } from './scene/camera.js';
 import { LightRig } from './scene/lights.js';
 import { MATERIAL_FLOATS, MaterialTable } from './scene/material.js';
@@ -273,12 +274,46 @@ describe('@ferrum/engine 2.0 core + real WASM integration', () => {
     expect(err.code).toBe('WEBGPU_UNSUPPORTED');
   });
 
-  it('exposes 2.0.0 version and throws typed FerrumWebGPUError when WebGPU is unavailable', async () => {
-    expect(FERRUM_VERSION).toBe('2.0.0');
+  it('exposes 2.1.0 version and throws typed FerrumWebGPUError when WebGPU is unavailable', async () => {
+    expect(FERRUM_VERSION).toBe('2.1.0');
     await expect(createEngine({ canvas: {} as HTMLCanvasElement })).rejects.toMatchObject({
       name: 'FerrumWebGPUError',
       code: 'WEBGPU_UNSUPPORTED',
     });
+  });
+
+  it('steps built-in Rust 3D rigid-body physics and exposes @ferrum/engine/three compatibility classes', async () => {
+    const module = await loadFerrumWasm();
+    const world = new WasmWorld(module, 64);
+    world.setPhysicsBounds(0, 20);
+    const e0 = world.spawn(0, 0, 0.5);
+    const e1 = world.spawn(0, 0, 0.5);
+    world.addPhysicsBody(e0, [-0.5, 2.0, 0], [4, 0, 0], 0.5, 1.0, 0.8);
+    world.addPhysicsBody(e1, [0.5, 2.0, 0], [-4, 0, 0], 0.5, 1.0, 0.8);
+    expect(world.physicsBodyCount).toBe(2);
+    for (let i = 0; i < 10; i++) {
+      world.stepPhysics(0.016);
+      world.step();
+    }
+    world.applyPhysicsExplosion([0, 0, 0], 10, 20);
+    world.stepPhysics(0.016);
+    world.step();
+    const mats = world.matricesView();
+    expect(Number.isFinite(mats[12])).toBe(true);
+    world.dispose();
+
+    // Verify @ferrum/engine/three drop-in scene graph ergonomics
+    const scene = new THREE_COMPAT.Scene();
+    const cam = new THREE_COMPAT.PerspectiveCamera(50, 16 / 9, 0.1, 200);
+    cam.position.set(0, 5, 10);
+    cam.lookAt(0, 0, 0);
+    const geo = new THREE_COMPAT.BoxGeometry(1, 1, 1);
+    const mat = new THREE_COMPAT.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.8, roughness: 0.2 });
+    const mesh = new THREE_COMPAT.Mesh(geo, mat);
+    mesh.position.set(1, 2, 3);
+    scene.add(mesh);
+    expect(scene.children.length).toBe(1);
+    expect(mesh.position.y).toBe(2);
   });
 
   it('uses no WGSL reserved keywords as identifiers across all shaders', () => {

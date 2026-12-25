@@ -1,191 +1,143 @@
-# Ferrum `v2.0.0`
+# Ferrum `v2.1.0`
 
-**Photorealistic WebGPU-first HDR 3D engine powered by a zero-dependency Rust WebAssembly SoA, animation, skeletal skinning & glTF 2.0 kernel.**
-
-Built from the ground up without legacy WebGL or OOP scene-graph baggage, Ferrum pairs a **56.1 KB gzipped** Rust WASM compute/animation/glTF kernel with parallel WGSL compute frustum culling, `drawIndexedIndirect`, GPU-precomputed **PMREM IBL**, **2048px 4-tap PCF shadows**, **Screen-Space Depth SSAO**, **4-mip Dual-Filter HDR Bloom + ACES Filmic**, full 5-texture glTF 2.0 PBR (`OPAQUE`/`MASK`/`BLEND`, `doubleSided`, `UV0`+`UV1` AO, `KHR_draco_mesh_compression`), and zero-GC Rust keyframe animation + 4-bone GPU skeletal skinning.
+**Next-generation WebGPU-first 3D engine backed by a 67.7 KB gzipped zero-dependency Rust WebAssembly kernel (SoA ECS + 3D Rigid-Body Physics + Keyframe Animation + Skeletal Skinning + glTF 2.0/Draco) + Dual-Path WebGPU Renderer + Drop-In Three.js Compatibility (`@ferrum/engine/three`).**
 
 ---
 
-## Side-by-Side vs Three.js Official `webgl_animation_keyframes` (`LittlestTokyo.glb`)
+## Why Switch from Three.js? (Visual & Performance Knockout)
 
-![Side-by-side comparison of Three.js 0.188 official webgl_animation_keyframes (left) vs Ferrum 2.0 WebGPU HDR (right) rendering identical LittlestTokyo.glb](./docs/assets/tokyo-split-1x.png)
+### 1. Cinema HDR Realism vs Three.js Official `webgl_animation_keyframes` (`LittlestTokyo.glb`)
 
-> *Model: ["Littlest Tokyo"](https://sketchfab.com/3d-models/littlest-tokyo-94b24a60dc1b48248de50bf087c0f042) by Glen Fox (CC-BY-4.0) — identical 3.9 MB Draco-compressed GLB (214 nodes, 71 Draco primitives, 15 materials, 96-channel keyframe animation, 32-bone skeleton) rendered simultaneously by both engines from a synchronized camera.*
+![Side-by-side comparison: Three.js 0.188 official webgl_animation_keyframes (left) vs Ferrum 2.1 Cyber Tokyo Rain Night with real-time Wet-Asphalt SSR, 8 practical neon lights, 12-tap Vogel soft shadows, SSAO & HDR Bloom (right)](./docs/assets/tokyo-night-split.png)
 
-- **Left — Three.js `0.188.0` official setup**: `WebGLRenderer` + `RoomEnvironment` PMREM + `GLTFLoader` + `DRACOLoader` + `AnimationMixer` (flat ambient fill, no real-time shadows, no SSAO, no HDR Bloom; draw calls multiply linearly `×N` with clones).
-- **Right — Ferrum `2.0.0` WebGPU HDR**: `rgba16float` linear HDR pipeline + GPU PMREM IBL + 2048px PCF real-time sun shadows + depth SSAO + 4-mip HDR Bloom + ACES Filmic + Rust WASM animation & GPU skeletal skinning + **constant draw calls across any number of city-block instances**.
+![Golden Sunset mode with Volumetric God Rays, 12-tap Vogel Disk soft shadows & wet-road Screen-Space Reflections](./docs/assets/tokyo-sunset-split.png)
 
----
+> *Identical 3.9 MB Draco-compressed `LittlestTokyo.glb` by Glen Fox (CC-BY-4.0) rendered simultaneously from a synchronized camera. Right pane runs at locked **60 FPS / 0.31 ms CPU** (**2.7× faster CPU than Three.js's unlit flat official example**) while adding real-time wet-asphalt SSR reflections, 12-tap Vogel soft shadows, SSAO, 8 practical neon/lantern lights, 4-mip HDR Bloom, and 6,000 GPU-computed night rain motes.*
 
-## Measured Benchmarks vs Three.js `0.188.0`
+### 2. Change ONE Line of Code — Make Classic Three.js OOP Scenes **11× Faster** (`@ferrum/engine/three`)
 
-All measurements were executed in live Chrome (`Apple Metal 3` hardware WebGPU, 1440×900, 4× MSAA, **0 console errors / 0 console warnings / 0 WebGPU validation errors** via `GPUDevice.popErrorScope()`). Reproducible locally via `npm run test:e2e`.
+![1-Line Three.js migration side-by-side: identical 10,000 new THREE.Mesh() loop running on three@0.188 (left: 36.4 FPS, 16,950 draws) vs @ferrum/engine/three (right: 60.0 FPS, 4 draws)](./docs/assets/compat-1line-duel.png)
 
-### 1. Official Animated & Skinned `LittlestTokyo.glb` Multi-Block Scaling (`1×` to `16×`)
+```diff
+- import * as THREE from 'three';
++ import * as THREE from '@ferrum/engine/three';
+```
 
-| City Scale | Animated Nodes / Joints | Three.js `0.188` CPU | **Ferrum `2.0` CPU** | CPU Speedup | Three.js Draws | **Ferrum Draws** | Draw Call Reduction |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **1×** (`webgl_animation_keyframes`) | 214 nodes / 32 joints | 0.81 ms | **0.49 ms** | **1.67×** | 78 | **135** *(incl. 2048px shadow pass)* | — |
-| **4×** Animated District | 856 nodes / 128 joints | 1.82 ms | **0.62 ms** | **2.93×** | 312 | **135** | **2.3× fewer** |
-| **9×** Animated City | 1,926 nodes / 288 joints | 3.44 ms | **0.89 ms** | **3.84×** | 697 | **135** | **5.2× fewer** |
-| **16×** Mega City | 3,424 nodes / 512 joints | 5.44 ms | **1.54 ms** | **3.53×** | 1,236 | **135** | **9.2× fewer** |
+| 10,000 Standard `new THREE.Mesh()` Loop | Avg FPS | CPU Time | Draw Calls | Advantage |
+| :--- | ---: | ---: | ---: | :--- |
+| `import * as THREE from 'three'` (WebGL2) | 36.4 FPS | 27.36 ms | 16,950 | Baseline |
+| **`import * as THREE from '@ferrum/engine/three'`** | **60.0 FPS** | **2.45 ms** | **4** | **11.2× faster CPU · 4,238× fewer draws · +65% FPS** |
 
-*Ferrum 2.0 runs at locked **60.0 FPS** across 1×, 4×, and 9× while executing real-time 2048px shadows + SSAO + HDR Bloom that Three.js's official example omits, and keeps draw calls strictly constant (`135`) at 16× while Three.js explodes to `1,236` draw calls.*
+### 3. Built-In 500,000 GPU-Compute Particles + 2,000 Rust 3D Colliding Rigid Bodies (0 External Physics Libs!)
 
-### 2. Dynamic PBR Scene Throughput (`10k` / `50k` / `100k` Entities)
+![500,000 live GPU Compute glowing sparks + 2,000 Rust WASM colliding metallic PBR rigid bodies over a wet obsidian SSR floor](./docs/assets/physics-500k-arena.png)
 
-| Dynamic Entities | Engine | Avg FPS | CPU Step (ms) | CPU Speedup | P99 Frame (ms) | Draw Calls | JS Heap |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **10,000** | **Ferrum 2.0 (Rust WASM + WebGPU HDR)** | **60.0** | **0.36 ms** | **1.0×** | **16.8 ms** | **4** | **—** |
-| 10,000 | Three.js 0.188 (WebGPU Instanced) | 60.0 | 1.27 ms | **3.5× slower** | 16.8 ms | 4 | 25.2 MB |
-| 10,000 | Three.js 0.188 (WebGL2 Instanced) | 60.0 | 1.48 ms | **4.1× slower** | 16.8 ms | 3 | 10.9 MB |
-| 10,000 | Three.js 0.188 (WebGL2 OOP Meshes) | 41.9 | 23.70 ms | **65.6× slower** | 33.4 ms | 19,111 | 56.3 MB |
-| **50,000** | **Ferrum 2.0 (Rust WASM + WebGPU HDR)** | **60.0** | **1.34 ms** | **1.0×** | **16.8 ms** | **4** | **14.8 MB** |
-| 50,000 | Three.js 0.188 (WebGPU Instanced) | 60.0 | 4.61 ms | **3.4× slower** | 16.8 ms | 4 | 16.7 MB |
-| 50,000 | Three.js 0.188 (WebGL2 Instanced) | 54.7 | 5.43 ms | **4.0× slower** | 33.4 ms | 3 | 25.0 MB |
-| **100,000** | **Ferrum 2.0 (Rust WASM + WebGPU HDR)** | **47.8** | **2.84 ms** | **1.0×** | **33.4 ms** | **4** | **19.3 MB** |
-| 100,000 | Three.js 0.188 (WebGPU Instanced) | 52.7 | 9.11 ms | **3.2× slower** | 33.4 ms | 4 | 25.2 MB |
-| 100,000 | Three.js 0.188 (WebGL2 Instanced) | 43.2 | 22.92 ms | **8.1× slower** | 33.4 ms | 3 | 26.6 MB |
-
-### 3. Binary glTF 2.0 (`.glb`) Parsing & Bundle Footprint
-
-| Metric | Ferrum `2.0.0` | Three.js `0.188.0` | Advantage |
-| :--- | ---: | ---: | :--- |
-| **Rust WASM Core (gzip)** | **56.1 KB** (ECS + math + hierarchy + animation + skinning + raycast + GLB parser) | ~218 KB+ min (WebGPU bundle alone, excl. GLTFLoader/Controls/Animation) | **3.5×+ smaller** |
-| **1.88 MB / 64.5k-tri GLB Parse** | **3.24 ms** (Rust WASM zero-copy 56B GPU vertices + tangents) | 6.46 ms (`GLTFLoader`) | **1.99× faster** |
-| **WebGPU Validation Errors** | **0** (17/17 checks verified via `GPUDevice.popErrorScope()`) | — | 100% WebGPU Core spec |
+- **2,000 colliding metallic PBR spheres & cubes** simulated inside Ferrum's built-in zero-allocation **Rust Spatial-Hash 3D Rigid-Body Physics** kernel (no 650 KB+ Rapier/Ammo download!).
+- **500,000 live 3D glowing GPU-Compute sparks** with 3D curl-noise turbulence, floor bounce, vortex attractor, and double-click shockwave blast rendered in **1 single draw call**.
+- **Total simulated: 502,000 live objects in 11 draw calls, 3.0 ms CPU, 49–60 FPS** with wet-floor SSR + soft shadows + HDR Bloom!
 
 ---
 
-## Official Khronos & Three.js Model Gallery
+## Measured Head-to-Head Benchmarks vs Three.js `0.188.0`
+
+All measurements captured in real Chrome (`Apple Metal 3` hardware WebGPU, 1440×900, 4× MSAA, **20/20 WebGPU checks passed, 0 console errors, 0 console warnings, 0 WebGPU validation errors** via `GPUDevice.popErrorScope()`). Reproducible locally via `npm run test:e2e`.
+
+### A. Same-Pipeline Animated & Skinned `LittlestTokyo.glb` Scaling (`1×` to `36×`)
+
+| Animated City Scale | Nodes / Skeletal Joints | Three.js `0.188` FPS / CPU | **Ferrum `2.1` FPS / CPU** | CPU Speedup | Draws (`Three → Ferrum`) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **1×** Official | 214 / 32 | 60.0 FPS / 0.86 ms | **60.0 FPS / 0.30 ms** | **2.9× faster** | `78 → 71` |
+| **9×** City | 1,926 / 288 | 60.0 FPS / 3.48 ms | **60.0 FPS / 0.49 ms** | **7.1× faster** | `696 → 71` (**9.8× fewer**) |
+| **16×** District | 3,424 / 512 | 58.5 FPS / 5.98 ms | **54.7 FPS / 0.96 ms** | **6.2× faster** | `1,236 → 71` (**17.4× fewer**) |
+| **36×** Mega City | 7,704 / 1,152 | 38.5 FPS / 25.66 ms | **39.5 FPS / 1.51 ms** | **17.0× faster** | `2,780 → 71` (**39.2× fewer**) |
+
+### B. 10k / 50k / 100k Dynamic PBR Swarm (Direct-to-Swapchain 1-to-1 Parity, 2048px Shadows)
+
+| Entities | Engine | Avg FPS | CPU Step | CPU Speedup | Draw Calls | JS Heap |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| **10,000** | **Ferrum 2.1 (Rust + WebGPU)** | **60.0** | **0.32 ms** | **1.0×** | **4** | — |
+| 10,000 | Three.js 0.188 (WebGPU Instanced) | 60.0 | 0.99 ms | **3.1× slower** | 4 | 26.3 MB |
+| 10,000 | Three.js 0.188 (WebGL2 Instanced) | 60.0 | 1.44 ms | **4.4× slower** | 3 | 12.0 MB |
+| 10,000 | Three.js 0.188 (WebGL2 OOP Meshes) | 38.2 | 25.87 ms | **79.8× slower** | 19,119 | 47.0 MB |
+| **50,000** | **Ferrum 2.1 (Rust + WebGPU)** | **60.0** | **1.34 ms** | **1.0×** | **4** | — |
+| 50,000 | Three.js 0.188 (WebGPU Instanced) | 60.0 | 4.57 ms | **3.4× slower** | 4 | 29.7 MB |
+| 50,000 | Three.js 0.188 (WebGL2 Instanced) | 53.1 | 5.58 ms | **4.2× slower** | 3 | 18.6 MB |
+| **100,000** | **Ferrum 2.1 (Rust + WebGPU)** | **48.2** | **2.84 ms** | **1.0×** | **4** | **16.1 MB** |
+| 100,000 | Three.js 0.188 (WebGPU Instanced) | 47.4 | 9.15 ms | **3.2× slower** | 4 | 21.0 MB |
+| 100,000 | Three.js 0.188 (WebGL2 Instanced) | 43.6 | 22.67 ms | **8.0× slower** | 3 | 28.1 MB |
+
+### C. Official Khronos & Three.js Model Gallery
 
 | `DamagedHelmet.glb` (5-Texture PBR + PMREM IBL + Bloom) | `RobotExpressive.glb` (9× Dancing Squad, 14 Clips, 18 Skins) |
 | :---: | :---: |
-| ![DamagedHelmet rendered in Ferrum 2.0](./docs/assets/gallery-helmet.png) | ![RobotExpressive 9x squad rendered in Ferrum 2.0](./docs/assets/gallery-robot-9x.png) |
+| ![DamagedHelmet rendered in Ferrum](./docs/assets/gallery-helmet.png) | ![RobotExpressive 9x squad rendered in Ferrum](./docs/assets/gallery-robot-9x.png) |
 
 ---
 
-## Architecture
+## Dual-Layer Ergonomic API
 
-```text
-┌────────────────────────────────────────────────────────────────────────────┐
-│  User TypeScript / JavaScript Application (@ferrum/engine@2.0.0)           │
-│  createEngine · scene.loadGLBAsset · asset.instantiate · setClip · raycast │
-│  Zero-Copy Batch API: scene.spawnBatch(100_000) · scene.views() · kernels  │
-└───────────────────────────────┬──────────────────────┬─────────────────────┘
-                                │ O(1) C-ABI calls     │ Zero-copy TypedArrays
-                                ▼                      ▼ (WasmMemoryGuard)
-┌─────────────────────────────────────────┐  ┌───────────────────────────────┐
-│ crates/ferrum-core + ferrum-wasm        │  │ packages/engine (WebGPU HDR)  │
-│ • SoA Linear Memory (1M+ entities)      │  │ • Coalesced Dirty-Chunk Sync  │
-│ • Generational EntityId (ABA-safe)      │  │ • WGSL Compute Frustum Cull   │
-│ • Depth-Bucketed Hierarchy Propagation  │  │ • drawIndexedIndirect (Core)  │
-│ • Zero-GC Keyframe Animation System     │  │ • GPU PMREM IBL + BRDF LUT    │
-│   (STEP / LINEAR / CUBICSPLINE + Slerp) │  │ • 2048px 4-Tap Hardware PCF   │
-│ • Multi-Instance Skeletal Skinning      │  │ • Static + 4-Bone Skinned PBR │
-│ • Zero-Dep Binary GLB 2.0 + Draco Meta  │  │ • 5-Tex Mipmapped glTF 2.0    │
-│ • Spatial Bounding-Sphere Raycaster     │  │ • rgba16float HDR + SSAO +    │
-│ • Fast Bulk Swarm/Wave Kernels          │  │   4-Mip Dual-Filter Bloom +   │
-│   (56.1 KB gzip, 0 crate dependencies)  │  │   ACES Filmic + 4x MSAA       │
-└─────────────────────────────────────────┘  └───────────────────────────────┘
-```
-
----
-
-## Quick Start
-
-```bash
-npm install @ferrum/engine
-```
-
-### Load & Animate Official Draco/Skinned glTF 2.0 Models (`LittlestTokyo.glb`)
+### Option A — Modern Native Ferrum 2.1 API (Zero Bitmasks, Built-in Moods, Physics & GPU Particles)
 
 ```ts
-import { configureDracoDecoder, createEngine } from '@ferrum/engine';
+import { configureDracoDecoder, createEngine, Geometries } from '@ferrum/engine';
 
 configureDracoDecoder({ decoderPath: '/draco/' });
 
-const canvas = document.querySelector('canvas')!;
-const engine = await createEngine({
-  canvas,
-  antialias: true,
-  shadows: true,
-  bloomEnabled: true,
-  ssaoEnabled: true,
-  camera: { fov: 40, position: [5, 2, 8], target: [0, 0.5, 0] },
-});
+const engine = await createEngine({ canvas: document.querySelector('canvas')! });
+const { scene } = engine;
 
-// Upload geometry, mipmapped textures, animation clips & skins ONCE
-const asset = await engine.scene.loadGLBAsset('/models/LittlestTokyo.glb');
+// 1. One-line Cinema HDR mood (Wet SSR + Soft Shadows + SSAO + Bloom + Night Neon Glow!)
+scene.setMood('tokyo-night');
+const tokyo = await scene.loadGLB('/models/LittlestTokyo.glb', { position: [1, 1, 0], scale: 0.01 });
 
-// Spawn 1 or 16 animated instances with constant GPU-driven draw calls!
-const tokyo = asset.instantiate({ position: [1, 1, 0], scale: 0.01, autoPlayAnimation: 0 });
+// 2. Or spawn 500,000 GPU-Compute particles + Rust 3D rigid-body physics in 3 lines!
+const sparks = scene.createGPUParticles({ count: 500_000, boundsRadius: 24 });
+const ball = scene.spawn({ geometry: Geometries.sphere(0.5), position: [0, 8, 0] });
+scene.physics.addBody(ball, { position: [0, 8, 0], radius: 0.5, restitution: 0.7 });
+
 const controls = engine.createOrbitControls();
-
-engine.loop((dt) => {
-  controls.update(dt);
-});
+engine.loop((dt) => controls.update(dt));
 ```
 
-### Switch Skeletal Animation Clips (`RobotExpressive.glb`)
+### Option B — Drop-In Three.js Migration (`@ferrum/engine/three`)
 
 ```ts
-const robot = await engine.scene.loadGLB('/models/RobotExpressive.glb', { scale: 0.55 });
-robot.setClip('Dance'); // Instantly resets rest pose & switches clip inside Rust WASM
-```
+import * as THREE from '@ferrum/engine/three'; // <-- Change ONLY this line!
 
-### Zero-Copy Batch Mode (`100,000` Dynamic Entities)
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+await renderer.init();
 
-```ts
-import { Geometries } from '@ferrum/engine';
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 200);
+camera.position.set(0, 18, 32);
+camera.lookAt(0, 0, 0);
 
-const matIds = [
-  engine.scene.registerMaterial({ baseColor: [0.96, 0.62, 0.14, 1], metallic: 0.88, roughness: 0.22 }),
-  engine.scene.registerMaterial({ baseColor: [0.24, 0.68, 0.92, 1], metallic: 0.80, roughness: 0.24 }),
-];
-const ids = engine.scene.spawnBatch(100_000, {
-  geometry: Geometries.icosahedron(0.6, 0),
-  materialIds: matIds,
-});
-const startSlot = ids[0] & 0x000f_ffff;
+const geo = new THREE.BoxGeometry(0.5, 0.5, 0.5);
+const mat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.85, roughness: 0.2 });
 
-let t = 0;
-engine.loop((dt) => {
-  t += dt;
-  engine.scene.stepOrbitalSwarm(startSlot, 100_000, t, dt);
-});
+// 10,000 standard OOP Meshes -> automatically GPU-batched into 1 drawIndexedIndirect call!
+for (let i = 0; i < 10_000; i++) {
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set((i % 100) - 50, 0, Math.floor(i / 100) - 50);
+  scene.add(m);
+}
+renderer.render(scene, camera);
 ```
 
 ---
 
 ## Development & Reproducing Benchmarks
 
-Requirements: Rust (`wasm32-unknown-unknown` target), Node.js 18+, and a WebGPU-capable browser (Chrome/Edge/Safari/Firefox).
-
 ```bash
-# Install dependencies
 npm install
-
-# Run Rust unit tests (24 tests incl. LittlestTokyo, DamagedHelmet, RobotExpressive)
-npm run test:rust
-
-# Compile Rust WASM + @ferrum/engine + Benchmark app
-npm run build
-
-# Run @ferrum/engine Vitest real-WASM integration suite (8 tests)
-npm run test:engine
-
-# Launch interactive LittlestTokyo Comparison, Gallery, 100k Benchmark & 17-Point Verification Suite
-npm run dev
-
-# Run automated real-Chrome WebGPU verification & Three.js benchmark suite
+npm run test        # 26 Rust unit tests + 9 real-WASM Vitest tests
+npm run build       # Compiles ferrum.wasm (67.7 KB gz) + @ferrum/engine + benchmark showcase
+npm run dev         # Opens all 6 live showcases (Tokyo Night/36x, 500k Physics, 1-Line Compat, Gallery, 100k, Verify)
 npm run preview &
-npm run test:e2e
+npm run test:e2e    # Automated real-Chrome WebGPU verification & Three.js benchmark runner
 ```
-
----
 
 ## Credits & License
 
 - Code licensed under [MIT](./LICENSE).
-- Demo model `LittlestTokyo.glb` by [Glen Fox](https://www.artstation.com/glenatron) (CC-BY-4.0), `DamagedHelmet.glb` by the Khronos Group (CC-BY-4.0), `RobotExpressive.glb` by Tomás Laulhé (CC0), and Google Draco WASM decoder (Apache-2.0) are included in `apps/benchmark/public/` for reproducible side-by-side benchmarking against Three.js official examples.
+- Showcase models `LittlestTokyo.glb` by [Glen Fox](https://www.artstation.com/glenatron) (CC-BY-4.0), `DamagedHelmet.glb` by Khronos Group (CC-BY-4.0), `RobotExpressive.glb` by Tomás Laulhé (CC0), and Google Draco WASM decoder (Apache-2.0) are included in `apps/benchmark/public/`.

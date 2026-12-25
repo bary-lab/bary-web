@@ -128,6 +128,23 @@ export interface FerrumWasmExports extends WebAssembly.Exports {
   glb_skin_count(ptr: number): number;
   glb_skin_joints_ptr(ptr: number, idx: number): number;
   glb_skin_joints_len(ptr: number, idx: number): number;
+
+  physics_create(initialCapacity: number): number;
+  physics_destroy(ptr: number): void;
+  physics_clear(ptr: number): void;
+  physics_body_count(ptr: number): number;
+  physics_set_bounds(ptr: number, floorY: number, arenaHalfExtent: number): void;
+  physics_set_gravity(ptr: number, gx: number, gy: number, gz: number): void;
+  physics_add_body(
+    ptr: number,
+    entityId: number,
+    x: number, y: number, z: number,
+    vx: number, vy: number, vz: number,
+    radius: number, mass: number, restitution: number,
+  ): number;
+  physics_apply_explosion(ptr: number, cx: number, cy: number, cz: number, radius: number, strength: number): void;
+  physics_apply_vortex(ptr: number, cx: number, cy: number, cz: number, strength: number, dt: number): void;
+  physics_step(ptr: number, worldPtr: number, dt: number): void;
 }
 
 export interface RaycastResult {
@@ -281,6 +298,7 @@ export class WasmWorld {
   readonly guard: WasmMemoryGuard;
   private ptr: number;
   private animPtr: number;
+  private physicsPtr: number;
   private readonly scratchPtr: number;
   private readonly scratchBytes = 256;
   private disposed = false;
@@ -291,6 +309,7 @@ export class WasmWorld {
     this.guard = new WasmMemoryGuard(this.exports.memory);
     this.ptr = this.exports.world_create(initialCapacity);
     this.animPtr = this.exports.anim_create();
+    this.physicsPtr = this.exports.physics_create(256);
     this.scratchPtr = this.exports.ferrum_alloc(this.scratchBytes);
   }
 
@@ -306,6 +325,59 @@ export class WasmWorld {
   get dirtyChunkCount(): number { this.assertAlive(); return this.exports.world_dirty_chunk_count(this.ptr) >>> 0; }
   get metaDirty(): boolean { this.assertAlive(); return this.exports.world_meta_dirty(this.ptr) !== 0; }
   get totalJoints(): number { this.assertAlive(); return this.exports.anim_total_joints(this.animPtr) >>> 0; }
+  get physicsBodyCount(): number { this.assertAlive(); return this.exports.physics_body_count(this.physicsPtr) >>> 0; }
+
+  setPhysicsBounds(floorY: number, arenaHalfExtent: number): void {
+    this.assertAlive();
+    this.exports.physics_set_bounds(this.physicsPtr, floorY, arenaHalfExtent);
+  }
+
+  setPhysicsGravity(gx: number, gy: number, gz: number): void {
+    this.assertAlive();
+    this.exports.physics_set_gravity(this.physicsPtr, gx, gy, gz);
+  }
+
+  addPhysicsBody(
+    entityId: number,
+    pos: Vec3Tuple,
+    vel: Vec3Tuple = [0, 0, 0],
+    radius = 0.5,
+    mass = 1.0,
+    restitution = 0.52,
+  ): number {
+    this.assertAlive();
+    return (
+      this.exports.physics_add_body(
+        this.physicsPtr,
+        entityId >>> 0,
+        pos[0], pos[1], pos[2],
+        vel[0], vel[1], vel[2],
+        radius, mass, restitution,
+      ) >>> 0
+    );
+  }
+
+  applyPhysicsExplosion(center: Vec3Tuple, radius: number, strength: number): void {
+    this.assertAlive();
+    this.exports.physics_apply_explosion(this.physicsPtr, center[0], center[1], center[2], radius, strength);
+  }
+
+  applyPhysicsVortex(center: Vec3Tuple, strength: number, dtSec: number): void {
+    this.assertAlive();
+    this.exports.physics_apply_vortex(this.physicsPtr, center[0], center[1], center[2], strength, dtSec);
+  }
+
+  clearPhysics(): void {
+    this.assertAlive();
+    this.exports.physics_clear(this.physicsPtr);
+  }
+
+  stepPhysics(dtSec: number): void {
+    this.assertAlive();
+    if (dtSec > 0 && this.exports.physics_body_count(this.physicsPtr) > 0) {
+      this.exports.physics_step(this.physicsPtr, this.ptr, dtSec);
+    }
+  }
 
   clearMetaDirty(): void { this.assertAlive(); this.exports.world_clear_meta_dirty(this.ptr); }
 
@@ -763,6 +835,10 @@ export class WasmWorld {
     this.disposed = true;
     if (this.scratchPtr !== 0) {
       this.exports.ferrum_dealloc(this.scratchPtr, this.scratchBytes);
+    }
+    if (this.physicsPtr !== 0) {
+      this.exports.physics_destroy(this.physicsPtr);
+      this.physicsPtr = 0;
     }
     if (this.animPtr !== 0) {
       this.exports.anim_destroy(this.animPtr);

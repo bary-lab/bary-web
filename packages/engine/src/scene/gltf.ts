@@ -202,21 +202,29 @@ export class GLBAsset {
       }
     }
 
-    // Bind skeletal skin instances inside Rust AnimationSystem
+    // Bind deduplicated skeletal skin instances inside Rust AnimationSystem.
+    // Per glTF 2.0 §3.7.3.1, skin matrices are world-space (`jointWorld * IBM`), so all skinned
+    // primitives referencing the same `skinIndex` share ONE SkinInstance (8x less CPU & GPU upload!).
     const skinInstIds: number[] = [];
+    const skinOffsetByIndex = new Map<number, number>();
     for (const target of skinnedNodeTargets) {
-      const skinDef = parsed.skins[target.skinIndex];
-      const jointIds = new Uint32Array(skinDef.joints.length);
-      for (let j = 0; j < skinDef.joints.length; j++) {
-        const jNode = skinDef.joints[j];
-        jointIds[j] = jNode < nodeEntityIds.length ? nodeEntityIds[jNode] : root.id;
+      let gpuOffset = skinOffsetByIndex.get(target.skinIndex);
+      if (gpuOffset === undefined) {
+        const skinDef = parsed.skins[target.skinIndex];
+        const jointIds = new Uint32Array(skinDef.joints.length);
+        for (let j = 0; j < skinDef.joints.length; j++) {
+          const jNode = skinDef.joints[j];
+          jointIds[j] = jNode < nodeEntityIds.length ? nodeEntityIds[jNode] : root.id;
+        }
+        const created = scene.world.addSkinInstance(
+          skinDef.defId,
+          nodeEntityIds[target.nodeIndex],
+          jointIds,
+        );
+        skinInstIds.push(created.skinInstId);
+        gpuOffset = created.gpuOffset;
+        skinOffsetByIndex.set(target.skinIndex, gpuOffset);
       }
-      const { skinInstId, gpuOffset } = scene.world.addSkinInstance(
-        skinDef.defId,
-        nodeEntityIds[target.nodeIndex],
-        jointIds,
-      );
-      skinInstIds.push(skinInstId);
       for (const meshEntId of target.meshEntityIds) {
         scene.world.setSkinOffset(meshEntId, gpuOffset);
         // Disable static sphere culling for dynamically skinned meshes

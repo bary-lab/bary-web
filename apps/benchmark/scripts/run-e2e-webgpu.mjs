@@ -1,16 +1,17 @@
 /**
- * Automated Real-Chrome WebGPU E2E Verification & Three.js Official Benchmark Runner (Ferrum 2.0).
+ * Automated Real-Chrome WebGPU E2E Verification & Flagship Showcase Benchmark Runner (Ferrum 2.1).
  * Verifies 0 console, 0 page, and 0 WebGPU validation errors across:
- * 1. Side-by-side LittlestTokyo.glb vs Three.js 0.188 official webgl_animation_keyframes (1x / 4x / 9x / 16x)
- * 2. Official Khronos/Three.js GLB Gallery (DamagedHelmet.glb, RobotExpressive.glb 14 clips, Foundry Core)
- * 3. 16-Point 2.0.0 WebGPU Verification Suite (Draco, Animation, Skinning, IBL, SSAO, Bloom, Raycast, 50k Swarm)
- * 4. 10k / 50k / 100k Dynamic PBR Swarm Benchmark vs Three.js WebGL2 / WebGPU / OOP
+ * 1. LittlestTokyo.glb Cinema Moods (Tokyo Rain Night SSR + 24k GPU Rain, Golden Sunset God Rays) + 1x/9x/16x/36x Speed Parity Benchmark
+ * 2. 500,000 GPU Compute Particles + 2,000 Rust 3D Colliding Rigid Bodies Physics Arena
+ * 3. 1-Line Three.js Migration Duel (`from 'three'` vs `from '@ferrum/engine/three'` on 10,000 OOP Meshes!)
+ * 4. Official Khronos/Three.js GLB Gallery (DamagedHelmet.glb, RobotExpressive.glb, Foundry Core)
+ * 5. 20-Point 2.1.0 WebGPU Verification Suite + 10k / 50k / 100k Direct-SDR Swarm Benchmark
  */
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright-core';
 
-const URL = process.env.FERRUM_URL || 'http://127.0.0.1:4173/';
+const URL = process.env.FERRUM_URL || 'http://127.0.0.1:4175/';
 const OUT_DIR = process.env.FERRUM_OUT_DIR || resolve(process.cwd(), 'e2e-results');
 mkdirSync(OUT_DIR, { recursive: true });
 
@@ -63,11 +64,8 @@ async function launchWebGPUChrome() {
     headless: false,
     args: ['--headless=new', '--window-size=1440,900', ...baseArgs],
   });
-
   const adapterInfo = await probeAdapter(browser);
-  if (adapterInfo.ok) {
-    return { browser, adapterInfo, mode: 'headless-new' };
-  }
+  if (adapterInfo.ok) return { browser, adapterInfo, mode: 'headless-new' };
 
   await browser.close();
   browser = await chromium.launch({
@@ -75,8 +73,7 @@ async function launchWebGPUChrome() {
     headless: false,
     args: ['--window-size=1440,900', ...baseArgs],
   });
-  const info2 = await probeAdapter(browser);
-  return { browser, adapterInfo: info2, mode: 'headed' };
+  return { browser, adapterInfo: await probeAdapter(browser), mode: 'headed' };
 }
 
 async function main() {
@@ -102,7 +99,7 @@ async function main() {
   await page.goto(URL, { waitUntil: 'networkidle' });
   await page.waitForFunction(() => Boolean(window.__FERRUM_APP__), { timeout: 20000 });
 
-  // Wait for LittlestTokyo.glb to load on both panes
+  // Wait for LittlestTokyo split-screen to render
   await page.waitForFunction(
     () => {
       const st = window.__FERRUM_APP__.getState();
@@ -110,87 +107,83 @@ async function main() {
     },
     { timeout: 30000 },
   );
-  await page.waitForTimeout(1800);
+  await page.waitForTimeout(1600);
 
-  // 1. LittlestTokyo 1x Split-Screen Screenshot (Three.js Official vs Ferrum 2.0 WebGPU HDR)
-  const tokyoLive1x = await page.evaluate(() => window.__FERRUM_APP__.getState().tokyoStats);
-  await page.screenshot({ path: resolve(OUT_DIR, '01-tokyo-split-1x.png') });
-  console.log('[e2e] LittlestTokyo 1x split stats:', JSON.stringify(tokyoLive1x));
+  // 1. Cyber Tokyo Rain Night Split-Screen vs Three.js Official
+  await page.screenshot({ path: resolve(OUT_DIR, '01-tokyo-night-split.png') });
+  const tokyoNightStats = await page.evaluate(() => window.__FERRUM_APP__.getState().tokyoStats);
+  console.log('[e2e] Tokyo Rain Night split stats:', JSON.stringify(tokyoNightStats));
 
-  // Full-width Ferrum 2.0 LittlestTokyo screenshot
-  await page.evaluate(() => window.__FERRUM_APP__.setTokyoConfig(1, 'ferrum'));
-  await page.waitForTimeout(1000);
-  await page.screenshot({ path: resolve(OUT_DIR, '02-tokyo-ferrum-1x-full.png') });
+  // 2. Golden Sunset (Volumetric God Rays + 12-tap Soft Shadows + SSR) Split-Screen
+  await page.evaluate(() => window.__FERRUM_APP__.setTokyoConfig(1, 'split', 'sunset'));
+  await page.waitForTimeout(1200);
+  await page.screenshot({ path: resolve(OUT_DIR, '02-tokyo-sunset-split.png') });
 
-  // 9x Animated LittlestTokyo Split-Screen Stress Screenshot
-  await page.evaluate(() => window.__FERRUM_APP__.setTokyoConfig(9, 'split'));
-  await page.waitForTimeout(1500);
-  await page.screenshot({ path: resolve(OUT_DIR, '03-tokyo-split-9x.png') });
-
-  // Exclusive Head-to-Head LittlestTokyo Benchmark across 1x / 4x / 9x / 16x
-  console.log('[e2e] Running exclusive LittlestTokyo benchmark (1x, 4x, 9x, 16x)...');
+  // 3. Same-Pipeline LittlestTokyo Benchmark across 1x / 9x / 16x / 36x (7,704 nodes!)
+  console.log('[e2e] Running fair Same-Pipeline LittlestTokyo benchmark (1x, 9x, 16x, 36x)...');
   const tokyoBench = await page.evaluate(async () => {
-    return await window.__FERRUM_APP__.runTokyoBenchmark([1, 4, 9, 16]);
+    return await window.__FERRUM_APP__.runTokyoBenchmark([1, 9, 16, 36]);
   });
-  console.log('[e2e] LittlestTokyo benchmark rows:', JSON.stringify(tokyoBench, null, 2));
+  console.log('[e2e] LittlestTokyo 1x–36x benchmark:', JSON.stringify(tokyoBench, null, 2));
 
-  // 2. Official GLB Gallery: DamagedHelmet.glb + RobotExpressive.glb (9x Dance squad) + GLB Parse Benchmark
-  console.log('[e2e] Testing Official GLB Gallery (DamagedHelmet, RobotExpressive, Foundry)...');
-  await page.evaluate(() => window.__FERRUM_APP__.selectGalleryModel('helmet'));
-  await page.waitForTimeout(1200);
-  await page.screenshot({ path: resolve(OUT_DIR, '04-gallery-helmet.png') });
+  // 4. 500,000 GPU Compute Particles + 2,000 Rust 3D Colliding Rigid Bodies Physics Arena
+  console.log('[e2e] Testing 500k GPU Compute Particles + 2,000 Rust 3D Physics Arena...');
+  await page.evaluate(() => window.__FERRUM_APP__.switchMode('physics'));
+  await page.waitForTimeout(1600);
+  const physicsStats = await page.evaluate(() => window.__FERRUM_APP__.getState().physicsStats);
+  await page.screenshot({ path: resolve(OUT_DIR, '03-physics-500k-arena.png') });
+  console.log('[e2e] Physics + 500k GPU Particles live stats:', JSON.stringify(physicsStats));
 
-  await page.evaluate(() => window.__FERRUM_APP__.selectGalleryModel('robot', 'Dance', 9));
-  await page.waitForTimeout(1200);
-  await page.screenshot({ path: resolve(OUT_DIR, '05-gallery-robot-9x.png') });
-
-  const glbBench = await page.evaluate(async () => {
-    return await window.__FERRUM_APP__.runGlbParseBenchmark();
+  // 5. 1-Line Three.js Migration Duel (`from 'three'` vs `from '@ferrum/engine/three'`, 10,000 OOP Meshes)
+  console.log('[e2e] Running 1-Line Three.js Migration Duel (10,000 OOP Meshes)...');
+  const compatDuel = await page.evaluate(async () => {
+    return await window.__FERRUM_APP__.runCompatDuel(10_000);
   });
-  console.log('[e2e] GLB Parse Benchmark:', JSON.stringify(glbBench, null, 2));
+  await page.waitForTimeout(1200);
+  await page.screenshot({ path: resolve(OUT_DIR, '04-compat-1line-duel.png') });
+  console.log('[e2e] 1-Line Three.js Migration Duel:', JSON.stringify(compatDuel, null, 2));
 
-  // 3. 16-Point 2.0.0 Verification Suite (with GPUDevice.popErrorScope validation check)
-  console.log('[e2e] Running 16-point Ferrum 2.0.0 Verification Suite...');
+  // 6. 20-Point 2.1.0 Verification Suite
+  console.log('[e2e] Running 20-Point Ferrum 2.1.0 Verification Suite...');
   const verifyReport = await page.evaluate(async () => {
     await window.__FERRUM_APP__.switchMode('verify');
-    for (let i = 0; i < 180; i++) {
+    for (let i = 0; i < 200; i++) {
       const st = window.__FERRUM_APP__.getState();
       if (st.lastVerifyReport) return st.lastVerifyReport;
       await new Promise((r) => setTimeout(r, 150));
     }
     return null;
   });
-  await page.waitForTimeout(1000);
-  await page.screenshot({ path: resolve(OUT_DIR, '06-verify-suite-16.png') });
-  console.log('[e2e] Verification report:', JSON.stringify(verifyReport, null, 2));
+  await page.waitForTimeout(800);
+  await page.screenshot({ path: resolve(OUT_DIR, '05-verify-suite-20.png') });
+  console.log(
+    '[e2e] Verification summary:',
+    `${verifyReport?.passedCount}/${verifyReport?.totalCount} passed | GPU errors: ${verifyReport?.webgpuValidationErrors?.length}`,
+  );
 
-  // 4. 100k Dynamic PBR Swarm Benchmark vs Three.js
+  // 7. 10k / 50k / 100k Direct-SDR Dynamic PBR Swarm Benchmark vs Three.js WebGPU / WebGL2
   const runTier = async (count) => {
-    console.log(`[e2e] Running 100k-swarm head-to-head @ ${count.toLocaleString()} entities...`);
+    console.log(`[e2e] Running Direct-SDR swarm head-to-head @ ${count.toLocaleString()} entities...`);
     return await page.evaluate(async (n) => {
       await window.__FERRUM_APP__.setBenchmarkConfig('ferrum', n, true);
       return await window.__FERRUM_APP__.runAutomatedSuite();
     }, count);
   };
-
   const bench10k = await runTier(10_000);
   const bench50k = await runTier(50_000);
   const bench100k = await runTier(100_000);
   await page.waitForTimeout(800);
-  await page.screenshot({ path: resolve(OUT_DIR, '07-benchmark-100k-results.png') });
+  await page.screenshot({ path: resolve(OUT_DIR, '06-swarm-100k-results.png') });
 
   const summary = {
     timestamp: new Date().toISOString(),
     adapterInfo,
-    tokyoLive1x,
+    tokyoNightStats,
     tokyoBench,
-    glbBench,
+    physicsStats,
+    compatDuel,
     verifyReport,
-    swarmBenchmarks: {
-      '10k': bench10k,
-      '50k': bench50k,
-      '100k': bench100k,
-    },
+    swarmBenchmarks: { '10k': bench10k, '50k': bench50k, '100k': bench100k },
     consoleErrors,
     consoleWarnings,
     pageErrors,
@@ -219,13 +212,14 @@ async function main() {
       verifyPassed: verifyReport?.allPassed,
       passedCount: verifyReport?.passedCount,
       totalCount: verifyReport?.totalCount,
+      failedChecks: verifyReport?.checks?.filter((c) => !c.passed),
       consoleErrors,
       pageErrors,
-      webgpuWarnings: webgpuWarnings.slice(0, 5),
+      webgpuWarnings: webgpuWarnings.slice(0, 6),
     });
     process.exit(1);
   }
-  console.log('[e2e] ALL 2.0.0 VERIFICATION & BENCHMARK CHECKS PASSED!');
+  console.log('[e2e] ALL 2.1.0 VERIFICATION & FLAGSHIP BENCHMARK CHECKS PASSED!');
 }
 
 main().catch((err) => {

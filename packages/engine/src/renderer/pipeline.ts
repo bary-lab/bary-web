@@ -1,3 +1,4 @@
+import { GPUParticleSystem, type GPUParticleOptions } from '../compute/gpuParticles.js';
 import { VERTEX_FLOATS, VERTEX_STRIDE_BYTES, type GeometryData } from '../geometry/primitives.js';
 import type { ColorRGB } from '../math/types.js';
 import type { PerspectiveCamera } from '../scene/camera.js';
@@ -18,7 +19,7 @@ import {
 import { TextureManager } from './textures.js';
 
 const SHADOW_MAP_SIZE = 2048;
-const SCENE_UNIFORM_FLOATS = 76; // 304 bytes
+const SCENE_UNIFORM_FLOATS = 84; // 336 bytes = 21 x vec4f
 const CULL_UNIFORM_BYTES = 112;
 const INDIRECT_STRIDE_BYTES = 20; // 5 x u32
 const SKIN_VERTEX_STRIDE_BYTES = 32; // vec4<u32> joints + vec4<f32> weights
@@ -58,10 +59,32 @@ export interface RendererOptions {
   bloomIntensity?: number;
   ssaoEnabled?: boolean;
   ssaoIntensity?: number;
+  ssrEnabled?: boolean;
+  ssrIntensity?: number;
+  godRaysEnabled?: boolean;
+  godRaysIntensity?: number;
+  sunShaftColor?: ColorRGB;
+  wetness?: number;
+  nightGlow?: number;
+  fogColor?: ColorRGB;
+  fogDensity?: number;
+  saturation?: number;
   vignette?: number;
   skyHorizon?: ColorRGB;
   skyZenith?: ColorRGB;
   backdropMode?: 'sky' | 'studio';
+}
+
+interface PipelineSet {
+  sky: GPURenderPipeline;
+  untexturedBack: GPURenderPipeline;
+  untexturedDouble: GPURenderPipeline;
+  opaqueBack: GPURenderPipeline;
+  opaqueDouble: GPURenderPipeline;
+  blendDouble: GPURenderPipeline;
+  skinnedBack: GPURenderPipeline;
+  skinnedDouble: GPURenderPipeline;
+  skinnedBlendDouble: GPURenderPipeline;
 }
 
 export class WebGPURenderer {
@@ -81,10 +104,22 @@ export class WebGPURenderer {
   bloomIntensity: number;
   ssaoEnabled: boolean;
   ssaoIntensity: number;
+  ssrEnabled: boolean;
+  ssrIntensity: number;
+  godRaysEnabled: boolean;
+  godRaysIntensity: number;
+  sunShaftColor: ColorRGB;
+  wetness: number;
+  nightGlow: number;
+  fogColor: ColorRGB;
+  fogDensity: number;
+  saturation: number;
   vignette: number;
   skyHorizon: ColorRGB;
   skyZenith: ColorRGB;
   backdropMode: 'sky' | 'studio';
+
+  private readonly gpuParticles = new Set<GPUParticleSystem>();
 
   // Unified growable mega geometry arena
   private vertexBuffer: GPUBuffer;
@@ -134,27 +169,21 @@ export class WebGPURenderer {
   private readonly materialsBuffer: GPUBuffer;
   private readonly pointLightsBuffer: GPUBuffer;
 
-  // Layouts & Pipelines
+  // Layouts & Pipelines (HDR rgba16float + Direct-Swapchain Fast-Path SDR)
   private readonly cullLayout: GPUBindGroupLayout;
   private readonly cullPipeline: GPUComputePipeline;
   private readonly shadowStaticLayout: GPUBindGroupLayout;
   private readonly shadowSkinnedLayout: GPUBindGroupLayout;
-  private readonly shadowStaticPipeline: GPURenderPipeline;
+  private readonly shadowStaticBackPipeline: GPURenderPipeline;
+  private readonly shadowStaticDoublePipeline: GPURenderPipeline;
   private readonly shadowSkinnedPipeline: GPURenderPipeline;
   private readonly skyLayout: GPUBindGroupLayout;
-  private readonly skyPipeline: GPURenderPipeline;
   private readonly pbrGlobalLayout: GPUBindGroupLayout;
   private readonly pbrSkinnedGlobalLayout: GPUBindGroupLayout;
   private readonly pbrTextureLayout: GPUBindGroupLayout;
 
-  private readonly pbrUntexturedBack: GPURenderPipeline;
-  private readonly pbrUntexturedDouble: GPURenderPipeline;
-  private readonly pbrOpaqueBack: GPURenderPipeline;
-  private readonly pbrOpaqueDouble: GPURenderPipeline;
-  private readonly pbrBlendDouble: GPURenderPipeline;
-  private readonly pbrSkinnedBack: GPURenderPipeline;
-  private readonly pbrSkinnedDouble: GPURenderPipeline;
-  private readonly pbrSkinnedBlendDouble: GPURenderPipeline;
+  private readonly hdrPipes: PipelineSet;
+  private readonly sdrPipes: PipelineSet;
 
   // Cached bind groups
   private cameraCullBG!: GPUBindGroup;
@@ -187,10 +216,20 @@ export class WebGPURenderer {
     this.iblIntensity = options.iblIntensity ?? 1.0;
     this.bloomEnabled = options.bloomEnabled !== false;
     this.bloomThreshold = options.bloomThreshold ?? 1.08;
-    this.bloomIntensity = options.bloomIntensity ?? 0.34;
+    this.bloomIntensity = options.bloomIntensity ?? 0.32;
     this.ssaoEnabled = options.ssaoEnabled !== false;
-    this.ssaoIntensity = options.ssaoIntensity ?? 0.72;
-    this.vignette = options.vignette ?? 0.22;
+    this.ssaoIntensity = options.ssaoIntensity ?? 0.65;
+    this.ssrEnabled = options.ssrEnabled ?? false;
+    this.ssrIntensity = options.ssrIntensity ?? 0.85;
+    this.godRaysEnabled = options.godRaysEnabled ?? false;
+    this.godRaysIntensity = options.godRaysIntensity ?? 0.45;
+    this.sunShaftColor = options.sunShaftColor ? [...options.sunShaftColor] : [1.0, 0.72, 0.36];
+    this.wetness = options.wetness ?? 0.0;
+    this.nightGlow = options.nightGlow ?? 0.0;
+    this.fogColor = options.fogColor ? [...options.fogColor] : [0.06, 0.09, 0.16];
+    this.fogDensity = options.fogDensity ?? 0.0;
+    this.saturation = options.saturation ?? 1.06;
+    this.vignette = options.vignette ?? 0.18;
     this.skyHorizon = options.skyHorizon ? [...options.skyHorizon] : [0.16, 0.21, 0.29];
     this.skyZenith = options.skyZenith ? [...options.skyZenith] : [0.03, 0.05, 0.09];
     this.backdropMode = options.backdropMode ?? 'sky';
@@ -344,8 +383,7 @@ export class WebGPURenderer {
 
     this.textures = new TextureManager(device, this.pbrTextureLayout);
 
-    // Compile shader modules & pipelines targeting HDR `rgba16float`
-    const hdrFormat: GPUTextureFormat = 'rgba16float';
+    // Compile shared shader modules once
     const fullVertLayout: GPUVertexBufferLayout = {
       arrayStride: VERTEX_STRIDE_BYTES,
       attributes: [
@@ -375,16 +413,20 @@ export class WebGPURenderer {
     });
 
     const shadowStaticMod = device.createShaderModule({ code: SHADOW_STATIC_WGSL });
-    this.shadowStaticPipeline = device.createRenderPipeline({
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.shadowStaticLayout] }),
-      vertex: {
-        module: shadowStaticMod,
-        entryPoint: 'vs_shadow',
-        buffers: [{ arrayStride: VERTEX_STRIDE_BYTES, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] }],
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: 2.0 },
-    });
+    const shadowStaticPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [this.shadowStaticLayout] });
+    const makeShadowStatic = (cullMode: GPUCullMode) =>
+      device.createRenderPipeline({
+        layout: shadowStaticPipeLayout,
+        vertex: {
+          module: shadowStaticMod,
+          entryPoint: 'vs_shadow',
+          buffers: [{ arrayStride: VERTEX_STRIDE_BYTES, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] }],
+        },
+        primitive: { topology: 'triangle-list', cullMode },
+        depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: 2.0 },
+      });
+    this.shadowStaticBackPipeline = makeShadowStatic('back');
+    this.shadowStaticDoublePipeline = makeShadowStatic('none');
 
     const shadowSkinnedMod = device.createShaderModule({ code: SHADOW_SKINNED_WGSL });
     this.shadowSkinnedPipeline = device.createRenderPipeline({
@@ -399,56 +441,64 @@ export class WebGPURenderer {
     });
 
     const skyModule = device.createShaderModule({ code: SKY_WGSL });
-    this.skyPipeline = device.createRenderPipeline({
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.skyLayout] }),
-      vertex: { module: skyModule, entryPoint: 'vs_sky' },
-      fragment: { module: skyModule, entryPoint: 'fs_sky', targets: [{ format: hdrFormat }] },
-      primitive: { topology: 'triangle-list' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'always' },
-      multisample: { count: this.sampleCount },
-    });
-
     const pbrFastMod = device.createShaderModule({ code: PBR_UNTEXTURED_WGSL });
-    const fastLayout = device.createPipelineLayout({ bindGroupLayouts: [this.pbrGlobalLayout] });
-    const makeFastPipe = (cullMode: GPUCullMode) =>
-      device.createRenderPipeline({
-        layout: fastLayout,
-        vertex: { module: pbrFastMod, entryPoint: 'vs_main', buffers: [fastVertLayout] },
-        fragment: { module: pbrFastMod, entryPoint: 'fs_main', targets: [{ format: hdrFormat }] },
-        primitive: { topology: 'triangle-list', cullMode },
-        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
-        multisample: { count: this.sampleCount },
-      });
-    this.pbrUntexturedBack = makeFastPipe('back');
-    this.pbrUntexturedDouble = makeFastPipe('none');
-
     const pbrMod = device.createShaderModule({ code: PBR_WGSL });
-    const texLayout = device.createPipelineLayout({ bindGroupLayouts: [this.pbrGlobalLayout, this.pbrTextureLayout] });
-    const makeTexPipe = (mod: GPUShaderModule, layout: GPUPipelineLayout, cullMode: GPUCullMode, blend: boolean) =>
-      device.createRenderPipeline({
-        layout,
-        vertex: { module: mod, entryPoint: 'vs_main', buffers: [fullVertLayout] },
-        fragment: {
-          module: mod,
-          entryPoint: 'fs_main',
-          targets: [{ format: hdrFormat, blend: blend ? alphaBlend : undefined }],
-        },
-        primitive: { topology: 'triangle-list', cullMode },
-        depthStencil: { format: 'depth24plus', depthWriteEnabled: !blend, depthCompare: 'less' },
-        multisample: { count: this.sampleCount },
-      });
-
-    this.pbrOpaqueBack = makeTexPipe(pbrMod, texLayout, 'back', false);
-    this.pbrOpaqueDouble = makeTexPipe(pbrMod, texLayout, 'none', false);
-    this.pbrBlendDouble = makeTexPipe(pbrMod, texLayout, 'none', true);
-
     const pbrSkinMod = device.createShaderModule({ code: PBR_SKINNED_WGSL });
+
+    const skyPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [this.skyLayout] });
+    const fastLayout = device.createPipelineLayout({ bindGroupLayouts: [this.pbrGlobalLayout] });
+    const texLayout = device.createPipelineLayout({ bindGroupLayouts: [this.pbrGlobalLayout, this.pbrTextureLayout] });
     const skinTexLayout = device.createPipelineLayout({
       bindGroupLayouts: [this.pbrSkinnedGlobalLayout, this.pbrTextureLayout],
     });
-    this.pbrSkinnedBack = makeTexPipe(pbrSkinMod, skinTexLayout, 'back', false);
-    this.pbrSkinnedDouble = makeTexPipe(pbrSkinMod, skinTexLayout, 'none', false);
-    this.pbrSkinnedBlendDouble = makeTexPipe(pbrSkinMod, skinTexLayout, 'none', true);
+
+    const buildPipelineSet = (targetFormat: GPUTextureFormat, sdr: boolean): PipelineSet => {
+      const fragEntry = sdr ? 'fs_main_sdr' : 'fs_main';
+      const makeFast = (cullMode: GPUCullMode) =>
+        device.createRenderPipeline({
+          layout: fastLayout,
+          vertex: { module: pbrFastMod, entryPoint: 'vs_main', buffers: [fastVertLayout] },
+          fragment: { module: pbrFastMod, entryPoint: fragEntry, targets: [{ format: targetFormat }] },
+          primitive: { topology: 'triangle-list', cullMode },
+          depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+          multisample: { count: this.sampleCount },
+        });
+      const makeTex = (mod: GPUShaderModule, layout: GPUPipelineLayout, cullMode: GPUCullMode, blend: boolean) =>
+        device.createRenderPipeline({
+          layout,
+          vertex: { module: mod, entryPoint: 'vs_main', buffers: [fullVertLayout] },
+          fragment: {
+            module: mod,
+            entryPoint: fragEntry,
+            targets: [{ format: targetFormat, blend: blend ? alphaBlend : undefined }],
+          },
+          primitive: { topology: 'triangle-list', cullMode },
+          depthStencil: { format: 'depth24plus', depthWriteEnabled: !blend, depthCompare: 'less' },
+          multisample: { count: this.sampleCount },
+        });
+
+      return {
+        sky: device.createRenderPipeline({
+          layout: skyPipeLayout,
+          vertex: { module: skyModule, entryPoint: 'vs_sky' },
+          fragment: { module: skyModule, entryPoint: sdr ? 'fs_sky_sdr' : 'fs_sky', targets: [{ format: targetFormat }] },
+          primitive: { topology: 'triangle-list' },
+          depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'always' },
+          multisample: { count: this.sampleCount },
+        }),
+        untexturedBack: makeFast('back'),
+        untexturedDouble: makeFast('none'),
+        opaqueBack: makeTex(pbrMod, texLayout, 'back', false),
+        opaqueDouble: makeTex(pbrMod, texLayout, 'none', false),
+        blendDouble: makeTex(pbrMod, texLayout, 'none', true),
+        skinnedBack: makeTex(pbrSkinMod, skinTexLayout, 'back', false),
+        skinnedDouble: makeTex(pbrSkinMod, skinTexLayout, 'none', false),
+        skinnedBlendDouble: makeTex(pbrSkinMod, skinTexLayout, 'none', true),
+      };
+    };
+
+    this.hdrPipes = buildPipelineSet('rgba16float', false);
+    this.sdrPipes = buildPipelineSet(format, true);
 
     this.skyBG = device.createBindGroup({
       layout: this.skyLayout,
@@ -456,6 +506,17 @@ export class WebGPURenderer {
     });
 
     this.ensureInstanceCapacity(1024);
+  }
+
+  createGPUParticles(options: GPUParticleOptions): GPUParticleSystem {
+    const sys = new GPUParticleSystem(this.device, this.format, this.sampleCount, options);
+    this.gpuParticles.add(sys);
+    return sys;
+  }
+
+  removeGPUParticles(sys: GPUParticleSystem): void {
+    this.gpuParticles.delete(sys);
+    sys.dispose();
   }
 
   registerGeometry(geo: GeometryData): MeshRecord {
@@ -516,7 +577,6 @@ export class WebGPURenderer {
     this.vertexUsedFloats += geo.vertices.length;
     this.indexUsedU32 += geo.indices.length;
 
-    // Optional GPU skeletal skinning data uploaded into dedicated SkinVertex storage arena
     let skinned = false;
     let skinDataOffset = 0;
     if (geo.skinJoints && geo.skinWeights && geo.skinJoints.length >= geo.vertexCount * 4) {
@@ -760,9 +820,10 @@ export class WebGPURenderer {
     camera: PerspectiveCamera,
     materials: MaterialTable,
     lights: LightRig,
-    _timeSec: number,
+    timeSec: number,
     canvasWidth: number,
     canvasHeight: number,
+    dtSec = 0.016,
   ): FrameUploadTelemetry {
     if (this.disposed) {
       return { uploadedBytes: 0, drawCalls: 0, gpuUploadMs: 0 };
@@ -838,7 +899,7 @@ export class WebGPURenderer {
       }
     }
 
-    // 2. Upload active GPU skeletal joint matrices (1 single writeBuffer)
+    // 2. Upload active GPU skeletal joint matrices (deduplicated per skin -> 8x smaller!)
     const totalJoints = world.totalJoints;
     if (totalJoints > 0) {
       this.ensureJointCapacity(totalJoints);
@@ -865,6 +926,7 @@ export class WebGPURenderer {
     camera.updateMatrices();
     const shadowVP = lights.computeShadowMatrix(camera.target);
     const useShadows = this.shadowsEnabled && lights.directional.castShadow;
+    const useHdrPost = this.bloomEnabled || this.ssaoEnabled || this.ssrEnabled || this.godRaysEnabled;
 
     const su = this.sceneUniformData;
     su.set(camera.viewProjMatrix, 0);
@@ -905,10 +967,21 @@ export class WebGPURenderer {
     su[59] = 1.0 / SHADOW_MAP_SIZE;
 
     su.set(camera.invViewProjMatrix, 60);
+
+    su[76] = this.wetness;
+    su[77] = this.nightGlow;
+    su[78] = this.exposure;
+    su[79] = timeSec;
+
+    su[80] = this.fogColor[0];
+    su[81] = this.fogColor[1];
+    su[82] = this.fogColor[2];
+    su[83] = this.fogDensity;
+
     this.device.queue.writeBuffer(this.sceneUniformBuffer, 0, su.buffer, su.byteOffset, su.byteLength);
     uploadedBytes += su.byteLength;
 
-    // 5. Partition active batches into Opaque/Mask vs Transparent Blend + upload indirect templates
+    // 5. Partition active batches & upload indirect templates
     const numBatches = this.batches.length;
     const opaqueBatches: BatchRecord[] = [];
     const blendBatches: BatchRecord[] = [];
@@ -925,7 +998,7 @@ export class WebGPURenderer {
         this.indirectTemplate[o + 1] = 0;
         this.indirectTemplate[o + 2] = mesh.firstIndex;
         this.indirectTemplate[o + 3] = mesh.baseVertex;
-        this.indirectTemplate[o + 4] = 0; // WebGPU Core spec: firstInstance MUST be 0!
+        this.indirectTemplate[o + 4] = 0;
 
         this.batchOffsetsData[b] = prefixOffset;
         const uBase = b * 64;
@@ -953,7 +1026,7 @@ export class WebGPURenderer {
       this.cullUniformF32.set(camera.frustumPlanes, 0);
       this.cullUniformU32[24] = maxSlot;
       this.cullUniformU32[25] = numBatches;
-      this.cullUniformU32[26] = 3; // FLAG_ALIVE | FLAG_VISIBLE
+      this.cullUniformU32[26] = 3;
       this.cullUniformU32[27] = 0;
       this.device.queue.writeBuffer(this.cameraCullUniformBuffer, 0, this.cullUniformScratch);
 
@@ -961,7 +1034,7 @@ export class WebGPURenderer {
         this.cullUniformF32.set(lights.shadowFrustumPlanes, 0);
         this.cullUniformU32[24] = maxSlot;
         this.cullUniformU32[25] = numBatches;
-        this.cullUniformU32[26] = 7; // FLAG_ALIVE | FLAG_VISIBLE | FLAG_CAST_SHADOW
+        this.cullUniformU32[26] = 7;
         this.cullUniformU32[27] = 0;
         this.device.queue.writeBuffer(this.shadowCullUniformBuffer, 0, this.cullUniformScratch);
       }
@@ -970,10 +1043,16 @@ export class WebGPURenderer {
     const gpuUploadMs = performance.now() - uploadStart;
     const totalActiveBatches = opaqueBatches.length + blendBatches.length;
 
-    // 6. Encode GPU Command Buffer: Compute Cull -> Shadow Pass -> HDR Main Pass -> SSAO + Bloom + ACES Composite
+    // 6. Encode GPU Command Buffer
     const encoder = this.device.createCommandEncoder();
-    const workgroups = Math.ceil(maxSlot / 64);
 
+    // 6a. GPU Compute Particle Systems (500k–1M live particles on GPU!)
+    for (const ps of this.gpuParticles) {
+      ps.encodeCompute(encoder, timeSec, dtSec);
+    }
+
+    // 6b. GPU Compute Frustum Culling
+    const workgroups = Math.ceil(maxSlot / 64);
     if (totalActiveBatches > 0 && workgroups > 0) {
       const cullPass = encoder.beginComputePass();
       cullPass.setPipeline(this.cullPipeline);
@@ -988,7 +1067,7 @@ export class WebGPURenderer {
 
     let drawCalls = 0;
 
-    // Pass 2: Directional Shadow Map (opaque + mask batches; skips soft transparent haze)
+    // 6c. Directional Shadow Pass (uses back-face culling for single-sided opaque batches!)
     if (useShadows) {
       const shadowPass = encoder.beginRenderPass({
         colorAttachments: [],
@@ -1002,11 +1081,16 @@ export class WebGPURenderer {
       if (opaqueBatches.length > 0) {
         shadowPass.setVertexBuffer(0, this.vertexBuffer);
         shadowPass.setIndexBuffer(this.indexBuffer, 'uint32');
-        let lastShadowSkinned: boolean | null = null;
+        let lastPipe: GPURenderPipeline | null = null;
         for (const b of opaqueBatches) {
-          if (b.skinned !== lastShadowSkinned) {
-            shadowPass.setPipeline(b.skinned ? this.shadowSkinnedPipeline : this.shadowStaticPipeline);
-            lastShadowSkinned = b.skinned;
+          const pipe = b.skinned
+            ? this.shadowSkinnedPipeline
+            : b.doubleSided
+              ? this.shadowStaticDoublePipeline
+              : this.shadowStaticBackPipeline;
+          if (pipe !== lastPipe) {
+            shadowPass.setPipeline(pipe);
+            lastPipe = pipe;
           }
           shadowPass.setBindGroup(0, b.skinned ? this.shadowSkinnedBG : this.shadowStaticBG, [b.batchId * 256]);
           shadowPass.drawIndexedIndirect(this.shadowIndirectBuffer, b.batchId * INDIRECT_STRIDE_BYTES);
@@ -1016,25 +1100,47 @@ export class WebGPURenderer {
       shadowPass.end();
     }
 
-    // Pass 3: Main Linear HDR Forward Pass (rgba16float, 4x MSAA -> resolve to hdrColorTex)
-    const hdrAttachment: GPURenderPassColorAttachment =
-      this.sampleCount > 1 && this.post.hdrMsaaTex
-        ? {
-            view: this.post.hdrMsaaTex.createView(),
-            resolveTarget: this.post.hdrColorTex!.createView(),
-            clearValue: { r: 0.04, g: 0.06, b: 0.1, a: 1 },
-            loadOp: 'clear',
-            storeOp: 'discard',
-          }
-        : {
-            view: this.post.hdrColorTex!.createView(),
-            clearValue: { r: 0.04, g: 0.06, b: 0.1, a: 1 },
-            loadOp: 'clear',
-            storeOp: 'store',
-          };
+    // 6d. Main Pass: Dual-Path (Direct-to-Swapchain SDR Fast-Path vs Cinema HDR rgba16float)
+    const swapView = this.context.getCurrentTexture().createView();
+    const pipes = useHdrPost ? this.hdrPipes : this.sdrPipes;
+
+    let colorAttachment: GPURenderPassColorAttachment;
+    if (useHdrPost) {
+      colorAttachment =
+        this.sampleCount > 1 && this.post.hdrMsaaTex
+          ? {
+              view: this.post.hdrMsaaTex.createView(),
+              resolveTarget: this.post.hdrColorTex!.createView(),
+              clearValue: { r: 0.04, g: 0.06, b: 0.1, a: 1 },
+              loadOp: 'clear',
+              storeOp: 'discard',
+            }
+          : {
+              view: this.post.hdrColorTex!.createView(),
+              clearValue: { r: 0.04, g: 0.06, b: 0.1, a: 1 },
+              loadOp: 'clear',
+              storeOp: 'store',
+            };
+    } else {
+      colorAttachment =
+        this.sampleCount > 1 && this.post.sdrMsaaTex
+          ? {
+              view: this.post.sdrMsaaTex.createView(),
+              resolveTarget: swapView,
+              clearValue: { r: 0.04, g: 0.06, b: 0.1, a: 1 },
+              loadOp: 'clear',
+              storeOp: 'discard',
+            }
+          : {
+              view: swapView,
+              clearValue: { r: 0.04, g: 0.06, b: 0.1, a: 1 },
+              loadOp: 'clear',
+              storeOp: 'store',
+            };
+    }
 
     const mainPass = encoder.beginRenderPass({
-      colorAttachments: [hdrAttachment],
+      colorAttachments: [colorAttachment],
       depthStencilAttachment: {
         view: this.post.depthTex!.createView(),
         depthClearValue: 1.0,
@@ -1043,7 +1149,7 @@ export class WebGPURenderer {
       },
     });
 
-    mainPass.setPipeline(this.skyPipeline);
+    mainPass.setPipeline(pipes.sky);
     mainPass.setBindGroup(0, this.skyBG);
     mainPass.draw(3);
 
@@ -1059,13 +1165,13 @@ export class WebGPURenderer {
         let pipe: GPURenderPipeline;
         const needsTexGroup = b.textureGroupId !== 0 || b.skinned || b.alphaMode !== 0;
         if (!needsTexGroup) {
-          pipe = b.doubleSided ? this.pbrUntexturedDouble : this.pbrUntexturedBack;
+          pipe = b.doubleSided ? pipes.untexturedDouble : pipes.untexturedBack;
         } else if (b.skinned) {
-          if (b.alphaMode === ALPHA_BLEND) pipe = this.pbrSkinnedBlendDouble;
-          else pipe = b.doubleSided ? this.pbrSkinnedDouble : this.pbrSkinnedBack;
+          if (b.alphaMode === ALPHA_BLEND) pipe = pipes.skinnedBlendDouble;
+          else pipe = b.doubleSided ? pipes.skinnedDouble : pipes.skinnedBack;
         } else {
-          if (b.alphaMode === ALPHA_BLEND) pipe = this.pbrBlendDouble;
-          else pipe = b.doubleSided ? this.pbrOpaqueDouble : this.pbrOpaqueBack;
+          if (b.alphaMode === ALPHA_BLEND) pipe = pipes.blendDouble;
+          else pipe = b.doubleSided ? pipes.opaqueDouble : pipes.opaqueBack;
         }
 
         if (pipe !== activePipe) {
@@ -1085,23 +1191,52 @@ export class WebGPURenderer {
       }
     };
 
-    // Draw Opaque + Alpha-Mask first, then Alpha-Blend transparent glass/glow halos
     drawBatchList(opaqueBatches);
     drawBatchList(blendBatches);
 
+    // Render GPU-Compute particle systems into shared depth buffer (1 draw call per 500k particles!)
+    for (const ps of this.gpuParticles) {
+      ps.encodeRender(mainPass, camera.viewMatrix, camera.viewProjMatrix, this.exposure, useHdrPost);
+      drawCalls++;
+    }
+
     mainPass.end();
 
-    // Pass 4: SSAO + Dual-Filter Multi-Mip HDR Bloom + ACES Filmic Composite -> Swapchain
-    const swapView = this.context.getCurrentTexture().createView();
-    this.post.encodePostProcess(encoder, swapView, camera.near, camera.far, {
-      exposure: this.exposure,
-      bloomEnabled: this.bloomEnabled,
-      bloomThreshold: this.bloomThreshold,
-      bloomIntensity: this.bloomIntensity,
-      ssaoEnabled: this.ssaoEnabled,
-      ssaoIntensity: this.ssaoIntensity,
-      vignette: this.vignette,
-    });
+    // 6e. Cinema Post-Processing (SSAO + Wet SSR + Volumetric God Rays + 4-Mip Bloom + ACES)
+    if (useHdrPost) {
+      // Project directional sun position to screen UV for Volumetric God Rays
+      const sunWorldX = camera.position[0] - lights.directional.direction[0] * 120;
+      const sunWorldY = camera.position[1] - lights.directional.direction[1] * 120;
+      const sunWorldZ = camera.position[2] - lights.directional.direction[2] * 120;
+      const vp = camera.viewProjMatrix;
+      const cx = vp[0] * sunWorldX + vp[4] * sunWorldY + vp[8] * sunWorldZ + vp[12];
+      const cy = vp[1] * sunWorldX + vp[5] * sunWorldY + vp[9] * sunWorldZ + vp[13];
+      const cw = vp[3] * sunWorldX + vp[7] * sunWorldY + vp[11] * sunWorldZ + vp[15];
+      const sunVisible = cw > 0.05;
+      const sunScreenUV: [number, number] = sunVisible
+        ? [0.5 + (cx / cw) * 0.5, 0.5 - (cy / cw) * 0.5]
+        : [0.22, 0.16];
+
+      this.post.encodePostProcess(encoder, swapView, camera.near, camera.far, {
+        exposure: this.exposure,
+        bloomEnabled: this.bloomEnabled,
+        bloomThreshold: this.bloomThreshold,
+        bloomIntensity: this.bloomIntensity,
+        ssaoEnabled: this.ssaoEnabled,
+        ssaoIntensity: this.ssaoIntensity,
+        ssrEnabled: this.ssrEnabled,
+        ssrIntensity: this.ssrIntensity,
+        godRaysEnabled: this.godRaysEnabled,
+        godRaysIntensity: this.godRaysIntensity,
+        sunScreenUV,
+        sunShaftColor: this.sunShaftColor,
+        cameraPos: [camera.position[0], camera.position[1], camera.position[2]],
+        viewProj: camera.viewProjMatrix,
+        invViewProj: camera.invViewProjMatrix,
+        vignette: this.vignette,
+        saturation: this.saturation,
+      });
+    }
 
     this.device.queue.submit([encoder.finish()]);
     return { uploadedBytes, drawCalls, gpuUploadMs };
@@ -1110,6 +1245,8 @@ export class WebGPURenderer {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    for (const ps of this.gpuParticles) ps.dispose();
+    this.gpuParticles.clear();
     this.vertexBuffer.destroy();
     this.indexBuffer.destroy();
     this.skinVertexBuffer.destroy();

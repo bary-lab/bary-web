@@ -1,8 +1,11 @@
 /**
- * True Linear HDR (`rgba16float`) Post-Processing Pipeline:
- * - Screen-Space Contact Ambient Occlusion (SSAO over MSAA or 1x depth + bilateral blur)
+ * True Linear HDR (`rgba16float`) Post-Processing & Cinema Pipeline:
+ * - Screen-Space Contact Ambient Occlusion (GTAO-style 8-tap spiral noise over depth + bilateral blur)
+ * - Real-Time Screen-Space Reflections (SSR) for rain-slicked roads & glossy floors
+ * - Volumetric Sun Shafts (Screen-Space Radial Crepuscular God Rays)
  * - Dual-Filter Multi-Mip HDR Bloom (bright threshold -> 4-level downsample -> additive tent upsample)
- * - ACES Filmic Tone Mapping + Exposure + Subtle Vignette + sRGB output
+ * - ACES Filmic Tone Mapping + Color Grading + Subtle Vignette + sRGB output
+ * - Zero-overhead Direct-SDR MSAA target support when all post-FX are disabled!
  */
 
 const FULLSCREEN_VS = /* wgsl */ `
@@ -62,7 +65,6 @@ fn fs_ssao(in: VSOut) -> @location(0) vec4<f32> {
   }
   let z0 = linearizeDepth(d0);
 
-  // Interleaved gradient noise angle for spiral sampling (zero pattern banding)
   let noise = fract(52.9829189 * fract(dot(in.pos.xy, vec2<f32>(0.06711056, 0.00583715))));
   let baseAngle = noise * 6.2831853;
   let radiusPx = clamp(u.tuning.x * (8.0 / max(z0, 1.5)), 4.0, 26.0);
@@ -71,7 +73,7 @@ fn fs_ssao(in: VSOut) -> @location(0) vec4<f32> {
   const TAPS: i32 = 8;
   for (var i = 0; i < TAPS; i = i + 1) {
     let fi = (f32(i) + 0.5) / f32(TAPS);
-    let ang = baseAngle + fi * 15.07964; // ~2.4 turns
+    let ang = baseAngle + fi * 15.07964;
     let r = radiusPx * sqrt(fi);
     let off = vec2<i32>(i32(cos(ang) * r), i32(sin(ang) * r));
     let coord = baseCoord + off;
@@ -85,6 +87,122 @@ fn fs_ssao(in: VSOut) -> @location(0) vec4<f32> {
 
   let ao = clamp(1.0 - (occ / f32(TAPS)) * u.tuning.y, 0.25, 1.0);
   return vec4<f32>(ao, ao, ao, 1.0);
+}
+`;
+}
+
+function makeAtmosSsrWGSL(msaa: boolean): string {
+  const depthDecl = msaa
+    ? `@group(0) @binding(2) var depthTex: texture_depth_multisampled_2d;`
+    : `@group(0) @binding(2) var depthTex: texture_depth_2d;`;
+  const loadDepth = (coordExpr: string) =>
+    `textureLoad(depthTex, clamp(${coordExpr}, vec2<i32>(0), maxCoord), 0)`;
+
+  return /* wgsl */ `
+${FULLSCREEN_VS}
+
+struct AtmosUniforms {
+  invViewProj: mat4x4<f32>,
+  viewProj: mat4x4<f32>,
+  cameraPos: vec4<f32>,   // xyz: pos, w: ssrIntensity
+  sunScreen: vec4<f32>,   // xy: sunUV, z: godRayIntensity, w: fullW
+  sunColor: vec4<f32>,    // rgb: shaftTint, w: fullH
+};
+
+@group(0) @binding(0) var<uniform> a: AtmosUniforms;
+@group(0) @binding(1) var hdrTex: texture_2d<f32>;
+${depthDecl}
+@group(0) @binding(3) var linSamp: sampler;
+
+fn reconstructWorldPos(uv: vec2<f32>, depth: f32) -> vec3<f32> {
+  let ndc = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+  let wp = a.invViewProj * ndc;
+  return wp.xyz / max(abs(wp.w), 1e-5);
+}
+
+@fragment
+fn fs_atmos_ssr(in: VSOut) -> @location(0) vec4<f32> {
+  let fullSize = vec2<i32>(i32(a.sunScreen.w), i32(a.sunColor.w));
+  let maxCoord = fullSize - vec2<i32>(1);
+  let pix = vec2<i32>(in.uv * vec2<f32>(a.sunScreen.w, a.sunColor.w));
+  let d0 = ${loadDepth('pix')};
+
+  var outRgb = vec3<f32>(0.0);
+
+  // 1. Volumetric Screen-Space God Rays (16-tap radial sky-occlusion scattering)
+  if (a.sunScreen.z > 0.005) {
+    let sunUV = a.sunScreen.xy;
+    let delta = (sunUV - in.uv) / 16.0;
+    var uv = in.uv;
+    let noise = fract(52.9829189 * fract(dot(in.pos.xy, vec2<f32>(0.06711056, 0.00583715))));
+    uv = uv + delta * noise;
+    var decay = 1.0;
+    var rays = 0.0;
+    for (var s = 0; s < 16; s = s + 1) {
+      uv = uv + delta;
+      let inScreen = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
+      let c = vec2<i32>(clamp(uv, vec2<f32>(0.0), vec2<f32>(0.999)) * vec2<f32>(a.sunScreen.w, a.sunColor.w));
+      let ds = ${loadDepth('c')};
+      let isSky = step(0.9994, ds);
+      rays = rays + isSky * decay * inScreen;
+      decay = decay * 0.90;
+    }
+    let distFade = exp(-length(in.uv - sunUV) * 1.45);
+    outRgb = outRgb + a.sunColor.rgb * (rays / 16.0) * a.sunScreen.z * distFade;
+  }
+
+  // 2. Real-Time Screen-Space Wet Asphalt Reflections (depth-reconstructed normal + 16-step raymarch)
+  if (a.cameraPos.w > 0.01 && d0 < 0.9994) {
+    let wp = reconstructWorldPos(in.uv, d0);
+    let dxC = pix + vec2<i32>(2, 0);
+    let dyC = pix + vec2<i32>(0, 2);
+    let dRight = ${loadDepth('dxC')};
+    let dDown = ${loadDepth('dyC')};
+    let wpR = reconstructWorldPos(in.uv + vec2<f32>(2.0 / a.sunScreen.w, 0.0), dRight);
+    let wpD = reconstructWorldPos(in.uv + vec2<f32>(0.0, 2.0 / a.sunColor.w), dDown);
+    let N = normalize(cross(wpD - wp, wpR - wp));
+
+    // Target flat wet streets/floors near ground plane (N.y > 0.88)
+    let upMask = smoothstep(0.86, 0.97, abs(N.y));
+    let baseCol = textureSampleLevel(hdrTex, linSamp, in.uv, 0.0).rgb;
+    let baseLum = dot(baseCol, vec3<f32>(0.299, 0.587, 0.114));
+    let darkAsphalt = smoothstep(0.38, 0.06, baseLum);
+    let reflWeight = upMask * darkAsphalt * a.cameraPos.w;
+
+    if (reflWeight > 0.01) {
+      let V = normalize(wp - a.cameraPos.xyz);
+      let R = reflect(V, vec3<f32>(0.0, 1.0, 0.0));
+      let stepLen = 0.24;
+      var marchPos = wp + vec3<f32>(0.0, 0.04, 0.0);
+      var hitCol = vec3<f32>(0.0);
+      var hitFound = 0.0;
+
+      for (var stepIdx = 0; stepIdx < 16; stepIdx = stepIdx + 1) {
+        marchPos = marchPos + R * (stepLen * (1.0 + f32(stepIdx) * 0.14));
+        let clip = a.viewProj * vec4<f32>(marchPos, 1.0);
+        if (clip.w <= 0.05) { break; }
+        let ndc = clip.xyz / clip.w;
+        let suv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+        if (suv.x < 0.01 || suv.x > 0.99 || suv.y < 0.01 || suv.y > 0.99) { break; }
+        let sc = vec2<i32>(suv * vec2<f32>(a.sunScreen.w, a.sunColor.w));
+        let sceneD = ${loadDepth('sc')};
+        let depthDiff = ndc.z - sceneD;
+        if (depthDiff > 0.0001 && depthDiff < 0.025 && sceneD < 0.999) {
+          let edgeFade = smoothstep(0.0, 0.12, suv.x) * smoothstep(1.0, 0.88, suv.x)
+                       * smoothstep(0.0, 0.12, suv.y) * smoothstep(1.0, 0.88, suv.y);
+          hitCol = textureSampleLevel(hdrTex, linSamp, suv, 0.0).rgb * edgeFade;
+          hitFound = 1.0;
+          break;
+        }
+      }
+
+      // Fresnel grazing reflection boost on wet rain-slicked road
+      let fresnel = pow(1.0 - max(dot(-V, vec3<f32>(0.0, 1.0, 0.0)), 0.0), 3.0);
+      outRgb = outRgb + hitCol * hitFound * reflWeight * (0.45 + 0.85 * fresnel);
+    }
+  }
+
+  return vec4<f32>(outRgb, 1.0);
 }
 `;
 }
@@ -163,13 +281,15 @@ ${FULLSCREEN_VS}
 
 struct CompositeParams {
   settings: vec4<f32>, // x: exposure, y: bloomIntensity, z: ssaoStrength, w: vignette
+  extras: vec4<f32>,   // x: atmosStrength, y: contrast, z: saturation, w: pad
 };
 
 @group(0) @binding(0) var<uniform> u: CompositeParams;
 @group(0) @binding(1) var hdrTex: texture_2d<f32>;
 @group(0) @binding(2) var bloomTex: texture_2d<f32>;
 @group(0) @binding(3) var aoTex: texture_2d<f32>;
-@group(0) @binding(4) var linSamp: sampler;
+@group(0) @binding(4) var atmosTex: texture_2d<f32>;
+@group(0) @binding(5) var linSamp: sampler;
 
 fn acesFilmic(x: vec3<f32>) -> vec3<f32> {
   let a = 2.51;
@@ -185,16 +305,19 @@ fn fs_composite(in: VSOut) -> @location(0) vec4<f32> {
   let hdr = textureSample(hdrTex, linSamp, in.uv).rgb;
   let bloom = textureSample(bloomTex, linSamp, in.uv).rgb;
   let ao = textureSample(aoTex, linSamp, in.uv).r;
+  let atmos = textureSample(atmosTex, linSamp, in.uv).rgb;
 
-  var col = hdr * mix(1.0, ao, u.settings.z) + bloom * u.settings.y;
+  var col = hdr * mix(1.0, ao, u.settings.z) + atmos * u.extras.x + bloom * u.settings.y;
 
-  // Subtle optical vignette
   let d = in.uv - vec2<f32>(0.5);
   let vig = 1.0 - dot(d, d) * u.settings.w;
-  col = col * max(vig, 0.72);
+  col = col * max(vig, 0.70);
 
   let mapped = acesFilmic(col * u.settings.x);
-  return vec4<f32>(pow(mapped, vec3<f32>(1.0 / 2.2)), 1.0);
+  // Subtle cinematic saturation lift
+  let luma = dot(mapped, vec3<f32>(0.2126, 0.7152, 0.0722));
+  let graded = clamp(mix(vec3<f32>(luma), mapped, u.extras.z), vec3<f32>(0.0), vec3<f32>(1.0));
+  return vec4<f32>(pow(graded, vec3<f32>(1.0 / 2.2)), 1.0);
 }
 `;
 
@@ -205,33 +328,49 @@ export interface PostProcessConfig {
   bloomIntensity: number;
   ssaoEnabled: boolean;
   ssaoIntensity: number;
+  ssrEnabled: boolean;
+  ssrIntensity: number;
+  godRaysEnabled: boolean;
+  godRaysIntensity: number;
+  sunScreenUV: [number, number];
+  sunShaftColor: [number, number, number];
+  cameraPos: [number, number, number];
+  viewProj: Float32Array;
+  invViewProj: Float32Array;
   vignette: number;
+  saturation: number;
 }
 
 export class PostProcessor {
   hdrMsaaTex: GPUTexture | null = null;
+  sdrMsaaTex: GPUTexture | null = null;
   hdrColorTex: GPUTexture | null = null;
   depthTex: GPUTexture | null = null;
 
   private ssaoTex: GPUTexture | null = null;
   private ssaoBlurTex: GPUTexture | null = null;
+  private atmosTex: GPUTexture | null = null;
   private bloomMips: GPUTexture[] = [];
   private width = 0;
   private height = 0;
 
   private readonly sampler: GPUSampler;
   private readonly ssaoUniformBuf: GPUBuffer;
-  private readonly blurUniformBuf: GPUBuffer; // 8 slots x 256B dynamic offset
+  private readonly atmosUniformBuf: GPUBuffer;
+  private readonly blurUniformBuf: GPUBuffer;
   private readonly compositeUniformBuf: GPUBuffer;
   private readonly ssaoData = new Float32Array(8);
+  private readonly atmosData = new Float32Array(44); // 2x mat4 + 3x vec4 = 176 bytes
   private readonly blurData = new Float32Array(8 * 64);
-  private readonly compositeData = new Float32Array(4);
+  private readonly compositeData = new Float32Array(8);
 
   private readonly ssaoLayout: GPUBindGroupLayout;
+  private readonly atmosLayout: GPUBindGroupLayout;
   private readonly blurLayout: GPUBindGroupLayout;
   private readonly compositeLayout: GPUBindGroupLayout;
 
   private readonly ssaoPipe: GPURenderPipeline;
+  private readonly atmosPipe: GPURenderPipeline;
   private readonly ssaoBlurPipe: GPURenderPipeline;
   private readonly bloomPrefilterPipe: GPURenderPipeline;
   private readonly bloomDownPipe: GPURenderPipeline;
@@ -239,6 +378,7 @@ export class PostProcessor {
   private readonly compositePipe: GPURenderPipeline;
 
   private ssaoBG!: GPUBindGroup;
+  private atmosBG!: GPUBindGroup;
   private ssaoBlurBG!: GPUBindGroup;
   private bloomPrefilterBG!: GPUBindGroup;
   private bloomDownBGs: GPUBindGroup[] = [];
@@ -261,12 +401,16 @@ export class PostProcessor {
       size: 32,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
+    this.atmosUniformBuf = device.createBuffer({
+      size: 44 * 4,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
     this.blurUniformBuf = device.createBuffer({
       size: 8 * 256,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.compositeUniformBuf = device.createBuffer({
-      size: 16,
+      size: 32,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
@@ -274,11 +418,16 @@ export class PostProcessor {
     this.ssaoLayout = device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        {
-          binding: 1,
-          visibility: GPUShaderStage.FRAGMENT,
-          texture: { sampleType: 'depth', multisampled: isMsaa },
-        },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth', multisampled: isMsaa } },
+      ],
+    });
+
+    this.atmosLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth', multisampled: isMsaa } },
+        { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       ],
     });
 
@@ -296,7 +445,8 @@ export class PostProcessor {
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
         { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+        { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 5, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       ],
     });
 
@@ -305,6 +455,14 @@ export class PostProcessor {
       layout: device.createPipelineLayout({ bindGroupLayouts: [this.ssaoLayout] }),
       vertex: { module: ssaoMod, entryPoint: 'vs_fs' },
       fragment: { module: ssaoMod, entryPoint: 'fs_ssao', targets: [{ format: 'rgba8unorm' }] },
+      primitive: { topology: 'triangle-list' },
+    });
+
+    const atmosMod = device.createShaderModule({ code: makeAtmosSsrWGSL(isMsaa) });
+    this.atmosPipe = device.createRenderPipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.atmosLayout] }),
+      vertex: { module: atmosMod, entryPoint: 'vs_fs' },
+      fragment: { module: atmosMod, entryPoint: 'fs_atmos_ssr', targets: [{ format: 'rgba16float' }] },
       primitive: { topology: 'triangle-list' },
     });
 
@@ -376,8 +534,15 @@ export class PostProcessor {
         format: 'rgba16float',
         usage: GPUTextureUsage.RENDER_ATTACHMENT,
       });
+      this.sdrMsaaTex = this.device.createTexture({
+        size: [w, h, 1],
+        sampleCount: this.sampleCount,
+        format: this.swapFormat,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      });
     } else {
       this.hdrMsaaTex = null;
+      this.sdrMsaaTex = null;
     }
 
     this.hdrColorTex = this.device.createTexture({
@@ -405,6 +570,11 @@ export class PostProcessor {
       format: 'rgba8unorm',
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     });
+    this.atmosTex = this.device.createTexture({
+      size: [hw, hh, 1],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
 
     this.bloomMips = [];
     let bw = hw;
@@ -426,6 +596,15 @@ export class PostProcessor {
       entries: [
         { binding: 0, resource: { buffer: this.ssaoUniformBuf } },
         { binding: 1, resource: this.depthTex.createView() },
+      ],
+    });
+    this.atmosBG = this.device.createBindGroup({
+      layout: this.atmosLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.atmosUniformBuf } },
+        { binding: 1, resource: this.hdrColorTex.createView() },
+        { binding: 2, resource: this.depthTex.createView() },
+        { binding: 3, resource: this.sampler },
       ],
     });
     this.ssaoBlurBG = this.device.createBindGroup({
@@ -471,7 +650,8 @@ export class PostProcessor {
         { binding: 1, resource: this.hdrColorTex.createView() },
         { binding: 2, resource: this.bloomMips[0].createView() },
         { binding: 3, resource: this.ssaoBlurTex.createView() },
-        { binding: 4, resource: this.sampler },
+        { binding: 4, resource: this.atmosTex.createView() },
+        { binding: 5, resource: this.sampler },
       ],
     });
   }
@@ -486,8 +666,6 @@ export class PostProcessor {
     const hw = Math.max(1, this.width >> 1);
     const hh = Math.max(1, this.height >> 1);
 
-    // Update blur dynamic slots:
-    // 0: ssao blur, 1: bloom prefilter, 2..4: bloom down 0..2, 5..7: bloom up 3->2, 2->1, 1->0
     const setSlot = (slot: number, x: number, y: number, z = 0, w = 0) => {
       const o = slot * 64;
       this.blurData[o] = x;
@@ -534,7 +712,35 @@ export class PostProcessor {
       pBlur.end();
     }
 
-    // 2. Multi-Mip Dual-Filter HDR Bloom
+    // 2. Volumetric God Rays + Real-Time Wet-Asphalt SSR
+    const runAtmos = cfg.ssrEnabled || cfg.godRaysEnabled;
+    if (runAtmos) {
+      this.atmosData.set(cfg.invViewProj, 0);
+      this.atmosData.set(cfg.viewProj, 16);
+      this.atmosData[32] = cfg.cameraPos[0];
+      this.atmosData[33] = cfg.cameraPos[1];
+      this.atmosData[34] = cfg.cameraPos[2];
+      this.atmosData[35] = cfg.ssrEnabled ? cfg.ssrIntensity : 0.0;
+      this.atmosData[36] = cfg.sunScreenUV[0];
+      this.atmosData[37] = cfg.sunScreenUV[1];
+      this.atmosData[38] = cfg.godRaysEnabled ? cfg.godRaysIntensity : 0.0;
+      this.atmosData[39] = this.width;
+      this.atmosData[40] = cfg.sunShaftColor[0];
+      this.atmosData[41] = cfg.sunShaftColor[1];
+      this.atmosData[42] = cfg.sunShaftColor[2];
+      this.atmosData[43] = this.height;
+      this.device.queue.writeBuffer(this.atmosUniformBuf, 0, this.atmosData);
+
+      const pAtmos = encoder.beginRenderPass({
+        colorAttachments: [{ view: this.atmosTex!.createView(), loadOp: 'clear', storeOp: 'store' }],
+      });
+      pAtmos.setPipeline(this.atmosPipe);
+      pAtmos.setBindGroup(0, this.atmosBG);
+      pAtmos.draw(3);
+      pAtmos.end();
+    }
+
+    // 3. Multi-Mip Dual-Filter HDR Bloom
     if (cfg.bloomEnabled) {
       const pPre = encoder.beginRenderPass({
         colorAttachments: [{ view: this.bloomMips[0].createView(), loadOp: 'clear', storeOp: 'store' }],
@@ -568,11 +774,15 @@ export class PostProcessor {
       }
     }
 
-    // 3. Final ACES Filmic Tone Mapping Composite to Swapchain
+    // 4. Final ACES Filmic Tone Mapping + Color Grading Composite -> Swapchain
     this.compositeData[0] = cfg.exposure;
     this.compositeData[1] = cfg.bloomEnabled ? cfg.bloomIntensity : 0.0;
     this.compositeData[2] = cfg.ssaoEnabled ? 1.0 : 0.0;
     this.compositeData[3] = cfg.vignette;
+    this.compositeData[4] = runAtmos ? 1.0 : 0.0;
+    this.compositeData[5] = 1.0;
+    this.compositeData[6] = cfg.saturation;
+    this.compositeData[7] = 0.0;
     this.device.queue.writeBuffer(this.compositeUniformBuf, 0, this.compositeData);
 
     const pComp = encoder.beginRenderPass({
@@ -586,10 +796,12 @@ export class PostProcessor {
 
   private destroyTargets(): void {
     this.hdrMsaaTex?.destroy();
+    this.sdrMsaaTex?.destroy();
     this.hdrColorTex?.destroy();
     this.depthTex?.destroy();
     this.ssaoTex?.destroy();
     this.ssaoBlurTex?.destroy();
+    this.atmosTex?.destroy();
     for (const m of this.bloomMips) m.destroy();
     this.bloomMips = [];
   }
@@ -597,6 +809,7 @@ export class PostProcessor {
   dispose(): void {
     this.destroyTargets();
     this.ssaoUniformBuf.destroy();
+    this.atmosUniformBuf.destroy();
     this.blurUniformBuf.destroy();
     this.compositeUniformBuf.destroy();
   }

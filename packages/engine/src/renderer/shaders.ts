@@ -1,12 +1,12 @@
 /**
- * WGSL Shaders for Ferrum 2.0 Photorealistic HDR GPU-Driven WebGPU Renderer:
+ * WGSL Shaders for Ferrum 2.1 — Dual-Path (Direct SDR Fast-Path + Photorealistic Cinema HDR) WebGPU Renderer:
  * 1. CULL_WGSL:             Parallel 6-plane frustum culling + atomic indirect compaction
  * 2. SHADOW_STATIC_WGSL:    Static directional depth shadow map pass
- * 3. SHADOW_SKINNED_WGSL:   GPU-skinned directional depth shadow map pass
- * 4. SKY_WGSL:              Linear HDR procedural studio/sky backdrop
- * 5. PBR_UNTEXTURED_WGSL:   Fast-path PBR + PMREM IBL + 4-tap PCF (100k swarm)
- * 6. PBR_WGSL:              Full 5-texture glTF 2.0 PBR (UV0+UV1 AO, emissive, normal, MASK/BLEND, doubleSided, PMREM IBL)
- * 7. PBR_SKINNED_WGSL:      GPU 4-bone skeletal-skinned full 5-texture glTF 2.0 PBR
+ * 3. SHADOW_SKINNED_WGSL:   World-space 4-bone GPU-skinned directional shadow pass (glTF 2.0 §3.7.3.1)
+ * 4. SKY_WGSL:              Linear HDR + Direct SDR atmospheric sky / golden sunset / Tokyo night backdrop
+ * 5. PBR_UNTEXTURED_WGSL:   Ultra-fast untextured PBR (HDR + Direct-SDR analytical fast-path for 100k–500k swarms)
+ * 6. PBR_WGSL:              Full 5-texture glTF 2.0 PBR (12-tap Vogel Disk soft shadows, PMREM IBL, wet-asphalt puddles, night neon glow, HDR & SDR entries)
+ * 7. PBR_SKINNED_WGSL:      World-space 4-bone GPU-skinned full 5-texture glTF 2.0 PBR (HDR & SDR entries)
  */
 
 export const CULL_WGSL = /* wgsl */ `
@@ -50,7 +50,6 @@ fn cs_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let sphere = worldBounds[slot];
   let radius = sphere.w;
-  // Negative radius signals unculled (e.g. skinned mesh whose bounds deform dynamically)
   if (radius >= 0.0) {
     for (var i = 0u; i < 6u; i = i + 1u) {
       let p = cull.planes[i];
@@ -82,10 +81,28 @@ struct SceneUniforms {
   dirLightColor: vec4<f32>,  // rgb * intensity, w: shadowBias
   hemiSky: vec4<f32>,        // rgb, w: hemiIntensity
   hemiGround: vec4<f32>,     // rgb, w: pointLightCount
-  skyHorizon: vec4<f32>,     // rgb, w: backdropMode (0 = sky gradient, 1 = studio mint/clean)
+  skyHorizon: vec4<f32>,     // rgb, w: backdropMode (0 = sky gradient, 1 = studio/diorama)
   skyZenith: vec4<f32>,      // rgb, w: invShadowMapSize
   invViewProj: mat4x4<f32>,
+  weather: vec4<f32>,        // x: wetness (0..1), y: nightGlow (0..1), z: exposure (for direct SDR), w: timeSec
+  fogParams: vec4<f32>,      // rgb: fogColor, w: fogDensity
 };
+`;
+
+const TONE_MAP_WGSL = /* wgsl */ `
+fn acesFilmicInline(x: vec3<f32>) -> vec3<f32> {
+  let a = 2.51;
+  let b = 0.03;
+  let c = 2.43;
+  let d = 0.59;
+  let e = 0.14;
+  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn toSdrDisplay(hdr: vec3<f32>, alpha: f32) -> vec4<f32> {
+  let mapped = acesFilmicInline(hdr * scene.weather.z);
+  return vec4<f32>(pow(mapped, vec3<f32>(1.0 / 2.2)), alpha);
+}
 `;
 
 export const SHADOW_STATIC_WGSL = /* wgsl */ `
@@ -132,7 +149,6 @@ fn vs_shadow(
   @builtin(instance_index) instIdx: u32
 ) -> @builtin(position) vec4<f32> {
   let slot = visibleInstances[drawBatch.x + instIdx];
-  let model = worldMatrices[slot];
   let skinBase = instanceMeta[slot].w;
 
   let localVert = vertIdx - drawBatch.z;
@@ -143,14 +159,15 @@ fn vs_shadow(
     + jointMatrices[skinBase + sv.joints.z] * sv.weights.z
     + jointMatrices[skinBase + sv.joints.w] * sv.weights.w;
 
-  let skinnedPos = skinMat * vec4<f32>(in.position, 1.0);
-  let worldPos = model * skinnedPos;
+  // World-space joint matrices directly per glTF 2.0 §3.7.3.1
+  let worldPos = skinMat * vec4<f32>(in.position, 1.0);
   return scene.shadowViewProj * worldPos;
 }
 `;
 
 export const SKY_WGSL = /* wgsl */ `
 ${SCENE_UNIFORMS_WGSL}
+${TONE_MAP_WGSL}
 
 @group(0) @binding(0) var<uniform> scene: SceneUniforms;
 
@@ -173,29 +190,44 @@ fn vs_sky(@builtin(vertex_index) vid: u32) -> SkyOut {
   return out;
 }
 
-@fragment
-fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
-  let clipFar = scene.invViewProj * vec4<f32>(in.ndc, 1.0, 1.0);
+fn evalSkyRadiance(ndc: vec2<f32>) -> vec3<f32> {
+  let clipFar = scene.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
   let worldFar = clipFar.xyz / max(abs(clipFar.w), 1e-5);
   let dir = normalize(worldFar - scene.cameraPos.xyz);
 
-  // Outputs linear HDR radiance (tone mapping happens in PostProcessor!)
   let upFactor = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
-  let horizonCurve = pow(1.0 - abs(dir.y), 3.6);
-  let baseSky = mix(scene.hemiGround.rgb * 0.65, scene.skyZenith.rgb, smoothstep(0.28, 0.95, upFactor));
-  var color = mix(baseSky, scene.skyHorizon.rgb, horizonCurve * 0.65);
+  let horizonCurve = pow(1.0 - abs(dir.y), 3.2);
+  let baseSky = mix(scene.hemiGround.rgb * 0.65, scene.skyZenith.rgb, smoothstep(0.24, 0.95, upFactor));
+  var color = mix(baseSky, scene.skyHorizon.rgb, horizonCurve * 0.72);
 
   if (scene.skyHorizon.w > 0.5) {
-    // Clean sunlit diorama gradient (e.g. LittlestTokyo mint/daylight sky)
-    let softGrad = mix(scene.skyHorizon.rgb * 0.92, scene.skyZenith.rgb, smoothstep(-0.35, 0.85, dir.y));
+    let softGrad = mix(scene.skyHorizon.rgb * 0.94, scene.skyZenith.rgb, smoothstep(-0.28, 0.82, dir.y));
     color = softGrad;
-  } else {
-    let sunDir = normalize(-scene.dirLightDir.xyz);
-    let sunAmt = max(dot(dir, sunDir), 0.0);
-    color = color + scene.dirLightColor.rgb * (pow(sunAmt, 96.0) * 0.14 + pow(sunAmt, 12.0) * 0.03);
   }
 
-  return vec4<f32>(color, 1.0);
+  // Atmospheric sun disc + sunset Mie halo
+  let sunDir = normalize(-scene.dirLightDir.xyz);
+  let sunAmt = max(dot(dir, sunDir), 0.0);
+  let sunScale = select(1.0, 0.12, scene.skyHorizon.w > 0.5 && scene.weather.y < 0.05);
+  color = color + scene.dirLightColor.rgb * (pow(sunAmt, 140.0) * 0.65 + pow(sunAmt, 14.0) * 0.09) * sunScale;
+
+  // Smooth Tokyo night city horizon glow when nightGlow > 0.3
+  if (scene.weather.y > 0.3) {
+    let horizonBand = exp(-abs(dir.y) * 5.5) * smoothstep(-0.18, 0.08, dir.y);
+    let neonHorizon = vec3<f32>(0.16, 0.06, 0.24) * horizonBand * scene.weather.y;
+    color = color + neonHorizon;
+  }
+  return color;
+}
+
+@fragment
+fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
+  return vec4<f32>(evalSkyRadiance(in.ndc), 1.0);
+}
+
+@fragment
+fn fs_sky_sdr(in: SkyOut) -> @location(0) vec4<f32> {
+  return toSdrDisplay(evalSkyRadiance(in.ndc), 1.0);
 }
 `;
 
@@ -204,6 +236,7 @@ const PI: f32 = 3.14159265359;
 const MAX_IBL_LOD: f32 = 5.0;
 
 ${SCENE_UNIFORMS_WGSL}
+${TONE_MAP_WGSL}
 
 struct MaterialGPU {
   baseColor: vec4<f32>, // r, g, b, alpha
@@ -287,7 +320,7 @@ fn evaluateBRDF(
   return (kD * albedo / PI + specular) * radiance * NdotL;
 }
 
-// 4-tap rotated hardware bilinear PCF with normal-offset slope bias (eliminates acne & Peter-Panning)
+// Fast 4-tap PCF for high-count swarms
 fn sampleShadowPCF4(shadowCoord: vec4<f32>, NdotL: f32) -> f32 {
   let proj = shadowCoord.xyz / max(shadowCoord.w, 1e-5);
   let uv = vec2<f32>(proj.x * 0.5 + 0.5, 0.5 - proj.y * 0.5);
@@ -308,26 +341,88 @@ fn sampleShadowPCF4(shadowCoord: vec4<f32>, NdotL: f32) -> f32 {
   return mix(1.0, (s0 + s1 + s2 + s3) * 0.25, inBounds * scene.dirLightDir.w);
 }
 
-// Physically-based Linear HDR shading (PMREM Cubemap IBL + Split-Sum BRDF LUT + PCF Shadows + 32 Point Lights)
+// Film-grade 12-tap Interleaved-Gradient-Noise Vogel Disk Soft Shadows
+fn sampleShadowVogel12(shadowCoord: vec4<f32>, NdotL: f32, fragXY: vec2<f32>) -> f32 {
+  let proj = shadowCoord.xyz / max(shadowCoord.w, 1e-5);
+  let uv = vec2<f32>(proj.x * 0.5 + 0.5, 0.5 - proj.y * 0.5);
+  let inBounds =
+      step(0.002, uv.x) * step(uv.x, 0.998)
+    * step(0.002, uv.y) * step(uv.y, 0.998)
+    * step(0.0, proj.z) * step(proj.z, 1.0);
+
+  let clampedUV = clamp(uv, vec2<f32>(0.002), vec2<f32>(0.998));
+  let bias = scene.dirLightColor.w * (0.65 + (1.0 - NdotL) * 2.1);
+  let depth = clamp(proj.z - bias, 0.0, 1.0);
+  let radius = scene.skyZenith.w * 2.4;
+  let noise = fract(52.9829189 * fract(dot(fragXY, vec2<f32>(0.06711056, 0.00583715))));
+  let baseAngle = noise * 6.2831853;
+
+  var sum = 0.0;
+  for (var i = 0; i < 12; i = i + 1) {
+    let r = sqrt((f32(i) + 0.5) / 12.0) * radius;
+    let theta = f32(i) * 2.39996323 + baseAngle;
+    let offset = vec2<f32>(cos(theta), sin(theta)) * r;
+    sum = sum + textureSampleCompare(shadowMap, shadowSampler, clamp(clampedUV + offset, vec2<f32>(0.001), vec2<f32>(0.999)), depth);
+  }
+  return mix(1.0, sum / 12.0, inBounds * scene.dirLightDir.w);
+}
+
+fn puddleNoise(p: vec2<f32>) -> f32 {
+  let a = sin(p.x * 1.9 + sin(p.y * 1.4)) * cos(p.y * 2.1 + cos(p.x * 1.7));
+  let b = sin(p.x * 4.3 - p.y * 3.1) * 0.45;
+  return clamp((a + b) * 0.45 + 0.52, 0.0, 1.0);
+}
+
 fn shadePBR_HDR(
   worldPos: vec3<f32>,
   N: vec3<f32>,
   shadowCoord: vec4<f32>,
-  albedo: vec3<f32>,
-  metallic: f32,
-  roughness: f32,
-  emissive: vec3<f32>,
+  fragXY: vec2<f32>,
+  albedoIn: vec3<f32>,
+  metallicIn: f32,
+  roughnessIn: f32,
+  emissiveIn: vec3<f32>,
   ao: f32,
-  alpha: f32
+  alpha: f32,
+  softShadows: bool
 ) -> vec4<f32> {
+  var albedo = albedoIn;
+  var metallic = metallicIn;
+  var roughness = roughnessIn;
+  var emissive = emissiveIn;
+
+  // Rain-slicked wet asphalt puddles on upward-facing dark surfaces when weather.x > 0
+  let wetness = scene.weather.x;
+  if (wetness > 0.02 && N.y > 0.84) {
+    let lum = dot(albedo, vec3<f32>(0.299, 0.587, 0.114));
+    let darkRoadMask = smoothstep(0.32, 0.08, lum);
+    let puddle = smoothstep(0.28, 0.72, puddleNoise(worldPos.xz * 0.85));
+    let wetAmt = wetness * darkRoadMask * (0.45 + 0.55 * puddle);
+    albedo = albedo * mix(1.0, 0.52, wetAmt);
+    roughness = mix(roughness, 0.06, wetAmt);
+    metallic = max(metallic, wetAmt * 0.22);
+  }
+
+  // Tokyo Night neon & illuminated shop window glow (targets vivid signs & warm lanterns, never white walls!)
+  let nightGlow = scene.weather.y;
+  if (nightGlow > 0.02) {
+    let maxC = max(albedo.r, max(albedo.g, albedo.b));
+    let minC = min(albedo.r, min(albedo.g, albedo.b));
+    let sat = (maxC - minC) / max(maxC, 0.001);
+    let vividNeonSign = smoothstep(0.42, 0.82, maxC) * smoothstep(0.45, 0.80, sat);
+    let warmLantern = smoothstep(0.55, 0.88, albedo.r) * (1.0 - smoothstep(0.32, 0.62, albedo.b)) * smoothstep(0.35, 0.70, sat);
+    let signBoost = (vividNeonSign * 0.75 + warmLantern * 0.65) * nightGlow;
+    emissive = emissive + albedo * signBoost;
+  }
+
   let V = normalize(scene.cameraPos.xyz - worldPos);
   let NdotV = max(dot(N, V), 0.001);
   let F0 = mix(vec3<f32>(0.04), albedo, metallic);
 
-  // 1. Directional sun light + 4-tap hardware PCF shadows
+  // 1. Directional sun/moon light + Soft Vogel Disk or fast PCF shadows
   let Ldir = normalize(-scene.dirLightDir.xyz);
   let NdotL = max(dot(N, Ldir), 0.0);
-  let shadow = sampleShadowPCF4(shadowCoord, NdotL);
+  let shadow = select(sampleShadowPCF4(shadowCoord, NdotL), sampleShadowVogel12(shadowCoord, NdotL, fragXY), softShadows);
   var Lo = evaluateBRDF(N, V, Ldir, scene.dirLightColor.rgb, albedo, metallic, roughness, F0) * shadow;
 
   // 2. Dynamic point lights (up to 32)
@@ -341,13 +436,13 @@ fn shadePBR_HDR(
       let dist = sqrt(distSq);
       let L = toLight / max(dist, 1e-4);
       let ratio = clamp(1.0 - dist / maxR, 0.0, 1.0);
-      let atten = (ratio * ratio) / (1.0 + distSq * 0.08);
+      let atten = (ratio * ratio) / (1.0 + distSq * 0.10);
       let rad = pl.colorInt.rgb * (pl.colorInt.w * atten);
       Lo = Lo + evaluateBRDF(N, V, L, rad, albedo, metallic, roughness, F0);
     }
   }
 
-  // 3. True Split-Sum PMREM Cubemap IBL (Diffuse Irradiance + Prefiltered Specular + BRDF LUT)
+  // 3. True Split-Sum PMREM Cubemap IBL
   let F = fresnelSchlickRoughness(NdotV, F0, roughness);
   let kD = (vec3<f32>(1.0) - F) * (1.0 - metallic);
   let irradiance = textureSampleLevel(irradianceCubemap, iblSampler, N, 0.0).rgb;
@@ -359,16 +454,27 @@ fn shadePBR_HDR(
   let specularIBL = prefilteredSpec * (F * brdf.x + brdf.y);
 
   let iblIntensity = scene.cameraPos.w;
-  // Blend subtle hemisphere fill with true PMREM IBL
-  let hemiFill = mix(scene.hemiGround.rgb, scene.hemiSky.rgb, N.y * 0.5 + 0.5) * (scene.hemiSky.w * 0.25);
+  let hemiFill = mix(scene.hemiGround.rgb, scene.hemiSky.rgb, N.y * 0.5 + 0.5) * (scene.hemiSky.w * 0.28);
   let ambient = ((kD * (diffuseIBL + hemiFill * albedo) + specularIBL) * iblIntensity) * ao;
 
-  // Output linear HDR (ACES tone mapping + bloom happen in PostProcessor!)
-  return vec4<f32>(ambient + Lo + emissive, alpha);
+  var color = ambient + Lo + emissive;
+
+  // Atmospheric distance fog (cinematic depth in Sunset / Tokyo Night / large cities)
+  if (scene.fogParams.w > 0.0001) {
+    let dist = length(scene.cameraPos.xyz - worldPos);
+    let fogFactor = 1.0 - exp(-dist * dist * scene.fogParams.w * scene.fogParams.w);
+    color = mix(color, scene.fogParams.rgb, clamp(fogFactor, 0.0, 0.85));
+  }
+
+  return vec4<f32>(color, alpha);
 }
 `;
 
-/** Fast-path PBR variant for untextured batches (100k swarm): zero material texture fetches, zero TBN. */
+/**
+ * Ultra-fast untextured PBR shader for 100k–500k swarms & procedural geometry:
+ * - `fs_main`: full PMREM IBL linear HDR output
+ * - `fs_main_sdr`: zero-cubemap analytical IBL + direct ACES SDR output (maximizes 100k+ GPU FPS!)
+ */
 export const PBR_UNTEXTURED_WGSL = /* wgsl */ `
 ${PBR_SHARED_FUNCTIONS}
 
@@ -413,13 +519,55 @@ fn fs_main(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @location
     in.worldPos,
     N,
     in.shadowCoord,
+    in.clipPos.xy,
     mat.baseColor.rgb,
     clamp(mat.pbrParams.x, 0.0, 1.0),
     clamp(mat.pbrParams.y, 0.04, 1.0),
     mat.emissive.rgb,
     mat.emissive.w,
-    mat.baseColor.a
+    mat.baseColor.a,
+    false
   );
+}
+
+@fragment
+fn fs_main_sdr(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @location(0) vec4<f32> {
+  let mat = materials[in.materialId];
+  let N = select(-normalize(in.worldNormal), normalize(in.worldNormal), isFront);
+  let V = normalize(scene.cameraPos.xyz - in.worldPos);
+  let albedo = mat.baseColor.rgb;
+  let metallic = clamp(mat.pbrParams.x, 0.0, 1.0);
+  let roughness = clamp(mat.pbrParams.y, 0.04, 1.0);
+  let F0 = mix(vec3<f32>(0.04), albedo, metallic);
+
+  // Analytical direct sun + PCF4 + 3 point lights + zero-texture hemisphere IBL
+  let Ldir = normalize(-scene.dirLightDir.xyz);
+  let NdotL = max(dot(N, Ldir), 0.0);
+  let shadow = sampleShadowPCF4(in.shadowCoord, NdotL);
+  var Lo = evaluateBRDF(N, V, Ldir, scene.dirLightColor.rgb, albedo, metallic, roughness, F0) * shadow;
+
+  let lightCount = u32(scene.hemiGround.w);
+  for (var i = 0u; i < lightCount; i = i + 1u) {
+    let pl = pointLights[i];
+    let toLight = pl.posRange.xyz - in.worldPos;
+    let distSq = dot(toLight, toLight);
+    let maxR = pl.posRange.w;
+    if (distSq < maxR * maxR) {
+      let dist = sqrt(distSq);
+      let L = toLight / max(dist, 1e-4);
+      let ratio = clamp(1.0 - dist / maxR, 0.0, 1.0);
+      let atten = (ratio * ratio) / (1.0 + distSq * 0.08);
+      Lo = Lo + evaluateBRDF(N, V, L, pl.colorInt.rgb * (pl.colorInt.w * atten), albedo, metallic, roughness, F0);
+    }
+  }
+
+  let R = reflect(-V, N);
+  let hemiDiff = mix(scene.hemiGround.rgb, scene.hemiSky.rgb, N.y * 0.5 + 0.5) * scene.hemiSky.w;
+  let hemiSpec = mix(scene.hemiGround.rgb * 1.4, scene.skyHorizon.rgb * 1.8, clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
+  let F = fresnelSchlickRoughness(max(dot(N, V), 0.001), F0, roughness);
+  let ambient = ((1.0 - metallic) * albedo * hemiDiff + F * hemiSpec * (1.0 - roughness * 0.72)) * mat.emissive.w;
+
+  return toSdrDisplay(ambient + Lo + mat.emissive.rgb, mat.baseColor.a);
 }
 `;
 
@@ -443,13 +591,11 @@ struct VertexOut {
   @location(7) @interpolate(flat) materialId: u32,
 };
 
-@fragment
-fn fs_main(in: VertexOut, @builtin(front_facing) isFront: bool) -> @location(0) vec4<f32> {
+fn evalTexturedHDR(in: VertexOut, isFront: bool, softShadows: bool) -> vec4<f32> {
   let mat = materials[in.materialId];
   let texFlags = u32(mat.pbrParams.z);
   let occUV = select(in.uv0, in.uv1, mat.extra.y > 0.5);
 
-  // Sample all 5 textures unconditionally (strictly uniform control flow)
   let bcSample = textureSample(baseColorTex, linearSampler, in.uv0);
   let nSample = textureSample(normalTex, linearSampler, in.uv0);
   let mrSample = textureSample(metallicRoughnessTex, linearSampler, in.uv0);
@@ -468,7 +614,6 @@ fn fs_main(in: VertexOut, @builtin(front_facing) isFront: bool) -> @location(0) 
     discard;
   }
 
-  // baseColorTex & emissiveTex use rgba8unorm-srgb -> already decoded to exact linear on GPU!
   let albedo = mat.baseColor.rgb * select(vec3<f32>(1.0), bcSample.rgb, useBaseTex);
   let metallic = clamp(mat.pbrParams.x * select(1.0, mrSample.b, useMrTex), 0.0, 1.0);
   let roughness = clamp(mat.pbrParams.y * select(1.0, mrSample.g, useMrTex), 0.04, 1.0);
@@ -487,13 +632,26 @@ fn fs_main(in: VertexOut, @builtin(front_facing) isFront: bool) -> @location(0) 
     in.worldPos,
     N,
     in.shadowCoord,
+    in.clipPos.xy,
     albedo,
     metallic,
     roughness,
     emissive,
     ao,
-    select(1.0, alpha, alphaMode == 2u)
+    select(1.0, alpha, alphaMode == 2u),
+    softShadows
   );
+}
+
+@fragment
+fn fs_main(in: VertexOut, @builtin(front_facing) isFront: bool) -> @location(0) vec4<f32> {
+  return evalTexturedHDR(in, isFront, true);
+}
+
+@fragment
+fn fs_main_sdr(in: VertexOut, @builtin(front_facing) isFront: bool) -> @location(0) vec4<f32> {
+  let hdr = evalTexturedHDR(in, isFront, false);
+  return toSdrDisplay(hdr.rgb, hdr.a);
 }
 `;
 
@@ -527,7 +685,7 @@ fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
   );
   let normalMat = mat3x3<f32>(c0 * invScale2.x, c1 * invScale2.y, c2 * invScale2.z);
   let worldN = normalize(normalMat * in.normal);
-  let shadowPos = vec4<f32>(worldPos4.xyz + worldN * 0.03, 1.0);
+  let shadowPos = vec4<f32>(worldPos4.xyz + worldN * 0.025, 1.0);
 
   var out: VertexOut;
   out.clipPos = scene.viewProj * worldPos4;
@@ -543,7 +701,7 @@ fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
 }
 `;
 
-/** GPU 4-bone skeletal-skinned 5-texture glTF 2.0 PBR shader. */
+/** World-space GPU 4-bone skeletal-skinned 5-texture glTF 2.0 PBR shader (glTF 2.0 §3.7.3.1). */
 export const PBR_SKINNED_WGSL = /* wgsl */ `
 ${PBR_SHARED_FUNCTIONS}
 ${SKIN_TYPES_WGSL}
@@ -568,7 +726,6 @@ fn vs_main(
   @builtin(instance_index) instIdx: u32
 ) -> VertexOut {
   let slot = visibleInstances[drawBatch.x + instIdx];
-  let model = worldMatrices[slot];
   let instMeta = instanceMeta[slot];
   let skinBase = instMeta.w;
 
@@ -580,11 +737,10 @@ fn vs_main(
     + jointMatrices[skinBase + sv.joints.z] * sv.weights.z
     + jointMatrices[skinBase + sv.joints.w] * sv.weights.w;
 
-  let composed = model * skinMat;
-  let worldPos4 = composed * vec4<f32>(in.position, 1.0);
-  let c0 = composed[0].xyz;
-  let c1 = composed[1].xyz;
-  let c2 = composed[2].xyz;
+  let worldPos4 = skinMat * vec4<f32>(in.position, 1.0);
+  let c0 = skinMat[0].xyz;
+  let c1 = skinMat[1].xyz;
+  let c2 = skinMat[2].xyz;
   let invScale2 = vec3<f32>(
     1.0 / max(dot(c0, c0), 1e-6),
     1.0 / max(dot(c1, c1), 1e-6),
@@ -592,13 +748,13 @@ fn vs_main(
   );
   let normalMat = mat3x3<f32>(c0 * invScale2.x, c1 * invScale2.y, c2 * invScale2.z);
   let worldN = normalize(normalMat * in.normal);
-  let shadowPos = vec4<f32>(worldPos4.xyz + worldN * 0.03, 1.0);
+  let shadowPos = vec4<f32>(worldPos4.xyz + worldN * 0.025, 1.0);
 
   var out: VertexOut;
   out.clipPos = scene.viewProj * worldPos4;
   out.worldPos = worldPos4.xyz;
   out.worldNormal = worldN;
-  out.worldTangent = normalize((composed * vec4<f32>(in.tangent.xyz, 0.0)).xyz);
+  out.worldTangent = normalize((skinMat * vec4<f32>(in.tangent.xyz, 0.0)).xyz);
   out.tangentSign = in.tangent.w;
   out.uv0 = in.uv0;
   out.uv1 = in.uv1;

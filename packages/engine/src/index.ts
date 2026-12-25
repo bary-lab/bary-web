@@ -1,4 +1,4 @@
-export const FERRUM_VERSION = '2.0.0';
+export const FERRUM_VERSION = '2.1.0';
 
 export { createEngine, FerrumEngine, type EngineOptions, type EngineStats } from './engine.js';
 export {
@@ -14,6 +14,7 @@ export {
   computeBoundingSphereFromVertices,
   type GeometryData,
 } from './geometry/primitives.js';
+export { GPUParticleSystem, type GPUParticleOptions } from './compute/gpuParticles.js';
 export { OrbitControls, type OrbitControlsOptions } from './controls/orbit.js';
 export { PerspectiveCamera, type CameraOptions } from './scene/camera.js';
 export { EntityHandle } from './scene/entity.js';
@@ -38,8 +39,12 @@ export {
 } from './scene/material.js';
 export {
   Scene,
+  type SceneMoodPreset,
   type SpawnOptions,
   type SpawnGroupOptions,
+  type SwarmHandle,
+  type RigidBodyOptions,
+  type ScenePhysicsAPI,
   type SceneRaycastHit,
 } from './scene/scene.js';
 export {

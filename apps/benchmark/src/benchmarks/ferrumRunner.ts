@@ -16,15 +16,16 @@ export async function createFerrumBenchmarkRunner(
   const canvas = document.createElement('canvas');
   host.appendChild(canvas);
 
+  // Direct-to-Swapchain 8-bit Fast Path (fair 1-to-1 apples-to-apples match against Three.js WebGPU/WebGL2!)
   const engine: FerrumEngine = await createEngine({
     canvas,
     antialias: true,
     shadows,
-    exposure: 1.02,
-    bloomEnabled: true,
-    bloomThreshold: 1.95,
-    bloomIntensity: 0.14,
+    exposure: 1.08,
+    bloomEnabled: false,
     ssaoEnabled: false,
+    ssrEnabled: false,
+    godRaysEnabled: false,
     initialCapacity: Math.max(1024, entityCount + 64),
     camera: {
       fov: 50,
@@ -53,16 +54,6 @@ export async function createFerrumBenchmarkRunner(
   scene.lights.addPointLight({ position: [-22, 8, -14], color: [0.2, 0.68, 1.0], intensity: 45, range: 65 });
   scene.lights.addPointLight({ position: [0, 14, -26], color: [0.95, 0.38, 0.55], intensity: 36, range: 60 });
 
-  // Register 16 alloy PBR materials in GPU Material Table
-  const matIds = SWARM_PALETTE.map((m) =>
-    scene.registerMaterial({
-      baseColor: m.baseColor,
-      metallic: m.metallic,
-      roughness: m.roughness,
-    }),
-  );
-
-  // Studio floor ring for crisp shadow reception
   const floorMat = scene.registerMaterial({
     baseColor: [0.025, 0.032, 0.048, 1],
     metallic: 0.18,
@@ -75,17 +66,17 @@ export async function createFerrumBenchmarkRunner(
     castShadow: false,
   });
 
-  // Spawn N faceted icosahedrons in a single WASM batch call (1 indirect draw call on GPU!)
-  const icoGeo = Geometries.icosahedron(0.62, 0);
-  const swarmIds = scene.spawnBatch(entityCount, {
-    geometry: icoGeo,
-    materialIds: matIds,
+  // Zero-bitmask ergonomic Ferrum 2.1 Swarm API!
+  const swarm = scene.spawnSwarm(entityCount, {
+    geometry: Geometries.icosahedron(0.62, 0),
+    materials: SWARM_PALETTE.map((m) => ({
+      baseColor: m.baseColor,
+      metallic: m.metallic,
+      roughness: m.roughness,
+    })),
     castShadow: shadows,
   });
-  const startSlot = swarmIds.length > 0 ? swarmIds[0] & 0x000f_ffff : 0;
-
-  // Initial orbital placement so frame 1 is immediately populated
-  scene.stepOrbitalSwarm(startSlot, entityCount, 0.0, 0.016);
+  swarm.stepOrbital(0.0, 0.016);
 
   const controls: OrbitControls = engine.createOrbitControls({
     autoRotate: true,
@@ -97,19 +88,17 @@ export async function createFerrumBenchmarkRunner(
   let simTime = 0;
   engine.loop((dt) => {
     simTime += dt;
-    // Animate dynamic point lights
     scene.lights.pointLights[0].position[0] = Math.cos(simTime * 0.7) * 24;
     scene.lights.pointLights[0].position[2] = Math.sin(simTime * 0.7) * 24;
     scene.lights.pointLights[1].position[0] = Math.cos(simTime * 0.55 + 2.1) * 26;
     scene.lights.pointLights[1].position[2] = Math.sin(simTime * 0.55 + 2.1) * 26;
 
-    // 1 single WASM call updates all N matrices + world bounds + dirty chunks (zero JS GC!)
-    scene.stepOrbitalSwarm(startSlot, entityCount, simTime, dt);
+    swarm.stepOrbital(simTime, dt);
     controls.update(dt);
   });
 
   return {
-    label: `Ferrum 2.0 (WebGPU + Rust)`,
+    label: `Ferrum 2.1 (WebGPU + Rust)`,
     isThree: false,
     getStats(): BenchmarkLiveStats {
       return {

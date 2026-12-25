@@ -5,22 +5,33 @@ import type { BenchmarkLiveStats, BenchmarkRunner } from './benchmarks/palette.j
 import { runTimedBenchmarkSuite, type EngineChoice, type TrialResult } from './benchmarks/suite.js';
 import { createThreeBenchmarkRunner } from './benchmarks/threeRunner.js';
 import {
+  createMigrationDuel,
+  type MigrationDuelController,
+  type MigrationDuelRow,
+} from './compat/migrationDuel.js';
+import {
   createOfficialGallery,
   type GalleryState,
   type OfficialGalleryController,
   type OfficialModelId,
 } from './gallery/officialGallery.js';
+import {
+  createPhysicsArena,
+  type PhysicsArenaController,
+  type PhysicsArenaState,
+} from './physics/physicsArena.js';
 import type { GlbParseComparison } from './studio/glbStudio.js';
 import {
   createTokyoComparison,
   type TokyoBenchRow,
   type TokyoBlockCount,
   type TokyoComparisonController,
+  type TokyoMood,
   type TokyoViewMode,
 } from './tokyo/tokyoComparison.js';
 import { runFullVerificationSuite, type VerificationReport } from './verify/verifySuite.js';
 
-type AppMode = 'tokyo' | 'gallery' | 'benchmark' | 'verify';
+type AppMode = 'tokyo' | 'physics' | 'compat' | 'gallery' | 'benchmark' | 'verify';
 
 const host = document.getElementById('viewport-host')!;
 const telemetryPanel = document.getElementById('telemetry-panel')!;
@@ -43,20 +54,27 @@ bundleBadge.textContent = `WASM ${(FERRUM_WASM_META.gzipBytes / 1024).toFixed(1)
 // Runtime state
 let currentMode: AppMode = 'tokyo';
 let selectedEngine: EngineChoice = 'ferrum';
-let selectedCount = 50_000;
+let selectedCount = 100_000;
 let shadowsEnabled = true;
 
 // Tokyo state
 let tokyoView: TokyoViewMode = 'split';
 let tokyoBlocks: TokyoBlockCount = 1;
-let tokyoShadows = true;
-let tokyoSsao = true;
-let tokyoBloom = true;
+let tokyoMood: TokyoMood = 'tokyo-night';
 let tokyoPlaying = true;
 let tokyoAutoOrbit = false;
 let tokyoStatus = 'Initializing LittlestTokyo.glb comparison…';
 let tokyoBenchRunning = false;
 let tokyoBenchRows: TokyoBenchRow[] = [];
+
+// Physics & GPU Particles state
+let physicsBodies = 2000;
+let physicsParticles = 500_000;
+
+// Migration Duel state
+let compatMeshCount = 10_000;
+let compatDuelRunning = false;
+let compatDuelRow: MigrationDuelRow | null = null;
 
 // Gallery state
 let galleryModel: OfficialModelId = 'helmet';
@@ -69,6 +87,8 @@ let lastGlbBench: GlbParseComparison | null = null;
 
 // Active controllers
 let activeTokyo: TokyoComparisonController | null = null;
+let activePhysics: PhysicsArenaController | null = null;
+let activeCompat: MigrationDuelController | null = null;
 let activeGallery: OfficialGalleryController | null = null;
 let activeRunner: BenchmarkRunner | null = null;
 let activeVerifyEngine: FerrumEngine | null = null;
@@ -82,12 +102,17 @@ let sparkHead = 0;
 function cleanupActive(): void {
   activeTokyo?.dispose();
   activeTokyo = null;
+  activePhysics?.dispose();
+  activePhysics = null;
+  activeCompat?.dispose();
+  activeCompat = null;
   activeGallery?.dispose();
   activeGallery = null;
   activeRunner?.dispose();
   activeRunner = null;
   activeVerifyEngine?.dispose();
   activeVerifyEngine = null;
+  document.getElementById('tokyo-bench-drawer')?.remove();
   sparkHistory.fill(0);
 }
 
@@ -139,6 +164,10 @@ setInterval(() => {
     const s = activeTokyo.getStats();
     const showingThree = s.viewMode === 'three';
     updateTelemetryHUD(showingThree ? s.three : s.ferrum, showingThree);
+  } else if (activePhysics) {
+    updateTelemetryHUD(activePhysics.getStats(), false);
+  } else if (activeCompat) {
+    updateTelemetryHUD(activeCompat.getStats().ferrum, false);
   } else if (activeGallery) {
     updateTelemetryHUD(activeGallery.getStats(), false);
   } else if (activeRunner) {
@@ -159,29 +188,34 @@ setInterval(() => {
 }, 150);
 
 // ============================================================================
-// Mode 1: LittlestTokyo Side-by-Side Comparison vs Three.js Official Example
+// Mode 1: LittlestTokyo Cinema Night/Sunset + 36x City vs Three.js Official
 // ============================================================================
 
 function renderTokyoPanel(progressMsg = ''): void {
   controlPanel.classList.add('tokyo-dock');
   const views: { id: TokyoViewMode; label: string }[] = [
     { id: 'split', label: '50/50 Split' },
-    { id: 'ferrum', label: 'Ferrum HDR' },
+    { id: 'ferrum', label: 'Ferrum Full' },
     { id: 'three', label: 'Three Official' },
   ];
-  const counts: TokyoBlockCount[] = [1, 4, 9, 16];
+  const moods: { id: TokyoMood; label: string }[] = [
+    { id: 'tokyo-night', label: 'Neon Rain Night' },
+    { id: 'sunset', label: 'Golden Sunset' },
+    { id: 'day', label: 'Daylight HDR' },
+    { id: 'speed-parity', label: 'Direct-SDR Speed' },
+  ];
+  const counts: TokyoBlockCount[] = [1, 4, 9, 16, 36];
 
-  const existingDrawer = document.getElementById('tokyo-bench-drawer');
-  existingDrawer?.remove();
+  document.getElementById('tokyo-bench-drawer')?.remove();
   if (tokyoBenchRows.length > 0 && currentMode === 'tokyo') {
     const drawer = document.createElement('div');
     drawer.id = 'tokyo-bench-drawer';
     drawer.className = 'tokyo-bench-drawer';
     drawer.innerHTML = `
-      <div class="section-heading">LittlestTokyo Benchmark (Same GLB)</div>
+      <div class="section-heading">Same-Pipeline LittlestTokyo Benchmark</div>
       <table class="results-table">
         <thead>
-          <tr><th>Scale</th><th>Three CPU</th><th>Ferrum CPU</th><th>Draws (T→F)</th></tr>
+          <tr><th>Scale</th><th>Three FPS/CPU</th><th>Ferrum FPS/CPU</th><th>Draws (T→F)</th></tr>
         </thead>
         <tbody>
           ${tokyoBenchRows
@@ -189,9 +223,9 @@ function renderTokyoPanel(progressMsg = ''): void {
               const gain = r.threeCpuMs / Math.max(r.ferrumCpuMs, 0.01);
               return `
                 <tr class="ferrum-row">
-                  <td>${r.blocks}× (${r.blocks * 214}n)</td>
-                  <td>${r.threeCpuMs.toFixed(2)}ms</td>
-                  <td>${r.ferrumCpuMs.toFixed(2)}ms ${gain > 1.15 ? `<span class="badge-win">${gain.toFixed(1)}×</span>` : ''}</td>
+                  <td>${r.blocks}×</td>
+                  <td>${r.threeFps.toFixed(0)} / ${r.threeCpuMs.toFixed(1)}ms</td>
+                  <td>${r.ferrumFps.toFixed(0)} / ${r.ferrumCpuMs.toFixed(2)}ms <span class="badge-win">${gain.toFixed(1)}×</span></td>
                   <td>${r.threeDraws}→${r.ferrumDraws}</td>
                 </tr>`;
             })
@@ -202,6 +236,15 @@ function renderTokyoPanel(progressMsg = ''): void {
   }
 
   controlPanel.innerHTML = `
+    <div class="tokyo-dock-group">
+      ${moods
+        .map(
+          (m) =>
+            `<button class="ctrl-btn ${tokyoMood === m.id ? 'active' : ''}" data-tokyo-mood="${m.id}">${m.label}</button>`,
+        )
+        .join('')}
+    </div>
+    <div class="tokyo-dock-sep"></div>
     <div class="tokyo-dock-group">
       ${views
         .map(
@@ -217,18 +260,19 @@ function renderTokyoPanel(progressMsg = ''): void {
         .join('')}
     </div>
     <div class="tokyo-dock-sep"></div>
-    <div class="tokyo-dock-group">
-      <label class="dock-chip"><input id="t-shadows" type="checkbox" ${tokyoShadows ? 'checked' : ''} />Shadows</label>
-      <label class="dock-chip"><input id="t-ssao" type="checkbox" ${tokyoSsao ? 'checked' : ''} />SSAO</label>
-      <label class="dock-chip"><input id="t-bloom" type="checkbox" ${tokyoBloom ? 'checked' : ''} />Bloom</label>
-      <label class="dock-chip"><input id="t-play" type="checkbox" ${tokyoPlaying ? 'checked' : ''} />Anim</label>
-      <label class="dock-chip"><input id="t-orbit" type="checkbox" ${tokyoAutoOrbit ? 'checked' : ''} />Orbit</label>
-    </div>
-    <div class="tokyo-dock-sep"></div>
-    <button id="btn-tokyo-bench" class="primary-action" style="width:auto;padding:7px 12px" ${tokyoBenchRunning ? 'disabled' : ''}>
-      ${tokyoBenchRunning ? progressMsg || 'Benchmarking...' : 'Run 1×–16× Bench'}
+    <button id="btn-tokyo-bench" class="primary-action" style="width:auto;padding:7px 11px" ${tokyoBenchRunning ? 'disabled' : ''}>
+      ${tokyoBenchRunning ? progressMsg || 'Benchmarking...' : 'Run 1×–36× Bench'}
     </button>
   `;
+
+  controlPanel.querySelectorAll<HTMLButtonElement>('[data-tokyo-mood]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (tokyoBenchRunning) return;
+      tokyoMood = btn.dataset.tokyoMood as TokyoMood;
+      activeTokyo?.setMood(tokyoMood);
+      renderTokyoPanel();
+    });
+  });
 
   controlPanel.querySelectorAll<HTMLButtonElement>('[data-tokyo-view]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -244,40 +288,24 @@ function renderTokyoPanel(progressMsg = ''): void {
     btn.addEventListener('click', () => {
       if (tokyoBenchRunning) return;
       tokyoBlocks = Number(btn.dataset.tokyoBlocks) as TokyoBlockCount;
+      if (tokyoBlocks >= 16 && tokyoMood !== 'speed-parity') {
+        tokyoMood = 'speed-parity';
+        activeTokyo?.setMood('speed-parity');
+      }
       activeTokyo?.setBlockCount(tokyoBlocks);
       renderTokyoPanel();
     });
   });
 
-  controlPanel.querySelector<HTMLInputElement>('#t-shadows')?.addEventListener('change', (e) => {
-    tokyoShadows = (e.target as HTMLInputElement).checked;
-    activeTokyo?.setPostFx({ shadows: tokyoShadows });
-  });
-  controlPanel.querySelector<HTMLInputElement>('#t-ssao')?.addEventListener('change', (e) => {
-    tokyoSsao = (e.target as HTMLInputElement).checked;
-    activeTokyo?.setPostFx({ ssao: tokyoSsao });
-  });
-  controlPanel.querySelector<HTMLInputElement>('#t-bloom')?.addEventListener('change', (e) => {
-    tokyoBloom = (e.target as HTMLInputElement).checked;
-    activeTokyo?.setPostFx({ bloom: tokyoBloom });
-  });
-  controlPanel.querySelector<HTMLInputElement>('#t-play')?.addEventListener('change', (e) => {
-    tokyoPlaying = (e.target as HTMLInputElement).checked;
-    activeTokyo?.setPostFx({ playing: tokyoPlaying });
-  });
-  controlPanel.querySelector<HTMLInputElement>('#t-orbit')?.addEventListener('change', (e) => {
-    tokyoAutoOrbit = (e.target as HTMLInputElement).checked;
-    activeTokyo?.setPostFx({ autoOrbit: tokyoAutoOrbit });
-  });
   controlPanel.querySelector<HTMLButtonElement>('#btn-tokyo-bench')?.addEventListener('click', async () => {
-    await triggerTokyoBenchmark([1, 4, 9, 16]);
+    await triggerTokyoBenchmark([1, 9, 16, 36]);
   });
 }
 
 async function triggerTokyoBenchmark(counts: TokyoBlockCount[]): Promise<TokyoBenchRow[]> {
   if (!activeTokyo || tokyoBenchRunning) return tokyoBenchRows;
   tokyoBenchRunning = true;
-  renderTokyoPanel('Starting LittlestTokyo benchmark...');
+  renderTokyoPanel('Benchmarking...');
   tokyoBenchRows = await activeTokyo.runExclusiveBenchmark(counts, (msg) => {
     renderTokyoPanel(msg);
   });
@@ -289,26 +317,198 @@ async function triggerTokyoBenchmark(counts: TokyoBlockCount[]): Promise<TokyoBe
 async function enterTokyoMode(): Promise<void> {
   cleanupActive();
   engineStatusDot.className = 'status-dot';
-  activeEngineLabel.textContent = 'Ferrum 2.0 vs Three.js 0.188';
+  activeEngineLabel.textContent = 'Ferrum 2.1 vs Three.js 0.188';
   telemetryPanel.classList.toggle('compact-hidden', tokyoView === 'split');
   renderTokyoPanel();
 
   try {
-    activeTokyo = await createTokyoComparison(host, tokyoBlocks, tokyoView, (msg) => {
+    activeTokyo = await createTokyoComparison(host, tokyoBlocks, tokyoView, tokyoMood, (msg) => {
       tokyoStatus = msg;
-      renderTokyoPanel();
     });
+    activeTokyo.setPostFx({ playing: tokyoPlaying, autoOrbit: tokyoAutoOrbit });
   } catch (err) {
     tokyoStatus = `Error: ${String(err)}`;
-    renderTokyoPanel();
   }
 }
 
 // ============================================================================
-// Mode 2: Official Three.js GLB & Skinning Gallery
+// Mode 2: 500k GPU Compute Particles + 2,500 Rust 3D Rigid-Body Physics Arena
+// ============================================================================
+
+function renderPhysicsPanel(st: PhysicsArenaState): void {
+  controlPanel.classList.remove('tokyo-dock');
+  controlPanel.innerHTML = `
+    <div>
+      <div class="section-heading">Built-in Rust 3D Physics + GPU Compute</div>
+      <p class="section-desc">
+        <strong>${st.rigidBodyCount.toLocaleString()}</strong> colliding metallic PBR rigid bodies simulated in Rust WASM Spatial-Hash Physics (zero external physics library!) +
+        <strong>${st.gpuParticleCount.toLocaleString()}</strong> GPU-Compute 3D energy sparks in 1 draw call, reflecting off a wet obsidian SSR floor.
+      </p>
+    </div>
+
+    <div>
+      <div class="section-heading">Rust Colliding Rigid Bodies</div>
+      <div class="btn-group triple">
+        ${[1000, 2000, 3500]
+          .map(
+            (n) =>
+              `<button class="ctrl-btn ${st.rigidBodyCount === n ? 'active' : ''}" data-pbodies="${n}">${n.toLocaleString()}</button>`,
+          )
+          .join('')}
+      </div>
+    </div>
+
+    <div>
+      <div class="section-heading">WGSL Compute GPU Particles</div>
+      <div class="btn-group triple">
+        ${[100_000, 500_000, 1_000_000]
+          .map(
+            (n) =>
+              `<button class="ctrl-btn ${st.gpuParticleCount === n ? 'active' : ''}" data-ppart="${n}">${n >= 1_000_000 ? '1.0M' : `${n / 1000}k`}</button>`,
+          )
+          .join('')}
+      </div>
+    </div>
+
+    <div class="btn-group">
+      <button id="btn-shockwave" class="primary-action">Detonate Shockwave</button>
+      <button id="btn-drop-wave" class="ctrl-btn">Drop New Tower</button>
+    </div>
+
+    <div class="toggle-row">
+      <span>Gravity Vortex Swirl (Physics)</span>
+      <input id="chk-vortex" type="checkbox" ${st.vortexActive ? 'checked' : ''} />
+    </div>
+
+    <div class="callout-box">
+      Double-click anywhere on the arena floor to detonate a 3D shockwave simultaneously across all Rust rigid bodies and all ${st.gpuParticleCount.toLocaleString()} GPU Compute particles!
+      Entire Rust core (ECS + glTF + Animation + Skinning + 3D Physics): only ${(FERRUM_WASM_META.gzipBytes / 1024).toFixed(1)} KB gzip.
+    </div>
+  `;
+
+  controlPanel.querySelectorAll<HTMLButtonElement>('[data-pbodies]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      physicsBodies = Number(btn.dataset.pbodies);
+      activePhysics?.setCounts(physicsBodies, physicsParticles);
+    });
+  });
+  controlPanel.querySelectorAll<HTMLButtonElement>('[data-ppart]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      physicsParticles = Number(btn.dataset.ppart);
+      activePhysics?.setCounts(physicsBodies, physicsParticles);
+    });
+  });
+  controlPanel.querySelector<HTMLButtonElement>('#btn-shockwave')?.addEventListener('click', () => {
+    activePhysics?.detonateShockwave([0, 1.0, 0]);
+  });
+  controlPanel.querySelector<HTMLButtonElement>('#btn-drop-wave')?.addEventListener('click', () => {
+    activePhysics?.dropNewWave();
+  });
+  controlPanel.querySelector<HTMLInputElement>('#chk-vortex')?.addEventListener('change', (e) => {
+    activePhysics?.setVortex((e.target as HTMLInputElement).checked);
+  });
+}
+
+async function enterPhysicsMode(): Promise<void> {
+  cleanupActive();
+  telemetryPanel.classList.remove('compact-hidden');
+  engineStatusDot.className = 'status-dot';
+  activeEngineLabel.textContent = 'Ferrum 2.1 — 500k GPU + Physics';
+
+  activePhysics = await createPhysicsArena(host, physicsBodies, physicsParticles, (st) => {
+    renderPhysicsPanel(st);
+  });
+}
+
+// ============================================================================
+// Mode 3: 1-Line Three.js Migration Duel (`@ferrum/engine/three`)
+// ============================================================================
+
+function renderCompatPanel(): void {
+  controlPanel.classList.add('tokyo-dock');
+
+  document.getElementById('tokyo-bench-drawer')?.remove();
+  if (compatDuelRow && currentMode === 'compat') {
+    const r = compatDuelRow;
+    const cpuGain = r.threeCpuMs / Math.max(r.ferrumCpuMs, 0.01);
+    const drawer = document.createElement('div');
+    drawer.id = 'tokyo-bench-drawer';
+    drawer.className = 'tokyo-bench-drawer';
+    drawer.innerHTML = `
+      <div class="section-heading">1-Line Migration Result (${r.meshCount.toLocaleString()} OOP Meshes)</div>
+      <table class="results-table">
+        <thead><tr><th>Import Source</th><th>FPS</th><th>CPU ms</th><th>Draws</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>from 'three'</td>
+            <td>${r.threeFps.toFixed(1)}</td>
+            <td>${r.threeCpuMs.toFixed(1)} ms</td>
+            <td>${r.threeDraws.toLocaleString()}</td>
+          </tr>
+          <tr class="ferrum-row">
+            <td>from '@ferrum/engine/three'</td>
+            <td>${r.ferrumFps.toFixed(1)}</td>
+            <td>${r.ferrumCpuMs.toFixed(2)} ms <span class="badge-win">${cpuGain.toFixed(1)}×</span></td>
+            <td>${r.ferrumDraws}</td>
+          </tr>
+        </tbody>
+      </table>`;
+    document.getElementById('app')!.appendChild(drawer);
+  }
+
+  controlPanel.innerHTML = `
+    <div class="tokyo-dock-group">
+      ${[5000, 10_000, 15_000]
+        .map(
+          (n) =>
+            `<button class="ctrl-btn ${compatMeshCount === n ? 'active' : ''}" data-compat-count="${n}">${n / 1000}k OOP Meshes</button>`,
+        )
+        .join('')}
+    </div>
+    <div class="tokyo-dock-sep"></div>
+    <button id="btn-compat-duel" class="primary-action" style="width:auto;padding:7px 12px" ${compatDuelRunning ? 'disabled' : ''}>
+      ${compatDuelRunning ? 'Measuring Exclusive Duel...' : 'Run Exclusive Speed Duel'}
+    </button>
+  `;
+
+  controlPanel.querySelectorAll<HTMLButtonElement>('[data-compat-count]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (compatDuelRunning) return;
+      compatMeshCount = Number(btn.dataset.compatCount);
+      renderCompatPanel();
+      await activeCompat?.setMeshCount(compatMeshCount);
+    });
+  });
+  controlPanel.querySelector<HTMLButtonElement>('#btn-compat-duel')?.addEventListener('click', async () => {
+    await triggerCompatDuel();
+  });
+}
+
+async function triggerCompatDuel(): Promise<MigrationDuelRow | null> {
+  if (!activeCompat || compatDuelRunning) return compatDuelRow;
+  compatDuelRunning = true;
+  renderCompatPanel();
+  compatDuelRow = await activeCompat.runExclusiveDuel();
+  compatDuelRunning = false;
+  renderCompatPanel();
+  return compatDuelRow;
+}
+
+async function enterCompatMode(): Promise<void> {
+  cleanupActive();
+  telemetryPanel.classList.add('compact-hidden');
+  engineStatusDot.className = 'status-dot';
+  activeEngineLabel.textContent = '@ferrum/engine/three Compat';
+  renderCompatPanel();
+  activeCompat = await createMigrationDuel(host, compatMeshCount);
+}
+
+// ============================================================================
+// Mode 4: Official Three.js GLB & Skinning Gallery
 // ============================================================================
 
 function renderGalleryPanel(gState: GalleryState): void {
+  controlPanel.classList.remove('tokyo-dock');
   const models: { id: OfficialModelId; label: string }[] = [
     { id: 'helmet', label: 'DamagedHelmet' },
     { id: 'robot', label: 'RobotExpressive' },
@@ -383,30 +583,15 @@ function renderGalleryPanel(gState: GalleryState): void {
           .join('')}
       </div>
     </div>
-
     <p class="section-desc">${gState.summary}</p>
-
     ${robotSection}
     ${foundrySection}
-
     <div>
       <div class="section-heading">HDR Render Controls</div>
-      <div class="toggle-row">
-        <span>2048px PCF Shadows</span>
-        <input id="g-shadows" type="checkbox" ${galleryShadows ? 'checked' : ''} />
-      </div>
-      <div class="toggle-row">
-        <span>Depth SSAO</span>
-        <input id="g-ssao" type="checkbox" ${gallerySsao ? 'checked' : ''} />
-      </div>
-      <div class="toggle-row">
-        <span>HDR Emissive Bloom</span>
-        <input id="g-bloom" type="checkbox" ${galleryBloom ? 'checked' : ''} />
-      </div>
-      <div class="toggle-row">
-        <span>Turntable / Gimbal Motion</span>
-        <input id="g-spin" type="checkbox" ${galleryAutoSpin ? 'checked' : ''} />
-      </div>
+      <div class="toggle-row"><span>2048px Vogel Soft Shadows</span><input id="g-shadows" type="checkbox" ${galleryShadows ? 'checked' : ''} /></div>
+      <div class="toggle-row"><span>Depth SSAO</span><input id="g-ssao" type="checkbox" ${gallerySsao ? 'checked' : ''} /></div>
+      <div class="toggle-row"><span>HDR Emissive Bloom</span><input id="g-bloom" type="checkbox" ${galleryBloom ? 'checked' : ''} /></div>
+      <div class="toggle-row"><span>Turntable / Gimbal Motion</span><input id="g-spin" type="checkbox" ${galleryAutoSpin ? 'checked' : ''} /></div>
     </div>
   `;
 
@@ -416,19 +601,12 @@ function renderGalleryPanel(gState: GalleryState): void {
       void activeGallery?.selectModel(galleryModel);
     });
   });
-
   controlPanel.querySelectorAll<HTMLButtonElement>('[data-clip]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      activeGallery?.selectClip(btn.dataset.clip!);
-    });
+    btn.addEventListener('click', () => activeGallery?.selectClip(btn.dataset.clip!));
   });
-
   controlPanel.querySelectorAll<HTMLButtonElement>('[data-squad]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      activeGallery?.setSquadSize(Number(btn.dataset.squad));
-    });
+    btn.addEventListener('click', () => activeGallery?.setSquadSize(Number(btn.dataset.squad)));
   });
-
   controlPanel.querySelector<HTMLInputElement>('#g-shadows')?.addEventListener('change', (e) => {
     galleryShadows = (e.target as HTMLInputElement).checked;
     activeGallery?.setPostFx({ shadows: galleryShadows });
@@ -459,7 +637,7 @@ async function enterGalleryMode(): Promise<void> {
   cleanupActive();
   telemetryPanel.classList.remove('compact-hidden');
   engineStatusDot.className = 'status-dot';
-  activeEngineLabel.textContent = 'Ferrum 2.0 — Official Gallery';
+  activeEngineLabel.textContent = 'Ferrum 2.1 — Official Gallery';
 
   activeGallery = await createOfficialGallery(host, galleryModel, (st) => {
     renderGalleryPanel(st);
@@ -468,7 +646,7 @@ async function enterGalleryMode(): Promise<void> {
 }
 
 // ============================================================================
-// Mode 3: 100k Dynamic PBR Swarm Benchmark vs Three.js
+// Mode 5: 100k / 250k Dynamic PBR Swarm Benchmark vs Three.js
 // ============================================================================
 
 async function startBenchmarkEngine(): Promise<void> {
@@ -491,7 +669,8 @@ async function startBenchmarkEngine(): Promise<void> {
 }
 
 function renderBenchmarkPanel(statusMsg = ''): void {
-  const counts = [10_000, 25_000, 50_000, 100_000];
+  controlPanel.classList.remove('tokyo-dock');
+  const counts = [10_000, 50_000, 100_000, 200_000];
   const engines: { id: EngineChoice; label: string; isThree: boolean }[] = [
     { id: 'ferrum', label: 'Ferrum WebGPU', isThree: false },
     { id: 'three-webgl-instanced', label: 'Three WebGL2', isThree: true },
@@ -508,9 +687,7 @@ function renderBenchmarkPanel(statusMsg = ''): void {
       <div>
         <div class="section-heading">Measured Suite (${suiteResults[0].entityCount.toLocaleString()} entities)</div>
         <table class="results-table">
-          <thead>
-            <tr><th>Engine</th><th>FPS</th><th>CPU ms</th><th>P99 ms</th></tr>
-          </thead>
+          <thead><tr><th>Engine</th><th>FPS</th><th>CPU ms</th><th>P99 ms</th></tr></thead>
           <tbody>
             ${suiteResults
               .map((r) => {
@@ -523,7 +700,7 @@ function renderBenchmarkPanel(statusMsg = ''): void {
                     : null;
                 return `
                   <tr class="${r.engine === 'ferrum' ? 'ferrum-row' : ''}">
-                    <td>${r.label.replace('Three.js 0.188 ', 'Three ').replace('Ferrum 1.0 ', 'Ferrum ').replace('Ferrum 2.0 ', 'Ferrum ')}</td>
+                    <td>${r.label.replace('Three.js 0.188 ', 'Three ').replace('Ferrum 2.1 ', 'Ferrum ')}</td>
                     <td>${r.avgFps.toFixed(1)}</td>
                     <td>${r.avgCpuMs.toFixed(2)}${cpuSpeedup && cpuSpeedup > 1.15 ? ` <span class="badge-win">${cpuSpeedup.toFixed(1)}×</span>` : ''}</td>
                     <td>${r.p99FrameMs.toFixed(1)}</td>
@@ -537,15 +714,13 @@ function renderBenchmarkPanel(statusMsg = ''): void {
 
   controlPanel.innerHTML = `
     <div>
-      <div class="section-heading">Active Engine</div>
+      <div class="section-heading">Active Engine (Direct-SDR 1-to-1 Parity)</div>
       <div class="btn-group">
         ${engines
           .map((e) => {
             const cls =
               selectedEngine === e.id
-                ? e.isThree
-                  ? 'ctrl-btn active-three'
-                  : 'ctrl-btn active'
+                ? e.isThree ? 'ctrl-btn active-three' : 'ctrl-btn active'
                 : 'ctrl-btn';
             return `<button class="${cls}" data-engine="${e.id}">${e.label}</button>`;
           })
@@ -575,7 +750,7 @@ function renderBenchmarkPanel(statusMsg = ''): void {
     </button>
 
     <div class="callout-box">
-      Identical 5-arm orbital galaxy math, 16 alloy PBR colors, 3 dynamic point lights, directional shadow map. Ferrum executes Rust WASM SoA transforms + WGSL compute frustum culling + drawIndexedIndirect.
+      Identical 5-arm orbital galaxy math, 16 alloy PBR colors, 3 point lights, 2048px shadow map, Direct-to-Swapchain 8-bit parity. Ferrum runs Rust WASM SoA + WGSL compute frustum culling + drawIndexedIndirect.
     </div>
 
     ${resultsHtml}
@@ -590,7 +765,6 @@ function renderBenchmarkPanel(statusMsg = ''): void {
       await startBenchmarkEngine();
     });
   });
-
   controlPanel.querySelectorAll<HTMLButtonElement>('[data-count]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (suiteRunning) return;
@@ -600,12 +774,10 @@ function renderBenchmarkPanel(statusMsg = ''): void {
       await startBenchmarkEngine();
     });
   });
-
   controlPanel.querySelector<HTMLInputElement>('#chk-shadows')?.addEventListener('change', (e) => {
     shadowsEnabled = (e.target as HTMLInputElement).checked;
     activeRunner?.setShadows(shadowsEnabled);
   });
-
   controlPanel.querySelector<HTMLButtonElement>('#btn-run-suite')?.addEventListener('click', async () => {
     await triggerAutomatedSuite();
   });
@@ -626,14 +798,15 @@ async function triggerAutomatedSuite(): Promise<TrialResult[]> {
 }
 
 // ============================================================================
-// Mode 4: 2.0.0 Verification Suite (16 WebGPU Checks)
+// Mode 6: 2.1.0 Verification Suite (20 WebGPU Checks)
 // ============================================================================
 
 async function enterVerifyMode(): Promise<VerificationReport> {
   cleanupActive();
+  controlPanel.classList.remove('tokyo-dock');
   telemetryPanel.classList.remove('compact-hidden');
   engineStatusDot.className = 'status-dot';
-  activeEngineLabel.textContent = 'Ferrum 2.0 — Verification';
+  activeEngineLabel.textContent = 'Ferrum 2.1 — Verification';
 
   const liveChecks: VerificationReport['checks'] = [];
   const paintVerify = (finalReport?: VerificationReport) => {
@@ -641,15 +814,15 @@ async function enterVerifyMode(): Promise<VerificationReport> {
       ? `<div class="callout-box" style="border-color:${finalReport.allPassed ? 'rgba(16,185,129,0.55)' : 'rgba(239,68,68,0.55)'};color:${finalReport.allPassed ? '#6ee7b7' : '#fca5a5'}">
           ${finalReport.allPassed ? `ALL ${finalReport.totalCount} CHECKS PASSED` : 'VERIFICATION FAILED'} — ${finalReport.passedCount}/${finalReport.totalCount} · ${finalReport.webgpuValidationErrors.length} WebGPU errors
         </div>`
-      : `<div class="callout-box">Executing 2.0.0 production verification suite inside live WebGPU device…</div>`;
+      : `<div class="callout-box">Executing 2.1.0 full WebGPU verification suite…</div>`;
 
     controlPanel.innerHTML = `
       <div>
-        <div class="section-heading">Ferrum 2.0.0 WebGPU &amp; Official GLB Audit</div>
-        <p class="section-desc">Validates Draco, animation, skinning, IBL, SSAO, Bloom, raycast &amp; 50k swarm under GPUDevice error scopes.</p>
+        <div class="section-heading">Ferrum 2.1.0 WebGPU Audit (20 Checks)</div>
+        <p class="section-desc">Validates Rust Physics, 500k GPU Particles, SSR, God Rays, Draco, Skinning, @ferrum/engine/three &amp; 0 GPU errors.</p>
       </div>
       ${banner}
-      <button id="btn-rerun-verify" class="primary-action">Re-run 17-Point Suite</button>
+      <button id="btn-rerun-verify" class="primary-action">Re-run 20-Point Suite</button>
       <div class="verify-list">
         ${liveChecks
           .map(
@@ -688,7 +861,7 @@ async function enterVerifyMode(): Promise<VerificationReport> {
 
 async function switchMode(mode: AppMode): Promise<void> {
   currentMode = mode;
-  controlPanel.classList.toggle('tokyo-dock', mode === 'tokyo');
+  controlPanel.classList.toggle('tokyo-dock', mode === 'tokyo' || mode === 'compat');
   document.getElementById('tokyo-bench-drawer')?.remove();
   document.querySelectorAll<HTMLButtonElement>('.mode-tab').forEach((btn) => {
     const active = btn.dataset.mode === mode;
@@ -696,11 +869,11 @@ async function switchMode(mode: AppMode): Promise<void> {
     btn.setAttribute('aria-selected', String(active));
   });
 
-  if (mode === 'tokyo') {
-    await enterTokyoMode();
-  } else if (mode === 'gallery') {
-    await enterGalleryMode();
-  } else if (mode === 'benchmark') {
+  if (mode === 'tokyo') await enterTokyoMode();
+  else if (mode === 'physics') await enterPhysicsMode();
+  else if (mode === 'compat') await enterCompatMode();
+  else if (mode === 'gallery') await enterGalleryMode();
+  else if (mode === 'benchmark') {
     renderBenchmarkPanel();
     await startBenchmarkEngine();
   } else {
@@ -710,28 +883,38 @@ async function switchMode(mode: AppMode): Promise<void> {
 
 document.querySelectorAll<HTMLButtonElement>('.mode-tab').forEach((btn) => {
   btn.addEventListener('click', () => {
-    if (suiteRunning || tokyoBenchRunning) return;
+    if (suiteRunning || tokyoBenchRunning || compatDuelRunning) return;
     void switchMode(btn.dataset.mode as AppMode);
   });
 });
 
 (window as unknown as Record<string, unknown>).__FERRUM_APP__ = {
   switchMode,
-  setTokyoConfig: async (blocks: TokyoBlockCount, view: TokyoViewMode) => {
+  setTokyoConfig: async (blocks: TokyoBlockCount, view: TokyoViewMode, mood: TokyoMood = tokyoMood) => {
     tokyoBlocks = blocks;
     tokyoView = view;
+    tokyoMood = mood;
     if (currentMode !== 'tokyo') {
       await switchMode('tokyo');
     } else if (activeTokyo) {
+      activeTokyo.setMood(mood);
       activeTokyo.setBlockCount(blocks);
       activeTokyo.setViewMode(view);
       telemetryPanel.classList.toggle('compact-hidden', view === 'split');
       renderTokyoPanel();
     }
   },
-  runTokyoBenchmark: async (counts: TokyoBlockCount[] = [1, 4, 9, 16]) => {
+  runTokyoBenchmark: async (counts: TokyoBlockCount[] = [1, 9, 16, 36]) => {
     if (currentMode !== 'tokyo') await switchMode('tokyo');
     return await triggerTokyoBenchmark(counts);
+  },
+  runCompatDuel: async (count = 10_000) => {
+    compatMeshCount = count;
+    if (currentMode !== 'compat') await switchMode('compat');
+    return await triggerCompatDuel();
+  },
+  triggerPhysicsShockwave: () => {
+    activePhysics?.detonateShockwave([0, 1.0, 0]);
   },
   selectGalleryModel: async (model: OfficialModelId, clip?: string, squad = 1) => {
     galleryModel = model;
@@ -771,11 +954,14 @@ document.querySelectorAll<HTMLButtonElement>('.mode-tab').forEach((btn) => {
     tokyoStatus,
     tokyoStats: activeTokyo?.getStats() ?? null,
     tokyoBenchRows,
+    physicsStats: activePhysics?.getStats() ?? null,
+    compatStats: activeCompat?.getStats() ?? null,
+    compatDuelRow,
     galleryState: activeGallery?.getState() ?? null,
     selectedEngine,
     selectedCount,
     shadowsEnabled,
-    liveStats: activeRunner?.getStats() ?? activeGallery?.getStats() ?? null,
+    liveStats: activeRunner?.getStats() ?? activeGallery?.getStats() ?? activePhysics?.getStats() ?? null,
     suiteResults,
     lastGlbBench,
     lastVerifyReport,

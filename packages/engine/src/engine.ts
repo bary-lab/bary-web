@@ -18,6 +18,16 @@ export interface EngineOptions extends WasmLoadOptions {
   bloomIntensity?: number;
   ssaoEnabled?: boolean;
   ssaoIntensity?: number;
+  ssrEnabled?: boolean;
+  ssrIntensity?: number;
+  godRaysEnabled?: boolean;
+  godRaysIntensity?: number;
+  sunShaftColor?: ColorRGB;
+  wetness?: number;
+  nightGlow?: number;
+  fogColor?: ColorRGB;
+  fogDensity?: number;
+  saturation?: number;
   vignette?: number;
   skyHorizon?: ColorRGB;
   skyZenith?: ColorRGB;
@@ -114,16 +124,18 @@ export class FerrumEngine {
 
   /**
    * Renders a single frame immediately:
-   * 1. Rust keyframe animation evaluation -> local TRS
-   * 2. Rust hierarchy world matrix & bounds propagation
-   * 3. Rust skeletal skin joint matrix computation
-   * 4. WebGPU compute cull -> shadow map -> HDR PBR + PMREM IBL -> SSAO + Bloom + ACES composite
+   * 1. Rust spatial-hash 3D rigid-body physics step
+   * 2. Rust keyframe animation evaluation -> local TRS
+   * 3. Rust hierarchy world matrix & bounds propagation
+   * 4. Rust world-space skeletal skin matrix computation
+   * 5. WebGPU GPU particles + compute cull + shadow map + Direct-SDR or Cinema HDR (SSR + GodRays + SSAO + Bloom + ACES)
    */
   render(dtSec = 0): void {
     if (this.disposed) return;
     this.elapsedSec += dtSec;
 
     const stepStart = performance.now();
+    this.world.stepPhysics(dtSec);
     this.world.stepAnimations(dtSec);
     this.world.step();
     this.world.stepSkins();
@@ -137,6 +149,7 @@ export class FerrumEngine {
       this.elapsedSec,
       this.canvas.width,
       this.canvas.height,
+      dtSec,
     );
 
     this.stats.cpuStepMs = cpuStepMs;
@@ -150,7 +163,6 @@ export class FerrumEngine {
     this.stats.jsHeapMB = perfMem ? perfMem.usedJSHeapSize / (1024 * 1024) : null;
   }
 
-  /** Starts a managed `requestAnimationFrame` loop calling `onFrame(dt, elapsed)` before rendering each frame. */
   loop(onFrame?: (dtSec: number, elapsedSec: number) => void): void {
     if (this.disposed || this.running) return;
     this.running = true;
@@ -204,14 +216,11 @@ export class FerrumEngine {
   }
 }
 
-/**
- * Initializes the Ferrum WebGPU + Rust WASM 3D Engine bound to `options.canvas`.
- */
 export async function createEngine(options: EngineOptions): Promise<FerrumEngine> {
   if (typeof navigator === 'undefined' || !navigator.gpu) {
     throw new FerrumWebGPUError(
       'WEBGPU_UNSUPPORTED',
-      'WebGPU is not available in this browser/environment. Ferrum 2.0 requires a WebGPU-capable browser (Chrome 113+, Edge 113+, Safari 18+, Firefox 141+).',
+      'WebGPU is not available in this browser/environment. Ferrum 2.1 requires a WebGPU-capable browser (Chrome 113+, Edge 113+, Safari 18+, Firefox 141+).',
     );
   }
 
@@ -259,6 +268,16 @@ export async function createEngine(options: EngineOptions): Promise<FerrumEngine
     bloomIntensity: options.bloomIntensity,
     ssaoEnabled: options.ssaoEnabled,
     ssaoIntensity: options.ssaoIntensity,
+    ssrEnabled: options.ssrEnabled,
+    ssrIntensity: options.ssrIntensity,
+    godRaysEnabled: options.godRaysEnabled,
+    godRaysIntensity: options.godRaysIntensity,
+    sunShaftColor: options.sunShaftColor,
+    wetness: options.wetness,
+    nightGlow: options.nightGlow,
+    fogColor: options.fogColor,
+    fogDensity: options.fogDensity,
+    saturation: options.saturation,
     vignette: options.vignette,
     skyHorizon: options.skyHorizon,
     skyZenith: options.skyZenith,

@@ -8,6 +8,7 @@ use ferrum_core::gltf::{parse_glb, ParsedGlb};
 use ferrum_core::handle::EntityId;
 use ferrum_core::kernels::{step_orbital_swarm, step_wave_grid};
 use ferrum_core::math::{Mat4, Ray, Vec3};
+use ferrum_core::physics::PhysicsWorld;
 use ferrum_core::raycast::raycast_nearest;
 use ferrum_core::world::World;
 
@@ -811,4 +812,102 @@ pub extern "C" fn glb_skin_joints_ptr(ptr: *const ParsedGlb, idx: u32) -> *const
 pub extern "C" fn glb_skin_joints_len(ptr: *const ParsedGlb, idx: u32) -> u32 {
     if ptr.is_null() { return 0; }
     unsafe { (&*ptr).skins.get(idx as usize).map_or(0, |s| s.joints.len() as u32) }
+}
+
+// ============================================================================
+// Built-in 3D Rigid-Body Physics Engine (`PhysicsWorld`)
+// ============================================================================
+
+#[no_mangle]
+pub extern "C" fn physics_create(initial_capacity: u32) -> *mut PhysicsWorld {
+    Box::into_raw(Box::new(PhysicsWorld::new(initial_capacity as usize)))
+}
+
+#[no_mangle]
+pub extern "C" fn physics_destroy(ptr: *mut PhysicsWorld) {
+    if !ptr.is_null() {
+        unsafe { drop(Box::from_raw(ptr)) };
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn physics_clear(ptr: *mut PhysicsWorld) {
+    if !ptr.is_null() {
+        unsafe { (&mut *ptr).clear() };
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn physics_body_count(ptr: *const PhysicsWorld) -> u32 {
+    if ptr.is_null() { return 0; }
+    unsafe { (&*ptr).body_count() }
+}
+
+#[no_mangle]
+pub extern "C" fn physics_set_bounds(ptr: *mut PhysicsWorld, floor_y: f32, arena_half_extent: f32) {
+    if !ptr.is_null() {
+        unsafe { (&mut *ptr).set_bounds(floor_y, arena_half_extent) };
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn physics_set_gravity(ptr: *mut PhysicsWorld, gx: f32, gy: f32, gz: f32) {
+    if !ptr.is_null() {
+        unsafe { (&mut *ptr).set_gravity(gx, gy, gz) };
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn physics_add_body(
+    ptr: *mut PhysicsWorld,
+    entity_id: u32,
+    x: f32,
+    y: f32,
+    z: f32,
+    vx: f32,
+    vy: f32,
+    vz: f32,
+    radius: f32,
+    mass: f32,
+    restitution: f32,
+) -> u32 {
+    if ptr.is_null() { return u32::MAX; }
+    unsafe {
+        (&mut *ptr).add_body(EntityId(entity_id), x, y, z, vx, vy, vz, radius, mass, restitution)
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn physics_apply_explosion(
+    ptr: *mut PhysicsWorld,
+    cx: f32,
+    cy: f32,
+    cz: f32,
+    radius: f32,
+    strength: f32,
+) {
+    if !ptr.is_null() {
+        unsafe { (&mut *ptr).apply_explosion(cx, cy, cz, radius, strength) };
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn physics_apply_vortex(
+    ptr: *mut PhysicsWorld,
+    cx: f32,
+    cy: f32,
+    cz: f32,
+    strength: f32,
+    dt: f32,
+) {
+    if !ptr.is_null() {
+        unsafe { (&mut *ptr).apply_vortex(cx, cy, cz, strength, dt) };
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn physics_step(ptr: *mut PhysicsWorld, world_ptr: *mut World, dt: f32) {
+    if !ptr.is_null() && !world_ptr.is_null() {
+        unsafe { (&mut *ptr).step(&mut *world_ptr, dt) };
+    }
 }

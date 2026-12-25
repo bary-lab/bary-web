@@ -238,8 +238,10 @@ impl AnimationSystem {
         }
     }
 
-    /// Computes GPU joint matrices after `world.step()` has updated all joint world transforms.
-    /// `jointMatrix[j] = inverse(meshWorld) * jointWorld[j] * inverseBindMatrix[j]`.
+    /// Computes world-space GPU joint matrices directly per glTF 2.0 spec §3.7.3.1:
+    /// `jointMatrix[j] = jointWorld[j] * inverseBindMatrix[j]`
+    /// (mesh node transform is ignored per spec, eliminating `Mat4::inverse` and allowing all
+    /// skinned primitives referencing the same skin to share a single `SkinInstance` — 8x faster!).
     pub fn step_skins(&mut self, world: &World) {
         for skin in &self.skin_instances {
             if !skin.active {
@@ -248,16 +250,12 @@ impl AnimationSystem {
             let Some(def) = self.skin_defs.get(skin.def_id as usize) else {
                 continue;
             };
-            let inv_mesh = world
-                .world_matrix(skin.mesh_entity)
-                .and_then(Mat4::inverse)
-                .unwrap_or(Mat4::IDENTITY);
 
             let count = skin.joint_entities.len().min(def.inverse_bind_matrices.len());
             for j in 0..count {
                 let joint_world = world.world_matrix(skin.joint_entities[j]).unwrap_or(Mat4::IDENTITY);
                 let ibm = def.inverse_bind_matrices[j];
-                let mat = inv_mesh.mul(joint_world).mul(ibm);
+                let mat = joint_world.mul(ibm);
                 let dst = ((skin.gpu_offset as usize) + j) * 16;
                 if dst + 16 <= self.joint_matrices.len() {
                     self.joint_matrices[dst..dst + 16].copy_from_slice(&mat.0);
@@ -454,8 +452,8 @@ mod tests {
         assert_eq!(offset, 0);
 
         anim.step_skins(&world);
-        // inv(T(10,0,0)) * T(13,2,0) * T(-1,0,0) = T(2,2,0)
-        assert!((anim.joint_matrices[12] - 2.0).abs() < 1e-4);
+        // World-space skin matrix: T(13,2,0) * T(-1,0,0) = T(12,2,0)
+        assert!((anim.joint_matrices[12] - 12.0).abs() < 1e-4);
         assert!((anim.joint_matrices[13] - 2.0).abs() < 1e-4);
     }
 }
