@@ -1,11 +1,14 @@
 import { OrbitControls, type OrbitControlsOptions } from './controls/orbit.js';
 import { BaryWebGPUError } from './errors.js';
 import type { ColorRGB } from './math/types.js';
-import { WebGPURenderer } from './renderer/pipeline.js';
+import { WebGPURenderer, type RendererOptions } from './renderer/pipeline.js';
+import { sanitizeSurfaceDimensions, type SanitizedSurfaceSize } from './renderer/postprocess.js';
 import type { CameraOptions } from './scene/camera.js';
 import { Scene } from './scene/scene.js';
 import { WasmWorld } from './wasm/kernel.js';
 import { loadBaryWasm, type WasmLoadOptions } from './wasm/loader.js';
+
+export { sanitizeSurfaceDimensions, type SanitizedSurfaceSize };
 
 export interface EngineOptions extends WasmLoadOptions {
   canvas: HTMLCanvasElement;
@@ -36,7 +39,21 @@ export interface EngineOptions extends WasmLoadOptions {
   maxPixelRatio?: number;
   initialCapacity?: number;
   camera?: CameraOptions;
+  /** Fired whenever the underlying WebGPU `GPUDevice` is lost. */
   onDeviceLost?: (info: GPUDeviceLostInfo) => void;
+  /** Fired after `recoverDevice()` successfully re-initializes the WebGPU device & renderer. */
+  onDeviceRestored?: (device: GPUDevice) => void;
+  /** Fired on any `uncapturederror` emitted by the WebGPU device. */
+  onUncapturedError?: (error: GPUError) => void;
+  /** Automatically attempt `recoverDevice()` on unexpected (non-`'destroyed'`) device loss (default `true`). */
+  autoRecoverDevice?: boolean;
+}
+
+export interface DeviceRecoveryContext {
+  device: GPUDevice;
+  context?: GPUCanvasContext;
+  format?: GPUTextureFormat;
+  renderer?: WebGPURenderer;
 }
 
 export interface EngineStats {
@@ -53,8 +70,6 @@ export interface EngineStats {
 
 export class BaryEngine {
   readonly canvas: HTMLCanvasElement;
-  readonly device: GPUDevice;
-  readonly renderer: WebGPURenderer;
   readonly world: WasmWorld;
   readonly scene: Scene;
   readonly stats: EngineStats = {
@@ -69,11 +84,22 @@ export class BaryEngine {
     frameCount: 0,
   };
 
+  private _device: GPUDevice;
+  private _renderer: WebGPURenderer;
   private readonly maxPixelRatio: number;
+  private readonly powerPreference: GPUPowerPreference;
+  private readonly onDeviceLostCallback?: (info: GPUDeviceLostInfo) => void;
+  private readonly onDeviceRestoredCallback?: (device: GPUDevice) => void;
+  private readonly onUncapturedErrorCallback?: (error: GPUError) => void;
+  private readonly autoRecoverDevice: boolean;
+  private uncapturedErrorHandler: ((event: Event) => void) | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private rafId = 0;
   private running = false;
   private disposed = false;
+  private deviceLost = false;
+  private surfaceSuspended = false;
+  private recoveringPromise: Promise<boolean> | null = null;
   private lastFrameTs = 0;
   private elapsedSec = 0;
   private fpsAccumMs = 0;
@@ -87,35 +113,201 @@ export class BaryEngine {
     options: EngineOptions,
   ) {
     this.canvas = canvas;
-    this.device = device;
-    this.renderer = renderer;
+    this._device = device;
+    this._renderer = renderer;
     this.world = world;
     this.maxPixelRatio = options.maxPixelRatio ?? 2;
+    this.powerPreference = options.powerPreference ?? 'high-performance';
+    this.onDeviceLostCallback = options.onDeviceLost;
+    this.onDeviceRestoredCallback = options.onDeviceRestored;
+    this.onUncapturedErrorCallback = options.onUncapturedError;
+    this.autoRecoverDevice = options.autoRecoverDevice !== false;
 
     this.scene = new Scene(world, renderer, options.camera);
+    this.attachDeviceListeners(device);
     this.syncCanvasSize();
 
-    if (typeof ResizeObserver !== 'undefined') {
+    if (typeof ResizeObserver !== 'undefined' && typeof (canvas as unknown as Element).nodeType === 'number') {
       this.resizeObserver = new ResizeObserver(() => this.syncCanvasSize());
       this.resizeObserver.observe(canvas);
     }
   }
 
+  get device(): GPUDevice {
+    return this._device;
+  }
+
+  get renderer(): WebGPURenderer {
+    return this._renderer;
+  }
+
+  get isDeviceLost(): boolean {
+    return this.deviceLost;
+  }
+
+  get isSurfaceSuspended(): boolean {
+    return this.surfaceSuspended;
+  }
+
+  get isDisposed(): boolean {
+    return this.disposed;
+  }
+
+  private detachDeviceListeners(device: GPUDevice): void {
+    if (this.uncapturedErrorHandler && typeof device.removeEventListener === 'function') {
+      device.removeEventListener('uncapturederror', this.uncapturedErrorHandler);
+    }
+    this.uncapturedErrorHandler = null;
+  }
+
+  private attachDeviceListeners(device: GPUDevice): void {
+    this.detachDeviceListeners(this._device);
+    if (typeof device.addEventListener === 'function') {
+      this.uncapturedErrorHandler = (ev: Event) => {
+        if (this.disposed) return;
+        const gpuErr = (ev as unknown as { error?: GPUError }).error;
+        if (gpuErr && this.onUncapturedErrorCallback) {
+          this.onUncapturedErrorCallback(gpuErr);
+        }
+      };
+      device.addEventListener('uncapturederror', this.uncapturedErrorHandler);
+    }
+
+    if (device.lost && typeof device.lost.then === 'function') {
+      device.lost.then((info) => {
+        if (this.disposed || device !== this._device) return;
+        this.deviceLost = true;
+        this.onDeviceLostCallback?.(info);
+        if (info.reason !== 'destroyed' && this.autoRecoverDevice) {
+          void this.recoverDevice();
+        }
+      });
+    }
+  }
+
+  /**
+   * Explicitly resizes the WebGPU backing canvas & camera aspect ratio.
+   * Guards against `0x0`, negative, `NaN`/`Infinity`, and `> maxTextureDimension2D` dimensions:
+   * invalid dimensions gracefully pause rendering (`isSurfaceSuspended = true`) until restored `> 0`.
+   */
+  resize(width: number, height: number): boolean {
+    if (this.disposed) return false;
+    const maxDim = this._device.limits?.maxTextureDimension2D ?? 8192;
+    const safe = sanitizeSurfaceDimensions(width, height, maxDim);
+    if (!safe.valid) {
+      this.surfaceSuspended = true;
+      return false;
+    }
+
+    this.surfaceSuspended = false;
+    if (this.canvas.width !== safe.width || this.canvas.height !== safe.height) {
+      this.canvas.width = safe.width;
+      this.canvas.height = safe.height;
+    }
+    this.scene.camera.aspect = safe.width / safe.height;
+    this.scene.camera.updateMatrices();
+    return true;
+  }
+
   syncCanvasSize(): void {
     if (this.disposed) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, this.maxPixelRatio);
-    const rect = this.canvas.getBoundingClientRect();
-    const cssW = Math.max(1, rect.width || this.canvas.clientWidth || 800);
-    const cssH = Math.max(1, rect.height || this.canvas.clientHeight || 600);
-    const pixelW = Math.max(1, Math.floor(cssW * dpr));
-    const pixelH = Math.max(1, Math.floor(cssH * dpr));
+    const dpr = Math.min((typeof window !== 'undefined' ? window.devicePixelRatio : 1) || 1, this.maxPixelRatio);
+    const rect =
+      typeof this.canvas.getBoundingClientRect === 'function'
+        ? this.canvas.getBoundingClientRect()
+        : { width: this.canvas.width, height: this.canvas.height };
 
-    if (this.canvas.width !== pixelW || this.canvas.height !== pixelH) {
-      this.canvas.width = pixelW;
-      this.canvas.height = pixelH;
+    if (rect.width > 0 && rect.height > 0) {
+      this.resize(rect.width * dpr, rect.height * dpr);
+      return;
     }
-    this.scene.camera.aspect = pixelW / pixelH;
-    this.scene.camera.updateMatrices();
+    if (this.canvas.clientWidth > 0 && this.canvas.clientHeight > 0) {
+      this.resize(this.canvas.clientWidth * dpr, this.canvas.clientHeight * dpr);
+      return;
+    }
+    // Connected DOM element with 0x0 layout bounds -> minimized/hidden tab, suspend gracefully
+    if (this.canvas.isConnected) {
+      this.resize(0, 0);
+      return;
+    }
+    // Detached offscreen canvas with explicit positive backing store
+    if (this.canvas.width > 0 && this.canvas.height > 0) {
+      this.resize(this.canvas.width, this.canvas.height);
+      return;
+    }
+    this.resize(0, 0);
+  }
+
+  /**
+   * Re-initializes the WebGPU device, canvas context, and renderer cleanly after `device.lost`.
+   * Preserves renderer settings, marks materials & WASM transforms dirty, and invokes `onDeviceRestored`.
+   */
+  async recoverDevice(
+    customFactory?: (prevOptions: RendererOptions) => Promise<DeviceRecoveryContext | null>,
+  ): Promise<boolean> {
+    if (this.disposed) return false;
+    if (this.recoveringPromise) return this.recoveringPromise;
+
+    this.recoveringPromise = (async () => {
+      try {
+        const prevRenderer = this._renderer;
+        const prevDevice = this._device;
+        const snapshot: RendererOptions =
+          typeof prevRenderer.getRendererOptionsSnapshot === 'function'
+            ? prevRenderer.getRendererOptionsSnapshot()
+            : {};
+
+        let newDevice: GPUDevice;
+        let newRenderer: WebGPURenderer;
+
+        if (customFactory) {
+          const supplied = await customFactory(snapshot);
+          if (!supplied || this.disposed) return false;
+          newDevice = supplied.device;
+          const ctx = supplied.context ?? this.canvas.getContext('webgpu');
+          const fmt = supplied.format ?? prevRenderer.format;
+          if (ctx && typeof ctx.configure === 'function') {
+            ctx.configure({ device: newDevice, format: fmt, alphaMode: 'opaque' });
+          }
+          newRenderer = supplied.renderer ?? new WebGPURenderer(newDevice, ctx!, fmt, snapshot);
+        } else {
+          if (typeof navigator === 'undefined' || !navigator.gpu) return false;
+          const adapter = await navigator.gpu.requestAdapter({ powerPreference: this.powerPreference });
+          if (!adapter || this.disposed) return false;
+          newDevice = await adapter.requestDevice();
+          if (this.disposed) return false;
+          const ctx = this.canvas.getContext('webgpu');
+          if (!ctx) return false;
+          const fmt = navigator.gpu.getPreferredCanvasFormat();
+          ctx.configure({ device: newDevice, format: fmt, alphaMode: 'opaque' });
+          newRenderer = new WebGPURenderer(newDevice, ctx, fmt, snapshot);
+        }
+
+        this.detachDeviceListeners(prevDevice);
+        try {
+          prevRenderer.dispose();
+        } catch {
+          // Dead GPU resources on a lost device may already be invalidated
+        }
+
+        this._device = newDevice;
+        this._renderer = newRenderer;
+        this.scene._setRenderer(newRenderer);
+        this.scene.materials.dirty = true;
+        this.world.markAllDirty();
+        this.deviceLost = false;
+        this.attachDeviceListeners(newDevice);
+        this.syncCanvasSize();
+        this.onDeviceRestoredCallback?.(newDevice);
+        return true;
+      } catch {
+        return false;
+      } finally {
+        this.recoveringPromise = null;
+      }
+    })();
+
+    return this.recoveringPromise;
   }
 
   createOrbitControls(options?: OrbitControlsOptions): OrbitControls {
@@ -126,22 +318,23 @@ export class BaryEngine {
    * Renders a single frame immediately:
    * 1. Rust spatial-hash 3D rigid-body physics step
    * 2. Rust keyframe animation evaluation -> local TRS
-   * 3. Rust hierarchy world matrix & bounds propagation
+   * 3. Rust hierarchy world matrix, determinant parity & bounds propagation
    * 4. Rust world-space skeletal skin matrix computation
-   * 5. WebGPU GPU particles + compute cull + shadow map + Direct-SDR or Cinema HDR (SSR + GodRays + SSAO + Bloom + ACES)
+   * 5. WebGPU GPU particles + compute cull + shadow map + opaque + back-to-front transparent + post-FX
    */
   render(dtSec = 0): void {
-    if (this.disposed) return;
-    this.elapsedSec += dtSec;
+    if (this.disposed || this.deviceLost || this.surfaceSuspended) return;
+    const safeDt = Number.isFinite(dtSec) && dtSec >= 0 ? dtSec : 0;
+    this.elapsedSec += safeDt;
 
     const stepStart = performance.now();
-    this.world.stepPhysics(dtSec);
-    this.world.stepAnimations(dtSec);
+    this.world.stepPhysics(safeDt);
+    this.world.stepAnimations(safeDt);
     this.world.step();
     this.world.stepSkins();
     const cpuStepMs = performance.now() - stepStart;
 
-    const telemetry = this.renderer.renderFrame(
+    const telemetry = this._renderer.renderFrame(
       this.world,
       this.scene.camera,
       this.scene.materials,
@@ -149,7 +342,7 @@ export class BaryEngine {
       this.elapsedSec,
       this.canvas.width,
       this.canvas.height,
-      dtSec,
+      safeDt,
     );
 
     this.stats.cpuStepMs = cpuStepMs;
@@ -209,9 +402,10 @@ export class BaryEngine {
     if (this.disposed) return;
     this.stop();
     this.disposed = true;
+    this.detachDeviceListeners(this._device);
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
-    this.renderer.dispose();
+    this._renderer.dispose();
     this.world.dispose();
   }
 }
@@ -220,7 +414,7 @@ export async function createEngine(options: EngineOptions): Promise<BaryEngine> 
   if (typeof navigator === 'undefined' || !navigator.gpu) {
     throw new BaryWebGPUError(
       'WEBGPU_UNSUPPORTED',
-      'WebGPU is not available in this browser/environment. Bary 2.1 requires a WebGPU-capable browser (Chrome 113+, Edge 113+, Safari 18+, Firefox 141+).',
+      'WebGPU is not available in this browser/environment. Bary 2.3 requires a WebGPU-capable browser (Chrome 113+, Edge 113+, Safari 18+, Firefox 141+).',
     );
   }
 
@@ -239,9 +433,6 @@ export async function createEngine(options: EngineOptions): Promise<BaryEngine> 
   }
 
   const device = await adapter.requestDevice();
-  if (options.onDeviceLost) {
-    device.lost.then(options.onDeviceLost);
-  }
 
   const context = options.canvas.getContext('webgpu');
   if (!context) {

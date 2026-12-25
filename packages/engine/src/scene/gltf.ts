@@ -5,6 +5,10 @@ import type { ParsedGlbAnimation, ParsedGlbAsset } from '../wasm/kernel.js';
 import { decodeDracoPrimitive } from './draco.js';
 import type { EntityHandle } from './entity.js';
 import {
+  isSrgbTextureSemantic,
+  type PBRTextureSemantic,
+} from '../renderer/textures.js';
+import {
   MAT_TEX_BASE_COLOR,
   MAT_TEX_EMISSIVE,
   MAT_TEX_METALLIC_ROUGHNESS,
@@ -102,14 +106,18 @@ export class GLBAsset {
     const parsed = this.parsed;
     const castShadow = options.castShadow !== false;
 
+    const rootScaleVec: Vec3Tuple =
+      typeof options.scale === 'number'
+        ? [options.scale, options.scale, options.scale]
+        : options.scale ?? [1, 1, 1];
+    const parentNeg = options.parent ? scene.world.isNegativeScale(options.parent.id) : false;
+    const rootNeg = (rootScaleVec[0] * rootScaleVec[1] * rootScaleVec[2] < 0) !== parentNeg;
+
     const root = scene.spawnGroup({
       position: options.position ?? [0, 0, 0],
       rotation: options.rotation,
       euler: options.euler,
-      scale:
-        typeof options.scale === 'number'
-          ? [options.scale, options.scale, options.scale]
-          : options.scale ?? [1, 1, 1],
+      scale: rootScaleVec,
       parent: options.parent,
     });
 
@@ -125,6 +133,7 @@ export class GLBAsset {
           materialId: this.primMatIds[i],
           parent: root,
           castShadow,
+          negativeScale: rootNeg,
         });
         entities.push(handle);
       }
@@ -132,6 +141,7 @@ export class GLBAsset {
       for (let i = 0; i < parsed.nodes.length; i++) {
         const n = parsed.nodes[i];
         const hasValidSkin = n.skinIndex >= 0 && n.skinIndex < parsed.skins.length;
+        const nodeNegativeScale = n.negativeScale !== rootNeg;
 
         if (n.primitiveCount === 1) {
           const pi = n.primitiveStart;
@@ -144,6 +154,7 @@ export class GLBAsset {
             scale: n.scale,
             castShadow,
             skinned: isSkinned,
+            negativeScale: nodeNegativeScale,
           });
           nodeHandles.push(handle);
           nodeEntityIds[i] = handle.id;
@@ -175,6 +186,7 @@ export class GLBAsset {
               parent: group,
               castShadow,
               skinned: isSkinned,
+              negativeScale: nodeNegativeScale,
             });
             entities.push(child);
             if (isSkinned) {
@@ -342,27 +354,28 @@ export async function loadGLBAssetIntoScene(
 
   const gpuStart = performance.now();
 
-  // 1. Deduplicate embedded images by (imageIndex, srgb) and upload with full GPU mipmaps
-  const neededTextures = new Map<string, { index: number; srgb: boolean }>();
-  const markImg = (idx: number, srgb: boolean) => {
+  // 1. Deduplicate embedded images by (imageIndex, srgb) with strict semantic color-space enforcement
+  const neededTextures = new Map<string, { index: number; semantic: PBRTextureSemantic }>();
+  const markImg = (idx: number, semantic: PBRTextureSemantic) => {
     if (idx >= 0 && idx < parsed.images.length && parsed.images[idx].data.byteLength > 0) {
-      const k = `${idx}:${srgb ? 1 : 0}`;
-      if (!neededTextures.has(k)) neededTextures.set(k, { index: idx, srgb });
+      const srgbBit = isSrgbTextureSemantic(semantic) ? 1 : 0;
+      const k = `${idx}:${srgbBit}`;
+      if (!neededTextures.has(k)) neededTextures.set(k, { index: idx, semantic });
     }
   };
   for (const m of parsed.materials) {
-    markImg(m.baseColorImage, true);
-    markImg(m.emissiveImage, true);
-    markImg(m.normalImage, false);
-    markImg(m.metallicRoughnessImage, false);
-    markImg(m.occlusionImage, false);
+    markImg(m.baseColorImage, 'baseColor');
+    markImg(m.emissiveImage, 'emissive');
+    markImg(m.normalImage, 'normal');
+    markImg(m.metallicRoughnessImage, 'metallicRoughness');
+    markImg(m.occlusionImage, 'occlusion');
   }
 
   const gpuTextureMap = new Map<string, GPUTexture>();
   await Promise.all(
     Array.from(neededTextures.entries()).map(async ([key, req]) => {
       const img = parsed.images[req.index];
-      const tex = await scene.renderer.textures.createTextureFromBytes(img.data, img.mimeType, req.srgb);
+      const tex = await scene.renderer.textures.createTextureForSemantic(img.data, img.mimeType, req.semantic);
       gpuTextureMap.set(key, tex);
     }),
   );

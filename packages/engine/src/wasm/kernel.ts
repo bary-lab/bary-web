@@ -10,6 +10,11 @@ export const ALPHA_OPAQUE = 0;
 export const ALPHA_MASK = 1;
 export const ALPHA_BLEND = 2;
 
+export const FLAG_ALIVE = 1 << 0;
+export const FLAG_VISIBLE = 1 << 1;
+export const FLAG_CAST_SHADOW = 1 << 2;
+export const FLAG_NEGATIVE_SCALE = 1 << 3;
+
 export interface BaryWasmExports extends WebAssembly.Exports {
   memory: WebAssembly.Memory;
   bary_alloc(len: number): number;
@@ -28,6 +33,7 @@ export interface BaryWasmExports extends WebAssembly.Exports {
   ): number;
   world_despawn(ptr: number, entityId: number): number;
   world_is_alive(ptr: number, entityId: number): number;
+  world_is_negative_scale(ptr: number, entityId: number): number;
   world_set_position(ptr: number, entityId: number, x: number, y: number, z: number): number;
   world_set_rotation(ptr: number, entityId: number, x: number, y: number, z: number, w: number): number;
   world_rotate_euler_delta(ptr: number, entityId: number, dyaw: number, dpitch: number, droll: number): number;
@@ -110,6 +116,9 @@ export interface BaryWasmExports extends WebAssembly.Exports {
   glb_primitive_draco_data_len(ptr: number, idx: number): number;
   glb_primitive_draco_copy_attrs(ptr: number, idx: number, outI32Ptr: number): void;
   glb_primitive_bounds_ptr(ptr: number, idx: number): number;
+  glb_primitive_copy_aabb(ptr: number, idx: number, outF32Ptr: number): void;
+  glb_primitive_colors_ptr(ptr: number, idx: number): number;
+  glb_primitive_colors_len(ptr: number, idx: number): number;
   glb_primitive_material_index(ptr: number, idx: number): number;
   glb_material_count(ptr: number): number;
   glb_material_copy_f32(ptr: number, idx: number, outPtr: number): void;
@@ -121,6 +130,7 @@ export interface BaryWasmExports extends WebAssembly.Exports {
   glb_image_mime_len(ptr: number, idx: number): number;
   glb_node_count(ptr: number): number;
   glb_node_copy_meta(ptr: number, idx: number, outI32Ptr: number, outF32Ptr: number): void;
+  glb_node_world_det(ptr: number, idx: number): number;
   glb_animation_count(ptr: number): number;
   glb_animation_name_ptr(ptr: number, idx: number): number;
   glb_animation_name_len(ptr: number, idx: number): number;
@@ -167,9 +177,12 @@ export interface ParsedDracoInfo {
 export interface ParsedGlbPrimitive {
   vertices: Float32Array;
   indices: Uint32Array;
+  colors: Float32Array;
   skinJoints: Uint16Array;
   skinWeights: Float32Array;
   bounds: BoundingSphereTuple;
+  aabbMin: Vec3Tuple;
+  aabbMax: Vec3Tuple;
   materialIndex: number;
   draco: ParsedDracoInfo | null;
 }
@@ -204,6 +217,8 @@ export interface ParsedGlbNode {
   translation: Vec3Tuple;
   rotation: QuatTuple;
   scale: Vec3Tuple;
+  worldDeterminant: number;
+  negativeScale: boolean;
 }
 
 export interface ParsedGlbAnimation {
@@ -409,6 +424,11 @@ export class WasmWorld {
   isAlive(entityId: number): boolean {
     if (this.disposed || this.ptr === 0) return false;
     return this.exports.world_is_alive(this.ptr, entityId >>> 0) !== 0;
+  }
+
+  isNegativeScale(entityId: number): boolean {
+    if (this.disposed || this.ptr === 0) return false;
+    return this.exports.world_is_negative_scale(this.ptr, entityId >>> 0) !== 0;
   }
 
   setPosition(entityId: number, x: number, y: number, z: number): boolean {
@@ -681,9 +701,12 @@ export class WasmWorld {
           primitives.push({
             vertices: new Float32Array(0),
             indices: new Uint32Array(0),
+            colors: new Float32Array(0),
             skinJoints: new Uint16Array(0),
             skinWeights: new Float32Array(0),
             bounds: [0, 0, 0, 1],
+            aabbMin: [-1, -1, -1],
+            aabbMax: [1, 1, 1],
             materialIndex: matIdx,
             draco: {
               compressedBytes: copy,
@@ -701,19 +724,26 @@ export class WasmWorld {
           const vLen = this.exports.glb_primitive_vertices_len(glbPtr, i) >>> 0;
           const iPtr = this.exports.glb_primitive_indices_ptr(glbPtr, i) >>> 0;
           const iLen = this.exports.glb_primitive_indices_len(glbPtr, i) >>> 0;
+          const cPtr = this.exports.glb_primitive_colors_ptr(glbPtr, i) >>> 0;
+          const cLen = this.exports.glb_primitive_colors_len(glbPtr, i) >>> 0;
           const sjPtr = this.exports.glb_primitive_skin_joints_ptr(glbPtr, i) >>> 0;
           const sjLen = this.exports.glb_primitive_skin_joints_len(glbPtr, i) >>> 0;
           const swPtr = this.exports.glb_primitive_skin_weights_ptr(glbPtr, i) >>> 0;
           const swLen = this.exports.glb_primitive_skin_weights_len(glbPtr, i) >>> 0;
           const bPtr = this.exports.glb_primitive_bounds_ptr(glbPtr, i) >>> 0;
           const bView = this.guard.sliceF32(bPtr, 4);
+          this.exports.glb_primitive_copy_aabb(glbPtr, i, attrScratch);
+          const ab = this.guard.sliceF32(attrScratch, 6);
 
           primitives.push({
             vertices: new Float32Array(this.guard.sliceF32(vPtr, vLen)),
             indices: new Uint32Array(this.guard.sliceU32(iPtr, iLen)),
+            colors: cLen > 0 ? new Float32Array(this.guard.sliceF32(cPtr, cLen)) : new Float32Array(0),
             skinJoints: sjLen > 0 ? new Uint16Array(this.guard.sliceU16(sjPtr, sjLen)) : new Uint16Array(0),
             skinWeights: swLen > 0 ? new Float32Array(this.guard.sliceF32(swPtr, swLen)) : new Float32Array(0),
             bounds: [bView[0], bView[1], bView[2], bView[3]],
+            aabbMin: [ab[0], ab[1], ab[2]],
+            aabbMax: [ab[3], ab[4], ab[5]],
             materialIndex: matIdx,
             draco: null,
           });
@@ -766,6 +796,7 @@ export class WasmWorld {
         this.exports.glb_node_copy_meta(glbPtr, i, i32Out, f32Out);
         const ni = this.guard.i32.subarray(i32Out >>> 2, (i32Out >>> 2) + 4);
         const nf = this.guard.sliceF32(f32Out, 10);
+        const worldDet = this.exports.glb_node_world_det(glbPtr, i);
         nodes.push({
           parent: ni[0],
           primitiveStart: ni[1],
@@ -774,6 +805,8 @@ export class WasmWorld {
           translation: [nf[0], nf[1], nf[2]],
           rotation: [nf[3], nf[4], nf[5], nf[6]],
           scale: [nf[7], nf[8], nf[9]],
+          worldDeterminant: worldDet,
+          negativeScale: worldDet < 0,
         });
       }
 

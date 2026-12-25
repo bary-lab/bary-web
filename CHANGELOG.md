@@ -2,6 +2,31 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.3.0] - 2026-12-25
+
+Production Edge-Case Hardening & Khronos glTF 2.0 Conformance release — systematically closing historical Three.js, WebGPU, and glTF 2.0 edge cases across the Rust/WASM kernel and WebGPU renderer while maintaining zero external Rust crate dependencies and a `78.00 KB` gzip WASM binary.
+
+### Added & Hardened
+- **Khronos glTF 2.0 Conformance & Zero-Panic Rust WASM Parser (`crates/bary-core`, `crates/bary-wasm`, `packages/engine/src/scene/gltf.ts`)**:
+  - **Negative-Scale Determinant (`NegativeScaleTest`)**: Added exact `Mat4::determinant3x3()`, inverse-transpose `Mat4::normal_matrix3x3()`, `Mat4::transform_normal()`, automatic `FLAG_NEGATIVE_SCALE` (`1 << 3`) parity tracking in SoA `World` (including direct, inherited, and double-reflection cancellation), `ParsedNode.world_determinant`/`negative_scale`, `flip_triangle_winding()`, and `'cw'` frontFace WebGPU batching so mirrored single-sided and double-sided meshes render accurately without inside-out culling or double-flipped black shading.
+  - **Full `accessor.sparse` Support (`SimpleSparseAccessor`)**: Implemented glTF 2.0 §3.6.2.3 sparse accessors (`5121` U8 / `5123` U16 / `5125` U32 sparse indices) both with and without base `bufferView` (zero-filled base patched with sparse overrides), strict bounds & overflow checks rejecting out-of-range sparse indices without panicking.
+  - **Normal-Tangent Mirror & MikkTSpace-Style Generation (`NormalTangentTest` / `NormalTangentMirrorTest`)**: Preserved `TANGENT` `VEC4` handedness (`±1.0`) end-to-end into WGSL `B = cross(rawN, T) * (tangent.w * detSign)` and hardened area-weighted Lengyel/MikkTSpace Gram-Schmidt tangent generation + orthonormal fallback (0 NaN, guaranteed unit length).
+  - **Morph Targets (`SimpleMorph` / `MorphStressTest`)**: Added `primitive.targets` (`POSITION`, `NORMAL`, `TANGENT` VEC3 deltas — including sparse target accessors) with `mesh.weights` and per-node `node.weights` override, recomputing finite unit normals, tangents, bounding spheres, and `aabb_min`/`aabb_max` bounds.
+  - **Degenerate Geometry, `KHR_texture_transform`, Normalized Attributes & Adversarial GLB Defense**: Added `KHR_texture_transform` (`offset`, `rotation`, `scale`, `texCoord`), normalized U8/U16 `TEXCOORD_0` and `COLOR_0`, non-indexed & triangle-strip/fan meshes, epsilon guards for zero-area/collinear/duplicate-vertex triangles, JSON depth limit (`128`), `checked_add`/`checked_mul` offset validation, cyclic node graph detection (`GltfError::CyclicNodeGraph`), and verified 0 panics across a 70-case deterministic malformed GLB mutation corpus.
+- **WebGPU Production Renderer Hardening (`packages/engine/src/renderer/`, `packages/engine/src/scene/`, `packages/engine/src/engine.ts`)**:
+  - **Shadow Acne vs. Peter Panning**: Added configurable `DirectionalLightConfig.normalBias` (default `0.025`), slope- & texel-scaled `computeNormalBiasedShadowCoord` in WGSL, and `LightRig.fitShadowFrustumToAABB()` / `computeTightShadowFrustum()` with texel snapping to tightly enclose scene AABBs.
+  - **Double-Sided Materials, Alpha Modes & Back-to-Front Transparency**: Normalized `'opaque' | 'mask' | 'blend'` string & numeric alpha modes on `MaterialTable`, enforced parity-aware `@builtin(front_facing)` normal flipping (`detParity`) and `alphaCutoff` `discard` in WGSL, and implemented a dedicated per-frame back-to-front view-space depth-sorted transparent pass (`sortTransparentDrawablesBackToFront`) with `depthWriteEnabled: false` and standard alpha blending.
+  - **Strict sRGB vs. Linear Texture Color Space Policy**: Added `resolveTextureFormatForSemantic` / `isSrgbTextureSemantic` / `TextureManager.createTextureForSemantic` locking `rgba8unorm-srgb` for `baseColor`/`albedo`/`emissive` and linear `rgba8unorm` for `normal`/`metallicRoughness`/`occlusion`/`data`.
+  - **Zero-Size (`0×0`) Resize Guard, `device.lost` Recovery & Idempotent `dispose()`**: Added `sanitizeSurfaceDimensions` and `BaryEngine.resize(w, h)` gracefully suspending on `0×0`/negative/`NaN`/oversized surfaces, wired `device.lost` & `uncapturederror` listeners with `onDeviceLost`/`onDeviceRestored`/`onUncapturedError` hooks and `recoverDevice()`, and ensured 100% idempotent double-`dispose()` across Engine, Renderer, PostProcessor, TextureManager, IBLResources, and WasmWorld.
+  - **Static WGSL 16-Byte Alignment & Reserved-Keyword Verification**: Verified all 13 uniform/storage structs against exact 16-byte WGSL alignment & 256-byte dynamic-offset constraints and scanned every WGSL shader in the engine against the full W3C reserved-keyword table.
+
+### Verified Test & Build Metrics
+- Rust Workspace: **35 passed, 0 failed** (`cargo test --workspace`), **0 warnings** (`cargo clippy --workspace --all-targets -- -D warnings`).
+- Engine Vitest Suite: **31 passed, 0 failed** across `engine.core.test.ts`, `ir-verify-mcp.test.ts`, and `edge-cases.test.ts`.
+- Compiled WASM Core: **`196.37 KB` raw | `78.00 KB` gzip** (`< 85 KB` budget, zero external Rust crate dependencies).
+
+---
+
 ## [2.2.0] - 2026-12-25
 
 AI-Native 3D Architecture release — introducing the bi-directional `bary.scene.v1` Scene IR, deterministic `verify-3d` geometric audit & auto-fix engine, built-in zero-dependency `bary-mcp` server, zero-CDN single-file interactive HTML exporter, and Three-Layer Open-Core governance.

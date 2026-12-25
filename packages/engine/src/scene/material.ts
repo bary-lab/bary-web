@@ -1,7 +1,7 @@
 import type { ColorRGB, ColorRGBA } from '../math/types.js';
-import { ALPHA_OPAQUE } from '../wasm/kernel.js';
+import { ALPHA_BLEND, ALPHA_MASK, ALPHA_OPAQUE } from '../wasm/kernel.js';
 
-export const MATERIAL_FLOATS = 16; // 64 bytes = 4 x vec4f
+export const MATERIAL_FLOATS = 16; // 64 bytes = 4 x vec4f (16-byte WGSL aligned)
 export const MATERIAL_STRIDE_BYTES = MATERIAL_FLOATS * 4;
 export const MAX_MATERIALS = 4096;
 
@@ -11,6 +11,29 @@ export const MAT_TEX_METALLIC_ROUGHNESS = 1 << 2;
 export const MAT_TEX_OCCLUSION = 1 << 3;
 export const MAT_TEX_EMISSIVE = 1 << 4;
 
+export type AlphaModeName = 'opaque' | 'mask' | 'blend';
+export type AlphaModeInput = AlphaModeName | 'OPAQUE' | 'MASK' | 'BLEND' | number;
+
+/** Normalizes string (`'opaque' | 'mask' | 'blend'`) or numeric glTF alpha mode into GPU enum (`0 | 1 | 2`). */
+export function normalizeAlphaMode(mode?: AlphaModeInput): number {
+  if (mode === undefined || mode === null) return ALPHA_OPAQUE;
+  if (typeof mode === 'number') {
+    if (mode === ALPHA_MASK) return ALPHA_MASK;
+    if (mode === ALPHA_BLEND) return ALPHA_BLEND;
+    return ALPHA_OPAQUE;
+  }
+  const lower = mode.toLowerCase();
+  if (lower === 'mask') return ALPHA_MASK;
+  if (lower === 'blend') return ALPHA_BLEND;
+  return ALPHA_OPAQUE;
+}
+
+export function alphaModeToName(mode: number): AlphaModeName {
+  if (mode === ALPHA_MASK) return 'mask';
+  if (mode === ALPHA_BLEND) return 'blend';
+  return 'opaque';
+}
+
 export interface PBRMaterialDescriptor {
   baseColor?: ColorRGBA;
   metallic?: number;
@@ -18,9 +41,11 @@ export interface PBRMaterialDescriptor {
   emissive?: ColorRGB;
   normalScale?: number;
   aoStrength?: number;
-  /** `0 = OPAQUE`, `1 = MASK`, `2 = BLEND`. */
-  alphaMode?: number;
+  /** `'opaque' | 'mask' | 'blend'` or numeric `0 = OPAQUE, 1 = MASK, 2 = BLEND`. */
+  alphaMode?: AlphaModeInput;
+  /** Alpha discard threshold used when `alphaMode` is `'mask'` (default `0.5`). */
   alphaCutoff?: number;
+  /** Disables backface culling and flips shading normal via `@builtin(front_facing)` on backfaces. */
   doubleSided?: boolean;
   /** `0` for `TEXCOORD_0`, `1` for `TEXCOORD_1`. */
   occlusionTexCoord?: number;
@@ -86,8 +111,9 @@ export class MaterialTable {
       this.doubleSidedFlags[id] = desc.doubleSided ? 1 : 0;
     }
     if (desc.alphaMode !== undefined) {
-      this.buffer[o + 15] = desc.alphaMode;
-      this.alphaModes[id] = desc.alphaMode;
+      const normalized = normalizeAlphaMode(desc.alphaMode);
+      this.buffer[o + 15] = normalized;
+      this.alphaModes[id] = normalized;
     }
     if (desc.textureGroupId !== undefined) this.textureGroups[id] = desc.textureGroupId >>> 0;
     this.dirty = true;
@@ -101,6 +127,14 @@ export class MaterialTable {
     return id >= 0 && id < this.count ? this.alphaModes[id] : ALPHA_OPAQUE;
   }
 
+  alphaModeNameOf(id: number): AlphaModeName {
+    return alphaModeToName(this.alphaModeOf(id));
+  }
+
+  alphaCutoffOf(id: number): number {
+    return id >= 0 && id < this.count ? this.buffer[id * MATERIAL_FLOATS + 12] : 0.5;
+  }
+
   isDoubleSided(id: number): boolean {
     return id >= 0 && id < this.count ? this.doubleSidedFlags[id] !== 0 : false;
   }
@@ -109,7 +143,7 @@ export class MaterialTable {
     const o = id * MATERIAL_FLOATS;
     const bc = desc.baseColor ?? [1, 1, 1, 1];
     const em = desc.emissive ?? [0, 0, 0];
-    const alphaMode = desc.alphaMode ?? ALPHA_OPAQUE;
+    const alphaMode = normalizeAlphaMode(desc.alphaMode);
     const doubleSided = desc.doubleSided ?? false;
 
     this.buffer[o] = bc[0];

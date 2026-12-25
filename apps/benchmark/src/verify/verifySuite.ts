@@ -59,8 +59,8 @@ export async function runFullVerificationSuite(
     }
   };
 
-  await runCheck('init', 'WebGPU 2.2 Dual-Path Engine Init & Version', async () => {
-    if (BARY_VERSION !== '2.2.0') throw new Error(`Expected 2.2.0, got ${BARY_VERSION}`);
+  await runCheck('init', 'WebGPU 2.3 Dual-Path Engine Init & Version', async () => {
+    if (BARY_VERSION !== '2.3.0') throw new Error(`Expected 2.3.0, got ${BARY_VERSION}`);
     engine = await createEngine({
       canvas,
       antialias: true,
@@ -73,7 +73,7 @@ export async function runFullVerificationSuite(
       camera: { fov: 50, position: [0, 7, 16], target: [0, 1.5, 0] },
     });
     engine.device.pushErrorScope('validation');
-    return `WebGPU 2.1 ready (${engine.renderer.format}, ${engine.renderer.sampleCount}x MSAA, Dual-Path HDR+Direct-SDR)`;
+    return `WebGPU 2.3 ready (${engine.renderer.format}, ${engine.renderer.sampleCount}x MSAA, Dual-Path HDR+Direct-SDR)`;
   });
 
   if (engine) {

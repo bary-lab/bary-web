@@ -1,5 +1,7 @@
-//! Zero-overhead C-ABI WebAssembly export layer for Bary 2.0.
+//! Zero-overhead C-ABI WebAssembly export layer for Bary 2.3.
 //! Compiles directly to `wasm32-unknown-unknown` with zero `wasm-bindgen` glue overhead.
+
+#![allow(clippy::not_unsafe_ptr_arg_deref, clippy::too_many_arguments)]
 
 use std::alloc::{alloc, dealloc, Layout};
 
@@ -89,6 +91,12 @@ pub extern "C" fn world_despawn(ptr: *mut World, entity_id: u32) -> u32 {
 pub extern "C" fn world_is_alive(ptr: *const World, entity_id: u32) -> u32 {
     if ptr.is_null() { return 0; }
     unsafe { u32::from((&*ptr).is_alive(EntityId(entity_id))) }
+}
+
+#[no_mangle]
+pub extern "C" fn world_is_negative_scale(ptr: *const World, entity_id: u32) -> u32 {
+    if ptr.is_null() { return 0; }
+    unsafe { u32::from((&*ptr).is_negative_scale(EntityId(entity_id))) }
 }
 
 #[no_mangle]
@@ -655,6 +663,34 @@ pub extern "C" fn glb_primitive_bounds_ptr(ptr: *const ParsedGlb, idx: u32) -> *
 }
 
 #[no_mangle]
+pub extern "C" fn glb_primitive_copy_aabb(ptr: *const ParsedGlb, idx: u32, out_f32_ptr: *mut f32) {
+    if ptr.is_null() || out_f32_ptr.is_null() { return; }
+    unsafe {
+        if let Some(p) = (&*ptr).primitives.get(idx as usize) {
+            let out = core::slice::from_raw_parts_mut(out_f32_ptr, 6);
+            out[0] = p.aabb_min[0];
+            out[1] = p.aabb_min[1];
+            out[2] = p.aabb_min[2];
+            out[3] = p.aabb_max[0];
+            out[4] = p.aabb_max[1];
+            out[5] = p.aabb_max[2];
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn glb_primitive_colors_ptr(ptr: *const ParsedGlb, idx: u32) -> *const f32 {
+    if ptr.is_null() { return core::ptr::null(); }
+    unsafe { (&*ptr).primitives.get(idx as usize).map_or(core::ptr::null(), |p| p.colors.as_ptr()) }
+}
+
+#[no_mangle]
+pub extern "C" fn glb_primitive_colors_len(ptr: *const ParsedGlb, idx: u32) -> u32 {
+    if ptr.is_null() { return 0; }
+    unsafe { (&*ptr).primitives.get(idx as usize).map_or(0, |p| p.colors.len() as u32) }
+}
+
+#[no_mangle]
 pub extern "C" fn glb_primitive_material_index(ptr: *const ParsedGlb, idx: u32) -> i32 {
     if ptr.is_null() { return -1; }
     unsafe { (&*ptr).primitives.get(idx as usize).map_or(-1, |p| p.material_index) }
@@ -770,6 +806,12 @@ pub extern "C" fn glb_node_copy_meta(
             of[9] = n.scale[2];
         }
     }
+}
+
+#[no_mangle]
+pub extern "C" fn glb_node_world_det(ptr: *const ParsedGlb, idx: u32) -> f32 {
+    if ptr.is_null() { return 1.0; }
+    unsafe { (&*ptr).nodes.get(idx as usize).map_or(1.0, |n| n.world_determinant) }
 }
 
 #[no_mangle]

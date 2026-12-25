@@ -56,12 +56,15 @@ function computeSmoothNormals(positions: Float32Array, indices: Uint32Array): Fl
   const normals = new Float32Array(vcount * 3);
   for (let i = 0; i + 2 < indices.length; i += 3) {
     const i0 = indices[i], i1 = indices[i + 1], i2 = indices[i + 2];
+    if (i0 >= vcount || i1 >= vcount || i2 >= vcount || i0 === i1 || i1 === i2 || i2 === i0) continue;
     const ax = positions[i0 * 3], ay = positions[i0 * 3 + 1], az = positions[i0 * 3 + 2];
     const bx = positions[i1 * 3] - ax, by = positions[i1 * 3 + 1] - ay, bz = positions[i1 * 3 + 2] - az;
     const cx = positions[i2 * 3] - ax, cy = positions[i2 * 3 + 1] - ay, cz = positions[i2 * 3 + 2] - az;
     const nx = by * cz - bz * cy;
     const ny = bz * cx - bx * cz;
     const nz = bx * cy - by * cx;
+    const lenSq = nx * nx + ny * ny + nz * nz;
+    if (!Number.isFinite(lenSq) || lenSq <= 1e-20) continue;
     for (const idx of [i0, i1, i2]) {
       normals[idx * 3] += nx;
       normals[idx * 3 + 1] += ny;
@@ -71,33 +74,104 @@ function computeSmoothNormals(positions: Float32Array, indices: Uint32Array): Fl
   for (let v = 0; v < vcount; v++) {
     const x = normals[v * 3], y = normals[v * 3 + 1], z = normals[v * 3 + 2];
     const len = Math.hypot(x, y, z);
-    if (len > 1e-6) {
+    if (Number.isFinite(len) && len > 1e-6) {
       normals[v * 3] = x / len;
       normals[v * 3 + 1] = y / len;
       normals[v * 3 + 2] = z / len;
     } else {
+      normals[v * 3] = 0;
       normals[v * 3 + 1] = 1;
+      normals[v * 3 + 2] = 0;
     }
   }
   return normals;
 }
 
-function computeFallbackTangents(normals: Float32Array): Float32Array {
+function computeMikkTangents(
+  positions: Float32Array,
+  normals: Float32Array,
+  uvs: Float32Array,
+  indices: Uint32Array,
+): Float32Array {
   const vcount = normals.length / 3;
+  const tan1 = new Float32Array(vcount * 3);
+  const tan2 = new Float32Array(vcount * 3);
+
+  if (uvs.length === vcount * 2) {
+    for (let i = 0; i + 2 < indices.length; i += 3) {
+      const i0 = indices[i], i1 = indices[i + 1], i2 = indices[i + 2];
+      if (i0 >= vcount || i1 >= vcount || i2 >= vcount || i0 === i1 || i1 === i2 || i2 === i0) continue;
+      const p0x = positions[i0 * 3], p0y = positions[i0 * 3 + 1], p0z = positions[i0 * 3 + 2];
+      const e1x = positions[i1 * 3] - p0x, e1y = positions[i1 * 3 + 1] - p0y, e1z = positions[i1 * 3 + 2] - p0z;
+      const e2x = positions[i2 * 3] - p0x, e2y = positions[i2 * 3 + 1] - p0y, e2z = positions[i2 * 3 + 2] - p0z;
+      const cx = e1y * e2z - e1z * e2y;
+      const cy = e1z * e2x - e1x * e2z;
+      const cz = e1x * e2y - e1y * e2x;
+      const area = Math.hypot(cx, cy, cz);
+      if (!Number.isFinite(area) || area <= 1e-10) continue;
+
+      const du1 = uvs[i1 * 2] - uvs[i0 * 2];
+      const dv1 = uvs[i1 * 2 + 1] - uvs[i0 * 2 + 1];
+      const du2 = uvs[i2 * 2] - uvs[i0 * 2];
+      const dv2 = uvs[i2 * 2 + 1] - uvs[i0 * 2 + 1];
+      const det = du1 * dv2 - du2 * dv1;
+      if (!Number.isFinite(det) || Math.abs(det) < 1e-8) continue;
+
+      const invDet = area / det;
+      const sx = (dv2 * e1x - dv1 * e2x) * invDet;
+      const sy = (dv2 * e1y - dv1 * e2y) * invDet;
+      const sz = (dv2 * e1z - dv1 * e2z) * invDet;
+      const tx = (du1 * e2x - du2 * e1x) * invDet;
+      const ty = (du1 * e2y - du2 * e1y) * invDet;
+      const tz = (du1 * e2z - du2 * e1z) * invDet;
+      for (const idx of [i0, i1, i2]) {
+        tan1[idx * 3] += sx;
+        tan1[idx * 3 + 1] += sy;
+        tan1[idx * 3 + 2] += sz;
+        tan2[idx * 3] += tx;
+        tan2[idx * 3 + 1] += ty;
+        tan2[idx * 3 + 2] += tz;
+      }
+    }
+  }
+
   const out = new Float32Array(vcount * 4);
   for (let v = 0; v < vcount; v++) {
-    const nx = normals[v * 3], ny = normals[v * 3 + 1], nz = normals[v * 3 + 2];
-    const hx = Math.abs(ny) < 0.99 ? 0 : 1;
-    const hy = Math.abs(ny) < 0.99 ? 1 : 0;
-    const hz = 0;
-    let tx = hy * nz - hz * ny;
-    let ty = hz * nx - hx * nz;
-    let tz = hx * ny - hy * nx;
-    const len = Math.hypot(tx, ty, tz) || 1;
-    out[v * 4] = tx / len;
-    out[v * 4 + 1] = ty / len;
-    out[v * 4 + 2] = tz / len;
-    out[v * 4 + 3] = 1;
+    let nx = normals[v * 3], ny = normals[v * 3 + 1], nz = normals[v * 3 + 2];
+    const nlen = Math.hypot(nx, ny, nz);
+    if (!Number.isFinite(nlen) || nlen <= 1e-6) {
+      nx = 0; ny = 1; nz = 0;
+    } else {
+      nx /= nlen; ny /= nlen; nz /= nlen;
+    }
+    const tx = tan1[v * 3], ty = tan1[v * 3 + 1], tz = tan1[v * 3 + 2];
+    const ndt = nx * tx + ny * ty + nz * tz;
+    let ox = tx - nx * ndt;
+    let oy = ty - ny * ndt;
+    let oz = tz - nz * ndt;
+    const olen = Math.hypot(ox, oy, oz);
+    if (Number.isFinite(olen) && olen > 1e-5) {
+      ox /= olen; oy /= olen; oz /= olen;
+      const bx = ny * oz - nz * oy;
+      const by = nz * ox - nx * oz;
+      const bz = nx * oy - ny * ox;
+      const dotB = bx * tan2[v * 3] + by * tan2[v * 3 + 1] + bz * tan2[v * 3 + 2];
+      out[v * 4] = ox;
+      out[v * 4 + 1] = oy;
+      out[v * 4 + 2] = oz;
+      out[v * 4 + 3] = dotB < 0 ? -1 : 1;
+    } else {
+      const hx = Math.abs(ny) < 0.99 ? 0 : 1;
+      const hy = Math.abs(ny) < 0.99 ? 1 : 0;
+      const fx = hy * nz;
+      const fy = -hx * nz;
+      const fz = hx * ny - hy * nx;
+      const flen = Math.hypot(fx, fy, fz) || 1;
+      out[v * 4] = fx / flen;
+      out[v * 4 + 1] = fy / flen;
+      out[v * 4 + 2] = fz / flen;
+      out[v * 4 + 3] = 1;
+    }
   }
   return out;
 }
@@ -169,7 +243,7 @@ export async function decodeDracoPrimitive(info: ParsedDracoInfo): Promise<Geome
     const normals = readFloatAttr(info.attrNormal, 3) ?? computeSmoothNormals(positions, indices);
     const uv0 = readFloatAttr(info.attrUv0, 2) ?? new Float32Array(numPoints * 2);
     const uv1 = readFloatAttr(info.attrUv1, 2) ?? uv0;
-    const tangents = readFloatAttr(info.attrTangent, 4) ?? computeFallbackTangents(normals);
+    const tangents = readFloatAttr(info.attrTangent, 4) ?? computeMikkTangents(positions, normals, uv0, indices);
 
     const skinJoints = readJointsAttr(info.attrJoints) ?? undefined;
     const rawWeights = readFloatAttr(info.attrWeights, 4);

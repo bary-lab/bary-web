@@ -30,6 +30,8 @@ export interface SpawnOptions {
   castShadow?: boolean;
   visible?: boolean;
   skinned?: boolean;
+  /** Override winding parity for mirrored/negative-scale geometry (auto-detected from `scale` & parent if omitted). */
+  negativeScale?: boolean;
   name?: string;
 }
 
@@ -77,18 +79,18 @@ export interface SceneRaycastHit {
 
 export class Scene {
   readonly world: WasmWorld;
-  readonly renderer: WebGPURenderer;
   readonly camera: PerspectiveCamera;
   readonly materials: MaterialTable;
   readonly lights: LightRig;
   readonly physics: ScenePhysicsAPI;
 
+  private _renderer: WebGPURenderer;
   private readonly geoCache = new WeakMap<GeometryData, number>();
   private readonly entityRegistry = new Map<number, EntityHandle>();
 
   constructor(world: WasmWorld, renderer: WebGPURenderer, cameraOptions?: CameraOptions) {
     this.world = world;
-    this.renderer = renderer;
+    this._renderer = renderer;
     this.camera = new PerspectiveCamera(cameraOptions);
     this.materials = new MaterialTable();
     this.lights = new LightRig();
@@ -114,6 +116,15 @@ export class Scene {
       vortex: (center, strength, dtSec) => world.applyPhysicsVortex(center, strength, dtSec),
       clear: () => world.clearPhysics(),
     };
+  }
+
+  get renderer(): WebGPURenderer {
+    return this._renderer;
+  }
+
+  /** @internal Updates renderer reference after automatic `device.lost` recovery. */
+  _setRenderer(renderer: WebGPURenderer): void {
+    this._renderer = renderer;
   }
 
   get entityCount(): number {
@@ -300,7 +311,22 @@ export class Scene {
     const alphaMode = this.materials.alphaModeOf(materialId);
     const doubleSided = this.materials.isDoubleSided(materialId);
     const skinned = Boolean(options.skinned && mesh.skinned);
-    const batchId = this.renderer.getOrCreateBatch(meshId, texGroup, alphaMode, doubleSided, skinned);
+
+    let negativeScale: boolean;
+    if (options.negativeScale !== undefined) {
+      negativeScale = options.negativeScale;
+    } else {
+      const localNeg =
+        typeof options.scale === 'number'
+          ? options.scale < 0
+          : options.scale !== undefined
+            ? options.scale[0] * options.scale[1] * options.scale[2] < 0
+            : false;
+      const parentNeg = options.parent ? this.world.isNegativeScale(options.parent.id) : false;
+      negativeScale = localNeg !== parentNeg;
+    }
+
+    const batchId = this.renderer.getOrCreateBatch(meshId, texGroup, alphaMode, doubleSided, skinned, negativeScale);
     const bounds = mesh.bounds;
 
     const id = this.world.spawn(batchId, materialId, bounds[3]);

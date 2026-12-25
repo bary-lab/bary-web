@@ -321,6 +321,44 @@ fn fs_composite(in: VSOut) -> @location(0) vec4<f32> {
 }
 `;
 
+export interface SanitizedSurfaceSize {
+  width: number;
+  height: number;
+  valid: boolean;
+}
+
+/**
+ * Guards WebGPU surface/attachment dimensions against `0x0`, negative, `NaN`/`Infinity`,
+ * and dimensions exceeding `device.limits.maxTextureDimension2D`.
+ */
+export function sanitizeSurfaceDimensions(
+  width: number,
+  height: number,
+  maxTextureDimension2D = 8192,
+): SanitizedSurfaceSize {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return { width: 0, height: 0, valid: false };
+  }
+  const maxDim = Math.max(1, Math.floor(Number.isFinite(maxTextureDimension2D) ? maxTextureDimension2D : 8192));
+  const w = Math.min(maxDim, Math.floor(width));
+  const h = Math.min(maxDim, Math.floor(height));
+  if (w <= 0 || h <= 0) {
+    return { width: 0, height: 0, valid: false };
+  }
+  return { width: w, height: h, valid: true };
+}
+
+export function getPostProcessShaderSources(): Record<string, string> {
+  return {
+    ssaoSingle: makeSsaoWGSL(false),
+    ssaoMsaa: makeSsaoWGSL(true),
+    atmosSsrSingle: makeAtmosSsrWGSL(false),
+    atmosSsrMsaa: makeAtmosSsrWGSL(true),
+    blur: BLUR_WGSL,
+    composite: COMPOSITE_WGSL,
+  };
+}
+
 export interface PostProcessConfig {
   exposure: number;
   bloomEnabled: boolean;
@@ -353,6 +391,7 @@ export class PostProcessor {
   private bloomMips: GPUTexture[] = [];
   private width = 0;
   private height = 0;
+  private disposed = false;
 
   private readonly sampler: GPUSampler;
   private readonly ssaoUniformBuf: GPUBuffer;
@@ -518,10 +557,16 @@ export class PostProcessor {
     });
   }
 
-  ensureSize(width: number, height: number): void {
-    const w = Math.max(2, Math.floor(width));
-    const h = Math.max(2, Math.floor(height));
-    if (w === this.width && h === this.height && this.hdrColorTex) return;
+  ensureSize(width: number, height: number): boolean {
+    if (this.disposed) return false;
+    const maxDim = this.device.limits?.maxTextureDimension2D ?? 8192;
+    const safe = sanitizeSurfaceDimensions(width, height, maxDim);
+    if (!safe.valid) {
+      return false;
+    }
+    const w = safe.width;
+    const h = safe.height;
+    if (w === this.width && h === this.height && this.hdrColorTex) return true;
     this.width = w;
     this.height = h;
 
@@ -654,6 +699,7 @@ export class PostProcessor {
         { binding: 5, resource: this.sampler },
       ],
     });
+    return true;
   }
 
   encodePostProcess(
@@ -796,17 +842,26 @@ export class PostProcessor {
 
   private destroyTargets(): void {
     this.hdrMsaaTex?.destroy();
+    this.hdrMsaaTex = null;
     this.sdrMsaaTex?.destroy();
+    this.sdrMsaaTex = null;
     this.hdrColorTex?.destroy();
+    this.hdrColorTex = null;
     this.depthTex?.destroy();
+    this.depthTex = null;
     this.ssaoTex?.destroy();
+    this.ssaoTex = null;
     this.ssaoBlurTex?.destroy();
+    this.ssaoBlurTex = null;
     this.atmosTex?.destroy();
+    this.atmosTex = null;
     for (const m of this.bloomMips) m.destroy();
     this.bloomMips = [];
   }
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     this.destroyTargets();
     this.ssaoUniformBuf.destroy();
     this.atmosUniformBuf.destroy();

@@ -1,12 +1,12 @@
 /**
- * WGSL Shaders for Bary 2.1 — Dual-Path (Direct SDR Fast-Path + Photorealistic Cinema HDR) WebGPU Renderer:
+ * WGSL Shaders for Bary 2.3 — Dual-Path (Direct SDR Fast-Path + Photorealistic Cinema HDR) WebGPU Renderer:
  * 1. CULL_WGSL:             Parallel 6-plane frustum culling + atomic indirect compaction
  * 2. SHADOW_STATIC_WGSL:    Static directional depth shadow map pass
  * 3. SHADOW_SKINNED_WGSL:   World-space 4-bone GPU-skinned directional shadow pass (glTF 2.0 §3.7.3.1)
  * 4. SKY_WGSL:              Linear HDR + Direct SDR atmospheric sky / golden sunset / Tokyo night backdrop
- * 5. PBR_UNTEXTURED_WGSL:   Ultra-fast untextured PBR (HDR + Direct-SDR analytical fast-path for 100k–500k swarms)
- * 6. PBR_WGSL:              Full 5-texture glTF 2.0 PBR (12-tap Vogel Disk soft shadows, PMREM IBL, wet-asphalt puddles, night neon glow, HDR & SDR entries)
- * 7. PBR_SKINNED_WGSL:      World-space 4-bone GPU-skinned full 5-texture glTF 2.0 PBR (HDR & SDR entries)
+ * 5. PBR_UNTEXTURED_WGSL:   Ultra-fast untextured PBR (exact inverse-transpose normals, normalBias, doubleSided parity, alphaCutoff)
+ * 6. PBR_WGSL:              Full 5-texture glTF 2.0 PBR (12-tap Vogel Disk soft shadows w/ slope-scaled normalBias, PMREM IBL, MikkTSpace B = cross(N,T)*w)
+ * 7. PBR_SKINNED_WGSL:      World-space 4-bone GPU-skinned full 5-texture glTF 2.0 PBR
  */
 
 export const CULL_WGSL = /* wgsl */ `
@@ -86,6 +86,7 @@ struct SceneUniforms {
   invViewProj: mat4x4<f32>,
   weather: vec4<f32>,        // x: wetness (0..1), y: nightGlow (0..1), z: exposure (for direct SDR), w: timeSec
   fogParams: vec4<f32>,      // rgb: fogColor, w: fogDensity
+  shadowParams: vec4<f32>,   // x: normalBias, y: texelScale, z: slopeBiasScale, w: pad
 };
 `;
 
@@ -111,7 +112,7 @@ ${SCENE_UNIFORMS_WGSL}
 @group(0) @binding(0) var<uniform> scene: SceneUniforms;
 @group(0) @binding(1) var<storage, read> worldMatrices: array<mat4x4<f32>>;
 @group(0) @binding(2) var<storage, read> visibleInstances: array<u32>;
-@group(0) @binding(3) var<uniform> drawBatch: vec4<u32>; // x: visibleOffset, y: skinDataOffset, z: baseVertex
+@group(0) @binding(3) var<uniform> drawBatch: vec4<u32>; // x: visibleOffset, y: skinDataOffset, z: baseVertex, w: windingFlipped
 
 struct ShadowVertexIn {
   @location(0) position: vec3<f32>,
@@ -205,13 +206,11 @@ fn evalSkyRadiance(ndc: vec2<f32>) -> vec3<f32> {
     color = softGrad;
   }
 
-  // Atmospheric sun disc + sunset Mie halo
   let sunDir = normalize(-scene.dirLightDir.xyz);
   let sunAmt = max(dot(dir, sunDir), 0.0);
   let sunScale = select(1.0, 0.12, scene.skyHorizon.w > 0.5 && scene.weather.y < 0.05);
   color = color + scene.dirLightColor.rgb * (pow(sunAmt, 140.0) * 0.65 + pow(sunAmt, 14.0) * 0.09) * sunScale;
 
-  // Smooth Tokyo night city horizon glow when nightGlow > 0.3
   if (scene.weather.y > 0.3) {
     let horizonBand = exp(-abs(dir.y) * 5.5) * smoothstep(-0.18, 0.08, dir.y);
     let neonHorizon = vec3<f32>(0.16, 0.06, 0.24) * horizonBand * scene.weather.y;
@@ -250,6 +249,11 @@ struct PointLightGPU {
   colorInt: vec4<f32>,
 };
 
+struct NormalFrame3x3 {
+  normalMat: mat3x3<f32>,
+  detSign: f32,
+};
+
 @group(0) @binding(0) var<uniform> scene: SceneUniforms;
 @group(0) @binding(1) var<storage, read> worldMatrices: array<mat4x4<f32>>;
 @group(0) @binding(2) var<storage, read> instanceMeta: array<vec4<u32>>;
@@ -258,11 +262,43 @@ struct PointLightGPU {
 @group(0) @binding(5) var<storage, read> pointLights: array<PointLightGPU>;
 @group(0) @binding(6) var shadowMap: texture_depth_2d;
 @group(0) @binding(7) var shadowSampler: sampler_comparison;
-@group(0) @binding(8) var<uniform> drawBatch: vec4<u32>;
+@group(0) @binding(8) var<uniform> drawBatch: vec4<u32>; // x: visibleOffset, y: skinDataOffset, z: baseVertex, w: windingFlipped
 @group(0) @binding(9) var envCubemap: texture_cube<f32>;
 @group(0) @binding(10) var irradianceCubemap: texture_cube<f32>;
 @group(0) @binding(11) var brdfLut: texture_2d<f32>;
 @group(0) @binding(12) var iblSampler: sampler;
+
+fn safeNormalize3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let lenSq = dot(v, v);
+  return select(fallback, v * inverseSqrt(lenSq), lenSq > 1e-10);
+}
+
+// Exact inverse-transpose upper-3x3 normal matrix + determinant sign (handles non-uniform scale, shear & negative scale).
+fn computeNormalFrame(m: mat4x4<f32>) -> NormalFrame3x3 {
+  let c0 = m[0].xyz;
+  let c1 = m[1].xyz;
+  let c2 = m[2].xyz;
+  let adj0 = cross(c1, c2);
+  let adj1 = cross(c2, c0);
+  let adj2 = cross(c0, c1);
+  let det = dot(c0, adj0);
+  let detSign = select(1.0, -1.0, det < 0.0);
+  let safeDet = select(detSign * 1e-8, det, abs(det) > 1e-8);
+  let invDet = 1.0 / safeDet;
+  var res: NormalFrame3x3;
+  res.normalMat = mat3x3<f32>(adj0 * invDet, adj1 * invDet, adj2 * invDet);
+  res.detSign = detSign;
+  return res;
+}
+
+// Normal-offset shadow projection scaled by surface slope and shadow-map texel size (eliminates acne without Peter Panning).
+fn computeNormalBiasedShadowCoord(worldPos: vec3<f32>, N: vec3<f32>, Ldir: vec3<f32>) -> vec4<f32> {
+  let cosTheta = clamp(dot(N, Ldir), 0.0, 1.0);
+  let slopeFactor = sqrt(max(1.0 - cosTheta * cosTheta, 0.0));
+  let texelScale = max(scene.shadowParams.y, 0.25);
+  let normalOffset = scene.shadowParams.x * (0.35 + slopeFactor * 0.65) * texelScale;
+  return scene.shadowViewProj * vec4<f32>(worldPos + N * normalOffset, 1.0);
+}
 
 fn distributionGGX(N: vec3<f32>, H: vec3<f32>, roughness: f32) -> f32 {
   let a = roughness * roughness;
@@ -330,7 +366,7 @@ fn sampleShadowPCF4(shadowCoord: vec4<f32>, NdotL: f32) -> f32 {
     * step(0.0, proj.z) * step(proj.z, 1.0);
 
   let clampedUV = clamp(uv, vec2<f32>(0.002), vec2<f32>(0.998));
-  let bias = scene.dirLightColor.w * (0.7 + (1.0 - NdotL) * 2.2);
+  let bias = scene.dirLightColor.w * (0.55 + (1.0 - NdotL) * scene.shadowParams.z);
   let depth = clamp(proj.z - bias, 0.0, 1.0);
   let t = scene.skyZenith.w * 1.1;
 
@@ -351,7 +387,7 @@ fn sampleShadowVogel12(shadowCoord: vec4<f32>, NdotL: f32, fragXY: vec2<f32>) ->
     * step(0.0, proj.z) * step(proj.z, 1.0);
 
   let clampedUV = clamp(uv, vec2<f32>(0.002), vec2<f32>(0.998));
-  let bias = scene.dirLightColor.w * (0.65 + (1.0 - NdotL) * 2.1);
+  let bias = scene.dirLightColor.w * (0.50 + (1.0 - NdotL) * scene.shadowParams.z);
   let depth = clamp(proj.z - bias, 0.0, 1.0);
   let radius = scene.skyZenith.w * 2.4;
   let noise = fract(52.9829189 * fract(dot(fragXY, vec2<f32>(0.06711056, 0.00583715))));
@@ -376,7 +412,6 @@ fn puddleNoise(p: vec2<f32>) -> f32 {
 fn shadePBR_HDR(
   worldPos: vec3<f32>,
   N: vec3<f32>,
-  shadowCoord: vec4<f32>,
   fragXY: vec2<f32>,
   albedoIn: vec3<f32>,
   metallicIn: f32,
@@ -391,7 +426,6 @@ fn shadePBR_HDR(
   var roughness = roughnessIn;
   var emissive = emissiveIn;
 
-  // Rain-slicked wet asphalt puddles on upward-facing dark surfaces when weather.x > 0
   let wetness = scene.weather.x;
   if (wetness > 0.02 && N.y > 0.84) {
     let lum = dot(albedo, vec3<f32>(0.299, 0.587, 0.114));
@@ -403,7 +437,6 @@ fn shadePBR_HDR(
     metallic = max(metallic, wetAmt * 0.22);
   }
 
-  // Tokyo Night neon & illuminated shop window glow (targets vivid signs & warm lanterns, never white walls!)
   let nightGlow = scene.weather.y;
   if (nightGlow > 0.02) {
     let maxC = max(albedo.r, max(albedo.g, albedo.b));
@@ -415,13 +448,14 @@ fn shadePBR_HDR(
     emissive = emissive + albedo * signBoost;
   }
 
-  let V = normalize(scene.cameraPos.xyz - worldPos);
+  let V = safeNormalize3(scene.cameraPos.xyz - worldPos, vec3<f32>(0.0, 0.0, 1.0));
   let NdotV = max(dot(N, V), 0.001);
   let F0 = mix(vec3<f32>(0.04), albedo, metallic);
 
-  // 1. Directional sun/moon light + Soft Vogel Disk or fast PCF shadows
-  let Ldir = normalize(-scene.dirLightDir.xyz);
+  // 1. Directional sun/moon light + normal-biased Soft Vogel Disk or fast PCF shadows
+  let Ldir = safeNormalize3(-scene.dirLightDir.xyz, vec3<f32>(0.0, 1.0, 0.0));
   let NdotL = max(dot(N, Ldir), 0.0);
+  let shadowCoord = computeNormalBiasedShadowCoord(worldPos, N, Ldir);
   let shadow = select(sampleShadowPCF4(shadowCoord, NdotL), sampleShadowVogel12(shadowCoord, NdotL, fragXY), softShadows);
   var Lo = evaluateBRDF(N, V, Ldir, scene.dirLightColor.rgb, albedo, metallic, roughness, F0) * shadow;
 
@@ -459,7 +493,6 @@ fn shadePBR_HDR(
 
   var color = ambient + Lo + emissive;
 
-  // Atmospheric distance fog (cinematic depth in Sunset / Tokyo Night / large cities)
   if (scene.fogParams.w > 0.0001) {
     let dist = length(scene.cameraPos.xyz - worldPos);
     let fogFactor = 1.0 - exp(-dist * dist * scene.fogParams.w * scene.fogParams.w);
@@ -472,8 +505,9 @@ fn shadePBR_HDR(
 
 /**
  * Ultra-fast untextured PBR shader for 100k–500k swarms & procedural geometry:
- * - `fs_main`: full PMREM IBL linear HDR output
- * - `fs_main_sdr`: zero-cubemap analytical IBL + direct ACES SDR output (maximizes 100k+ GPU FPS!)
+ * - Exact inverse-transpose 3x3 normal matrix (handles non-uniform & negative scale cleanly)
+ * - Parity-aware `@builtin(front_facing)` doubleSided normal flip (never double-flips on negative scale!)
+ * - `alphaMode == 1` (`mask`) discard + `alphaMode == 2` (`blend`) alpha passthrough
  */
 export const PBR_UNTEXTURED_WGSL = /* wgsl */ `
 ${PBR_SHARED_FUNCTIONS}
@@ -487,7 +521,7 @@ struct VertexOutFast {
   @builtin(position) clipPos: vec4<f32>,
   @location(0) worldPos: vec3<f32>,
   @location(1) worldNormal: vec3<f32>,
-  @location(2) shadowCoord: vec4<f32>,
+  @location(2) detParity: f32,
   @location(3) @interpolate(flat) materialId: u32,
 };
 
@@ -498,15 +532,15 @@ fn vs_main(in: VertexInFast, @builtin(instance_index) instIdx: u32) -> VertexOut
   let instMeta = instanceMeta[slot];
 
   let worldPos4 = model * vec4<f32>(in.position, 1.0);
-  let nMat = mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz);
-  let worldN = normalize(nMat * in.normal);
-  let shadowPos = vec4<f32>(worldPos4.xyz + worldN * 0.04, 1.0);
+  let nf = computeNormalFrame(model);
+  let worldN = safeNormalize3(nf.normalMat * in.normal, vec3<f32>(0.0, 1.0, 0.0));
+  let detParity = select(1.0, -1.0, nf.detSign < 0.0 && drawBatch.w == 0u);
 
   var out: VertexOutFast;
   out.clipPos = scene.viewProj * worldPos4;
   out.worldPos = worldPos4.xyz;
   out.worldNormal = worldN;
-  out.shadowCoord = scene.shadowViewProj * shadowPos;
+  out.detParity = detParity;
   out.materialId = instMeta.y;
   return out;
 }
@@ -514,18 +548,27 @@ fn vs_main(in: VertexInFast, @builtin(instance_index) instIdx: u32) -> VertexOut
 @fragment
 fn fs_main(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @location(0) vec4<f32> {
   let mat = materials[in.materialId];
-  let N = select(-normalize(in.worldNormal), normalize(in.worldNormal), isFront);
+  let alpha = mat.baseColor.a;
+  let alphaMode = u32(mat.extra.w);
+  if (alphaMode == 1u && alpha < mat.extra.x) {
+    discard;
+  }
+
+  let rawN = safeNormalize3(in.worldNormal, vec3<f32>(0.0, 1.0, 0.0));
+  let effectiveFront = select(!isFront, isFront, in.detParity > 0.0);
+  let isDoubleSided = mat.extra.z > 0.5;
+  let N = select(rawN, -rawN, isDoubleSided && !effectiveFront);
+
   return shadePBR_HDR(
     in.worldPos,
     N,
-    in.shadowCoord,
     in.clipPos.xy,
     mat.baseColor.rgb,
     clamp(mat.pbrParams.x, 0.0, 1.0),
     clamp(mat.pbrParams.y, 0.04, 1.0),
     mat.emissive.rgb,
     mat.emissive.w,
-    mat.baseColor.a,
+    select(1.0, alpha, alphaMode == 2u),
     false
   );
 }
@@ -533,17 +576,27 @@ fn fs_main(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @location
 @fragment
 fn fs_main_sdr(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @location(0) vec4<f32> {
   let mat = materials[in.materialId];
-  let N = select(-normalize(in.worldNormal), normalize(in.worldNormal), isFront);
-  let V = normalize(scene.cameraPos.xyz - in.worldPos);
+  let alpha = mat.baseColor.a;
+  let alphaMode = u32(mat.extra.w);
+  if (alphaMode == 1u && alpha < mat.extra.x) {
+    discard;
+  }
+
+  let rawN = safeNormalize3(in.worldNormal, vec3<f32>(0.0, 1.0, 0.0));
+  let effectiveFront = select(!isFront, isFront, in.detParity > 0.0);
+  let isDoubleSided = mat.extra.z > 0.5;
+  let N = select(rawN, -rawN, isDoubleSided && !effectiveFront);
+
+  let V = safeNormalize3(scene.cameraPos.xyz - in.worldPos, vec3<f32>(0.0, 0.0, 1.0));
   let albedo = mat.baseColor.rgb;
   let metallic = clamp(mat.pbrParams.x, 0.0, 1.0);
   let roughness = clamp(mat.pbrParams.y, 0.04, 1.0);
   let F0 = mix(vec3<f32>(0.04), albedo, metallic);
 
-  // Analytical direct sun + PCF4 + 3 point lights + zero-texture hemisphere IBL
-  let Ldir = normalize(-scene.dirLightDir.xyz);
+  let Ldir = safeNormalize3(-scene.dirLightDir.xyz, vec3<f32>(0.0, 1.0, 0.0));
   let NdotL = max(dot(N, Ldir), 0.0);
-  let shadow = sampleShadowPCF4(in.shadowCoord, NdotL);
+  let shadowCoord = computeNormalBiasedShadowCoord(in.worldPos, N, Ldir);
+  let shadow = sampleShadowPCF4(shadowCoord, NdotL);
   var Lo = evaluateBRDF(N, V, Ldir, scene.dirLightColor.rgb, albedo, metallic, roughness, F0) * shadow;
 
   let lightCount = u32(scene.hemiGround.w);
@@ -567,7 +620,7 @@ fn fs_main_sdr(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @loca
   let F = fresnelSchlickRoughness(max(dot(N, V), 0.001), F0, roughness);
   let ambient = ((1.0 - metallic) * albedo * hemiDiff + F * hemiSpec * (1.0 - roughness * 0.72)) * mat.emissive.w;
 
-  return toSdrDisplay(ambient + Lo + mat.emissive.rgb, mat.baseColor.a);
+  return toSdrDisplay(ambient + Lo + mat.emissive.rgb, select(1.0, alpha, alphaMode == 2u));
 }
 `;
 
@@ -587,7 +640,7 @@ struct VertexOut {
   @location(3) tangentSign: f32,
   @location(4) uv0: vec2<f32>,
   @location(5) uv1: vec2<f32>,
-  @location(6) shadowCoord: vec4<f32>,
+  @location(6) detParity: f32,
   @location(7) @interpolate(flat) materialId: u32,
 };
 
@@ -620,18 +673,24 @@ fn evalTexturedHDR(in: VertexOut, isFront: bool, softShadows: bool) -> vec4<f32>
   let ao = mix(1.0, select(1.0, occSample.r, useOccTex), mat.emissive.w);
   let emissive = mat.emissive.rgb * select(vec3<f32>(1.0), emisSample.rgb, useEmisTex);
 
-  let rawN = normalize(in.worldNormal);
-  let Ngeom = select(-rawN, rawN, isFront);
-  let T = normalize(in.worldTangent - Ngeom * dot(Ngeom, in.worldTangent));
-  let B = cross(Ngeom, T) * in.tangentSign;
+  // MikkTSpace/glTF 2.0 tangent frame: B = cross(N, T) * tangentSign (tangentSign incorporates tangent.w * detSign)
+  let rawN = safeNormalize3(in.worldNormal, vec3<f32>(0.0, 1.0, 0.0));
+  let fallbackAxis = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(rawN.y) > 0.99);
+  let fallbackT = safeNormalize3(cross(fallbackAxis, rawN), vec3<f32>(1.0, 0.0, 0.0));
+  let T = safeNormalize3(in.worldTangent - rawN * dot(rawN, in.worldTangent), fallbackT);
+  let B = cross(rawN, T) * in.tangentSign;
   let mapN = (nSample.xyz * 2.0 - vec3<f32>(1.0)) * vec3<f32>(mat.pbrParams.w, mat.pbrParams.w, 1.0);
-  let perturbedN = normalize(T * mapN.x + B * mapN.y + Ngeom * mapN.z);
-  let N = select(Ngeom, perturbedN, useNormTex);
+  let perturbedN = safeNormalize3(T * mapN.x + B * mapN.y + rawN * mapN.z, rawN);
+  let frontN = select(rawN, perturbedN, useNormTex);
+
+  // Parity-aware doubleSided backface flip (glTF 2.0 §3.7.2.1): never double-flips on negative-scale transforms!
+  let effectiveFront = select(!isFront, isFront, in.detParity > 0.0);
+  let isDoubleSided = mat.extra.z > 0.5;
+  let N = select(frontN, -frontN, isDoubleSided && !effectiveFront);
 
   return shadePBR_HDR(
     in.worldPos,
     N,
-    in.shadowCoord,
     in.clipPos.xy,
     albedo,
     metallic,
@@ -675,27 +734,20 @@ fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
   let instMeta = instanceMeta[slot];
 
   let worldPos4 = model * vec4<f32>(in.position, 1.0);
-  let c0 = model[0].xyz;
-  let c1 = model[1].xyz;
-  let c2 = model[2].xyz;
-  let invScale2 = vec3<f32>(
-    1.0 / max(dot(c0, c0), 1e-6),
-    1.0 / max(dot(c1, c1), 1e-6),
-    1.0 / max(dot(c2, c2), 1e-6)
-  );
-  let normalMat = mat3x3<f32>(c0 * invScale2.x, c1 * invScale2.y, c2 * invScale2.z);
-  let worldN = normalize(normalMat * in.normal);
-  let shadowPos = vec4<f32>(worldPos4.xyz + worldN * 0.025, 1.0);
+  let nf = computeNormalFrame(model);
+  let worldN = safeNormalize3(nf.normalMat * in.normal, vec3<f32>(0.0, 1.0, 0.0));
+  let worldT = safeNormalize3((model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, vec3<f32>(1.0, 0.0, 0.0));
+  let detParity = select(1.0, -1.0, nf.detSign < 0.0 && drawBatch.w == 0u);
 
   var out: VertexOut;
   out.clipPos = scene.viewProj * worldPos4;
   out.worldPos = worldPos4.xyz;
   out.worldNormal = worldN;
-  out.worldTangent = normalize((model * vec4<f32>(in.tangent.xyz, 0.0)).xyz);
-  out.tangentSign = in.tangent.w;
+  out.worldTangent = worldT;
+  out.tangentSign = in.tangent.w * nf.detSign;
   out.uv0 = in.uv0;
   out.uv1 = in.uv1;
-  out.shadowCoord = scene.shadowViewProj * shadowPos;
+  out.detParity = detParity;
   out.materialId = instMeta.y;
   return out;
 }
@@ -738,27 +790,20 @@ fn vs_main(
     + jointMatrices[skinBase + sv.joints.w] * sv.weights.w;
 
   let worldPos4 = skinMat * vec4<f32>(in.position, 1.0);
-  let c0 = skinMat[0].xyz;
-  let c1 = skinMat[1].xyz;
-  let c2 = skinMat[2].xyz;
-  let invScale2 = vec3<f32>(
-    1.0 / max(dot(c0, c0), 1e-6),
-    1.0 / max(dot(c1, c1), 1e-6),
-    1.0 / max(dot(c2, c2), 1e-6)
-  );
-  let normalMat = mat3x3<f32>(c0 * invScale2.x, c1 * invScale2.y, c2 * invScale2.z);
-  let worldN = normalize(normalMat * in.normal);
-  let shadowPos = vec4<f32>(worldPos4.xyz + worldN * 0.025, 1.0);
+  let nf = computeNormalFrame(skinMat);
+  let worldN = safeNormalize3(nf.normalMat * in.normal, vec3<f32>(0.0, 1.0, 0.0));
+  let worldT = safeNormalize3((skinMat * vec4<f32>(in.tangent.xyz, 0.0)).xyz, vec3<f32>(1.0, 0.0, 0.0));
+  let detParity = select(1.0, -1.0, nf.detSign < 0.0 && drawBatch.w == 0u);
 
   var out: VertexOut;
   out.clipPos = scene.viewProj * worldPos4;
   out.worldPos = worldPos4.xyz;
   out.worldNormal = worldN;
-  out.worldTangent = normalize((skinMat * vec4<f32>(in.tangent.xyz, 0.0)).xyz);
-  out.tangentSign = in.tangent.w;
+  out.worldTangent = worldT;
+  out.tangentSign = in.tangent.w * nf.detSign;
   out.uv0 = in.uv0;
   out.uv1 = in.uv1;
-  out.shadowCoord = scene.shadowViewProj * shadowPos;
+  out.detParity = detParity;
   out.materialId = instMeta.y;
   return out;
 }

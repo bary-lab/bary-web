@@ -67,6 +67,7 @@ impl PhysicsWorld {
         self.gravity = Vec3::new(gx, gy, gz);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn add_body(
         &mut self,
         entity: EntityId,

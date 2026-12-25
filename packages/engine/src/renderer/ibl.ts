@@ -235,6 +235,11 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
 }
 `;
 
+export const IBL_SHADER_SOURCES = {
+  brdfLut: BRDF_LUT_WGSL,
+  envPrefilter: ENV_PREFILTER_WGSL,
+} as const;
+
 export class IBLResources {
   readonly envCubemap: GPUTexture;
   readonly envView: GPUTextureView;
@@ -244,6 +249,7 @@ export class IBLResources {
   readonly brdfLutView: GPUTextureView;
   readonly sampler: GPUSampler;
   readonly mipCount = 6;
+  private disposed = false;
 
   constructor(device: GPUDevice) {
     const envSize = 128;
@@ -392,6 +398,8 @@ export class IBLResources {
   }
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     this.envCubemap.destroy();
     this.irradianceCubemap.destroy();
     this.brdfLut.destroy();

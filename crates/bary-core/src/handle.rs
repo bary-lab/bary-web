@@ -60,7 +60,7 @@ mod tests {
         let mut g: u16 = 1;
         for _ in 0..4094 {
             g = EntityId::next_generation(g);
-            assert!(g >= 1 && g <= 4094);
+            assert!((1..=4094).contains(&g));
         }
         let wrapped = EntityId::next_generation(4094);
         assert_eq!(wrapped, 1);

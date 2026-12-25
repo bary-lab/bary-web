@@ -27,6 +27,38 @@ fn fs_mip(in: VSOut) -> @location(0) vec4<f32> {
 }
 `;
 
+export type PBRTextureSemantic =
+  | 'baseColor'
+  | 'albedo'
+  | 'emissive'
+  | 'normal'
+  | 'metallicRoughness'
+  | 'occlusion'
+  | 'data';
+
+/**
+ * Strict glTF 2.0 / WebGPU color space policy:
+ * - Color textures (`baseColor`, `albedo`, `emissive`) MUST use hardware sRGB decode (`rgba8unorm-srgb`).
+ * - Linear data textures (`normal`, `metallicRoughness`, `occlusion`, `data`) MUST use linear (`rgba8unorm`).
+ */
+export function resolveTextureFormatForSemantic(semantic: PBRTextureSemantic): GPUTextureFormat {
+  switch (semantic) {
+    case 'baseColor':
+    case 'albedo':
+    case 'emissive':
+      return 'rgba8unorm-srgb';
+    case 'normal':
+    case 'metallicRoughness':
+    case 'occlusion':
+    case 'data':
+      return 'rgba8unorm';
+  }
+}
+
+export function isSrgbTextureSemantic(semantic: PBRTextureSemantic): boolean {
+  return resolveTextureFormatForSemantic(semantic) === 'rgba8unorm-srgb';
+}
+
 export interface TextureGroupBinding {
   id: number;
   bindGroup: GPUBindGroup;
@@ -45,6 +77,7 @@ export class TextureManager {
   private readonly mipPipelines = new Map<GPUTextureFormat, GPURenderPipeline>();
   private readonly mipModule: GPUShaderModule;
   private readonly ownedTextures = new Set<GPUTexture>();
+  private disposed = false;
 
   constructor(
     private readonly device: GPUDevice,
@@ -120,22 +153,39 @@ export class TextureManager {
   }
 
   /**
+   * Decodes PNG/JPEG/WebP bytes with strict semantic color-space enforcement:
+   * `'baseColor' | 'albedo' | 'emissive'` -> `rgba8unorm-srgb`,
+   * `'normal' | 'metallicRoughness' | 'occlusion' | 'data'` -> `rgba8unorm`.
+   */
+  async createTextureForSemantic(
+    bytes: Uint8Array<ArrayBuffer>,
+    mimeType: string,
+    semantic: PBRTextureSemantic,
+  ): Promise<GPUTexture> {
+    return this.createTextureFromBytes(bytes, mimeType, isSrgbTextureSemantic(semantic));
+  }
+
+  /**
    * Decodes PNG/JPEG/WebP bytes via `createImageBitmap`, uploads to GPU with full mipmap chain.
-   * Uses `rgba8unorm-srgb` for color textures (albedo/emissive) and `rgba8unorm` for linear data
-   * textures (normal, metallicRoughness, occlusion).
+   * Accepts either a boolean `srgb` flag or an explicit `PBRTextureSemantic`.
    */
   async createTextureFromBytes(
     bytes: Uint8Array<ArrayBuffer>,
     mimeType: string,
-    srgb = false,
+    srgbOrSemantic: boolean | PBRTextureSemantic = false,
   ): Promise<GPUTexture> {
+    const format: GPUTextureFormat =
+      typeof srgbOrSemantic === 'string'
+        ? resolveTextureFormatForSemantic(srgbOrSemantic)
+        : srgbOrSemantic
+          ? 'rgba8unorm-srgb'
+          : 'rgba8unorm';
     const blob = new Blob([bytes], { type: mimeType || 'image/png' });
     const bitmap = await createImageBitmap(blob, { colorSpaceConversion: 'none' });
     try {
       const w = bitmap.width;
       const h = bitmap.height;
       const mipLevelCount = Math.floor(Math.log2(Math.max(w, h))) + 1;
-      const format: GPUTextureFormat = srgb ? 'rgba8unorm-srgb' : 'rgba8unorm';
       const tex = this.device.createTexture({
         size: [w, h, 1],
         mipLevelCount,
@@ -217,10 +267,13 @@ export class TextureManager {
   }
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     for (const t of this.ownedTextures) {
       t.destroy();
     }
     this.ownedTextures.clear();
+    this.groups.length = 0;
     this.whiteTexture.destroy();
     this.flatNormalTexture.destroy();
     this.blackTexture.destroy();

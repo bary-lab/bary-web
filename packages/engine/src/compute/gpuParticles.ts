@@ -178,6 +178,11 @@ fn fs_particle_sdr(in: VSOut) -> @location(0) vec4<f32> {
 }
 `;
 
+export const PARTICLE_SHADER_SOURCES = {
+  compute: PARTICLE_COMPUTE_WGSL,
+  render: PARTICLE_RENDER_WGSL,
+} as const;
+
 export interface GPUParticleOptions {
   count: number;
   boundsRadius?: number;

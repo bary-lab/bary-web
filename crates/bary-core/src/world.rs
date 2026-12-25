@@ -12,6 +12,8 @@ pub const SKIN_NONE: u32 = u32::MAX;
 pub const FLAG_ALIVE: u32 = 1 << 0;
 pub const FLAG_VISIBLE: u32 = 1 << 1;
 pub const FLAG_CAST_SHADOW: u32 = 1 << 2;
+/// Set automatically when `world_matrix.determinant3x3() < 0.0` (mirrored/negative-scale transform).
+pub const FLAG_NEGATIVE_SCALE: u32 = 1 << 3;
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct StepStats {
@@ -135,8 +137,8 @@ impl World {
         self.dirty_local.resize(new_cap, 0);
         self.updated_this_frame.resize(new_cap, 0);
 
-        let total_chunks = (new_cap + CHUNK_SIZE - 1) / CHUNK_SIZE;
-        let words = (total_chunks + 31) / 32;
+        let total_chunks = new_cap.div_ceil(CHUNK_SIZE);
+        let words = total_chunks.div_ceil(32);
         self.dirty_chunks.resize(words, 0);
 
         let _ = added;
@@ -263,8 +265,8 @@ impl World {
         if needed > self.capacity {
             self.ensure_capacity(needed);
         }
-        for i in 0..n as usize {
-            out_ids[i] = self.spawn(batch_id, material_id, local_radius).0;
+        for out_id in out_ids.iter_mut().take(n as usize) {
+            *out_id = self.spawn(batch_id, material_id, local_radius).0;
         }
         n
     }
@@ -557,6 +559,18 @@ impl World {
         self.world_bounds[p4 + 1] = world_center.y;
         self.world_bounds[p4 + 2] = world_center.z;
         self.world_bounds[p4 + 3] = world_radius;
+
+        let flags_idx = p4 + 2;
+        let prev_flags = self.instance_meta[flags_idx];
+        let next_flags = if world.determinant3x3() < 0.0 {
+            prev_flags | FLAG_NEGATIVE_SCALE
+        } else {
+            prev_flags & !FLAG_NEGATIVE_SCALE
+        };
+        if next_flags != prev_flags {
+            self.instance_meta[flags_idx] = next_flags;
+            self.meta_dirty = 1;
+        }
     }
 
     #[inline]
@@ -643,6 +657,12 @@ impl World {
             self.world_matrices[m16 + 13],
             self.world_matrices[m16 + 14],
         ))
+    }
+
+    #[inline]
+    pub fn is_negative_scale(&self, id: EntityId) -> bool {
+        let Some(s) = self.resolve_alive_slot(id) else { return false };
+        (self.instance_meta[s * 4 + 2] & FLAG_NEGATIVE_SCALE) != 0
     }
 }
 
@@ -736,5 +756,31 @@ mod tests {
         assert!(w.despawn(b));
         assert_eq!(w.batch_counts[0], 0);
         assert_eq!(w.batch_counts[2], 1);
+    }
+
+    #[test]
+    fn negative_scale_flag_tracks_direct_inherited_and_double_reflection_parity() {
+        let mut w = World::new(16);
+        let parent = w.spawn(0, 0, 1.0);
+        let child = w.spawn(0, 0, 1.0);
+        assert!(w.set_parent(child, parent));
+
+        w.step();
+        assert!(!w.is_negative_scale(parent));
+        assert!(!w.is_negative_scale(child));
+
+        // Mirror parent along X: both parent and child now have negative world determinant
+        w.set_scale(parent, -1.0, 1.0, 1.0);
+        w.step();
+        assert!(w.is_negative_scale(parent));
+        assert!(w.is_negative_scale(child));
+        assert_ne!(w.instance_meta[child.slot() as usize * 4 + 2] & FLAG_NEGATIVE_SCALE, 0);
+
+        // Mirror child along Y too: (-1) * (-1) = +1 -> child determinant becomes positive!
+        w.set_scale(child, 1.0, -2.0, 1.0);
+        w.step();
+        assert!(w.is_negative_scale(parent));
+        assert!(!w.is_negative_scale(child));
+        assert_eq!(w.instance_meta[child.slot() as usize * 4 + 2] & FLAG_NEGATIVE_SCALE, 0);
     }
 }

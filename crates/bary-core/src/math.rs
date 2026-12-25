@@ -47,11 +47,13 @@ impl Vec3 {
     }
 
     #[inline]
+    #[allow(clippy::should_implement_trait)]
     pub fn add(self, o: Self) -> Self {
         Self::new(self.x + o.x, self.y + o.y, self.z + o.z)
     }
 
     #[inline]
+    #[allow(clippy::should_implement_trait)]
     pub fn sub(self, o: Self) -> Self {
         Self::new(self.x - o.x, self.y - o.y, self.z - o.z)
     }
@@ -136,6 +138,7 @@ impl Quat {
     }
 
     #[inline]
+    #[allow(clippy::should_implement_trait)]
     pub fn mul(self, o: Self) -> Self {
         Self::new(
             self.w * o.x + self.x * o.w + self.y * o.z - self.z * o.y,
@@ -279,6 +282,7 @@ impl Mat4 {
     }
 
     #[inline]
+    #[allow(clippy::should_implement_trait)]
     pub fn mul(self, rhs: Self) -> Self {
         let a = &self.0;
         let b = &rhs.0;
@@ -315,6 +319,57 @@ impl Mat4 {
         let sy2 = m[4] * m[4] + m[5] * m[5] + m[6] * m[6];
         let sz2 = m[8] * m[8] + m[9] * m[9] + m[10] * m[10];
         sx2.max(sy2).max(sz2).sqrt()
+    }
+
+    /// Exact determinant of the upper-left 3x3 linear transform submatrix.
+    /// Negative values indicate an odd number of mirror reflections (reversed triangle winding).
+    #[inline]
+    pub fn determinant3x3(self) -> f32 {
+        let m = &self.0;
+        let c0 = Vec3::new(m[0], m[1], m[2]);
+        let c1 = Vec3::new(m[4], m[5], m[6]);
+        let c2 = Vec3::new(m[8], m[9], m[10]);
+        c0.cross(c1).dot(c2)
+    }
+
+    /// Exact inverse-transpose of the upper-left 3x3 submatrix (column-major 9 floats).
+    /// Preserves exact outward normal orientation under non-uniform scale, shear, and negative scale.
+    /// Falls back to identity if the 3x3 submatrix is singular.
+    #[inline]
+    pub fn normal_matrix3x3(self) -> [f32; 9] {
+        let m = &self.0;
+        let c0 = Vec3::new(m[0], m[1], m[2]);
+        let c1 = Vec3::new(m[4], m[5], m[6]);
+        let c2 = Vec3::new(m[8], m[9], m[10]);
+        let adj0 = c1.cross(c2);
+        let adj1 = c2.cross(c0);
+        let adj2 = c0.cross(c1);
+        let det = c0.dot(adj0);
+        if !det.is_finite() || det.abs() < 1e-12 {
+            return [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        }
+        let inv = 1.0 / det;
+        [
+            adj0.x * inv, adj0.y * inv, adj0.z * inv,
+            adj1.x * inv, adj1.y * inv, adj1.z * inv,
+            adj2.x * inv, adj2.y * inv, adj2.z * inv,
+        ]
+    }
+
+    /// Transforms a unit surface normal using the exact inverse-transpose 3x3 matrix.
+    #[inline]
+    pub fn transform_normal(self, n: Vec3) -> Vec3 {
+        let nm = self.normal_matrix3x3();
+        let out = Vec3::new(
+            nm[0] * n.x + nm[3] * n.y + nm[6] * n.z,
+            nm[1] * n.x + nm[4] * n.y + nm[7] * n.z,
+            nm[2] * n.x + nm[5] * n.y + nm[8] * n.z,
+        );
+        if out.length_sq() > 1e-12 && out.x.is_finite() && out.y.is_finite() && out.z.is_finite() {
+            out.normalize()
+        } else {
+            Vec3::new(0.0, 1.0, 0.0)
+        }
     }
 
     /// General 4x4 matrix inverse (returns `None` if singular).
@@ -595,5 +650,38 @@ mod tests {
         for i in 0..16 {
             assert!(approx(prod.0[i], Mat4::IDENTITY.0[i], 1e-4));
         }
+    }
+
+    #[test]
+    fn determinant3x3_and_normal_matrix_handle_negative_nonuniform_and_shear() {
+        // 1. Negative X scale: det = -1, outward +X normal maps to -X, +Z stays +Z
+        let neg_x = Mat4::from_trs(Vec3::ZERO, Quat::IDENTITY, Vec3::new(-1.0, 1.0, 1.0));
+        assert!(approx(neg_x.determinant3x3(), -1.0, 1e-5));
+        let nx = neg_x.transform_normal(Vec3::new(1.0, 0.0, 0.0));
+        assert!(approx(nx.x, -1.0, 1e-5) && approx(nx.y, 0.0, 1e-5) && approx(nx.z, 0.0, 1e-5));
+        let nz = neg_x.transform_normal(Vec3::new(0.0, 0.0, 1.0));
+        assert!(approx(nz.x, 0.0, 1e-5) && approx(nz.y, 0.0, 1e-5) && approx(nz.z, 1.0, 1e-5));
+
+        // 2. Two negative axes: det > 0
+        let neg_xy = Mat4::from_trs(Vec3::ZERO, Quat::IDENTITY, Vec3::new(-2.0, -3.0, 4.0));
+        assert!(approx(neg_xy.determinant3x3(), 24.0, 1e-4));
+
+        // 3. Non-uniform scale + rotation (sheared world matrix): transformed normal remains orthogonal to transformed tangent!
+        let parent = Mat4::from_trs(Vec3::ZERO, Quat::IDENTITY, Vec3::new(4.0, 1.0, 0.5));
+        let child = Mat4::from_trs(Vec3::ZERO, Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), 0.7), Vec3::ONE);
+        let sheared = parent.mul(child);
+        let n_local = Vec3::new(0.0, 1.0, 0.0);
+        let t_local = Vec3::new(1.0, 0.0, 0.0);
+        let n_world = sheared.transform_normal(n_local);
+        let t_world = sheared.transform_point(t_local).sub(sheared.transform_point(Vec3::ZERO)).normalize();
+        assert!(approx(n_world.length(), 1.0, 1e-5));
+        assert!(approx(n_world.dot(t_world), 0.0, 1e-5), "normal must remain orthogonal to tangent under shear");
+
+        // 4. Singular zero-scale matrix never yields NaN
+        let zero = Mat4::from_trs(Vec3::ZERO, Quat::IDENTITY, Vec3::ZERO);
+        assert!(approx(zero.determinant3x3(), 0.0, 1e-6));
+        let n_safe = zero.transform_normal(Vec3::new(0.0, 0.0, 1.0));
+        assert!(n_safe.x.is_finite() && n_safe.y.is_finite() && n_safe.z.is_finite());
+        assert!(approx(n_safe.length(), 1.0, 1e-5));
     }
 }

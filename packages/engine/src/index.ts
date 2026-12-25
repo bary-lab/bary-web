@@ -1,6 +1,14 @@
-export const BARY_VERSION = '2.2.0';
+export const BARY_VERSION = '2.3.0';
 
-export { createEngine, BaryEngine, type EngineOptions, type EngineStats } from './engine.js';
+export {
+  createEngine,
+  BaryEngine,
+  sanitizeSurfaceDimensions,
+  type EngineOptions,
+  type EngineStats,
+  type DeviceRecoveryContext,
+  type SanitizedSurfaceSize,
+} from './engine.js';
 export {
   BaryError,
   BaryWebGPUError,
@@ -21,9 +29,12 @@ export { EntityHandle } from './scene/entity.js';
 export {
   LightRig,
   MAX_POINT_LIGHTS,
+  POINT_LIGHT_STRIDE_BYTES,
+  computeTightShadowFrustum,
   type DirectionalLightConfig,
   type HemisphereLightConfig,
   type PointLightConfig,
+  type TightShadowFrustumResult,
 } from './scene/lights.js';
 export {
   MaterialTable,
@@ -35,8 +46,29 @@ export {
   MAT_TEX_METALLIC_ROUGHNESS,
   MAT_TEX_OCCLUSION,
   MAT_TEX_EMISSIVE,
+  normalizeAlphaMode,
+  alphaModeToName,
+  type AlphaModeName,
+  type AlphaModeInput,
   type PBRMaterialDescriptor,
 } from './scene/material.js';
+export {
+  resolveTextureFormatForSemantic,
+  isSrgbTextureSemantic,
+  type PBRTextureSemantic,
+} from './renderer/textures.js';
+export {
+  sortTransparentDrawablesBackToFront,
+  SHADOW_MAP_SIZE,
+  SCENE_UNIFORM_FLOATS,
+  SCENE_UNIFORM_BYTES,
+  CULL_UNIFORM_BYTES,
+  INDIRECT_STRIDE_BYTES,
+  SKIN_VERTEX_STRIDE_BYTES,
+  DRAW_BATCH_DYNAMIC_STRIDE,
+  type TransparentDrawableItem,
+  type TransparentDrawRun,
+} from './renderer/pipeline.js';
 export {
   Scene,
   type SceneMoodPreset,
@@ -73,6 +105,10 @@ export {
   ALPHA_OPAQUE,
   ALPHA_MASK,
   ALPHA_BLEND,
+  FLAG_ALIVE,
+  FLAG_VISIBLE,
+  FLAG_CAST_SHADOW,
+  FLAG_NEGATIVE_SCALE,
   CHUNK_SIZE,
   type WorldZeroCopyViews,
   type RaycastResult,
