@@ -1,18 +1,18 @@
 # Changelog
 
-All notable changes to Ferrum will be documented in this file.
+All notable changes to Bary will be documented in this file.
 
 ## [2.1.0] - 2026-12-25
 
 Major next-generation realism, GPU performance, built-in 3D physics, 500k GPU Compute particles, and drop-in Three.js compatibility release.
 
 ### Added
-- **Built-In Rust Spatial-Hash 3D Rigid-Body Physics (`crates/ferrum-core/src/physics.rs` & `scene.physics`)**:
+- **Built-In Rust Spatial-Hash 3D Rigid-Body Physics (`crates/bary-core/src/physics.rs` & `scene.physics`)**:
   - Zero-allocation fixed spatial-hash broadphase, multi-substep symplectic integration, pairwise impulse + rolling friction + Baumgarte separation, arena bounds, `explode()`, and `vortex()` directly updating `World` SoA memory inside the same 67.7 KB gzip WASM binary.
 - **WGSL GPU-Compute 500k–1M Particle Engine (`packages/engine/src/compute/gpuParticles.ts` & `scene.createGPUParticles()`)**:
   - 100% GPU-simulated 3D curl-noise turbulence, gravity, floor bounce, interactive orbital vortex, radial burst shockwave, and velocity-mapped HDR additive sparks rendered in 1 draw call into the shared depth buffer.
-- **Drop-In Three.js Compatibility Adapter (`@ferrum/engine/three`, `packages/engine/src/compat/three.ts`)**:
-  - Exported subpath providing `Scene`, `PerspectiveCamera`, `WebGLRenderer`/`WebGPURenderer`, `Mesh`, `Group`, `Box/Sphere/Plane/Cylinder/Torus/IcosahedronGeometry`, `MeshStandardMaterial`, lights, `Color`, `Vector3`, `Euler` backed automatically by Ferrum's Rust SoA + WebGPU indirect auto-batching.
+- **Drop-In Three.js Compatibility Adapter (`bary/three`, `packages/engine/src/compat/three.ts`)**:
+  - Exported subpath providing `Scene`, `PerspectiveCamera`, `WebGLRenderer`/`WebGPURenderer`, `Mesh`, `Group`, `Box/Sphere/Plane/Cylinder/Torus/IcosahedronGeometry`, `MeshStandardMaterial`, lights, `Color`, `Vector3`, `Euler` backed automatically by Bary's Rust SoA + WebGPU indirect auto-batching.
 - **Next-Gen Cinema HDR & Dual-Path Direct-SDR WebGPU Renderer**:
   - Added **Direct-to-Swapchain 8-bit Fast Path** when post-FX are disabled, eliminating HDR bandwidth & fullscreen passes for maximum 100k+ / 36× throughput.
   - Added **Real-Time Wet-Asphalt Screen-Space Reflections (SSR)**, **Volumetric Sun Shafts (God Rays)**, **12-Tap Vogel Disk Soft Shadows**, procedural rain puddles, Tokyo night neon self-illumination, distance fog, and one-line `scene.setMood('day' | 'sunset' | 'tokyo-night' | 'studio')`.
@@ -36,11 +36,11 @@ Major next-generation realism, GPU performance, built-in 3D physics, 500k GPU Co
 Major photorealistic HDR, animation, skeletal skinning, and official Three.js parity release.
 
 ### Added
-- **Rust Keyframe Animation & Skeletal Skinning Engine (`ferrum-core/src/animation.rs` & `ferrum-wasm`)**:
+- **Rust Keyframe Animation & Skeletal Skinning Engine (`bary-core/src/animation.rs` & `bary-wasm`)**:
   - Zero-GC keyframe animation evaluator supporting `STEP`, `LINEAR`, and `CUBICSPLINE` interpolation across `translation`, `rotation` (shortest-arc quaternion `slerp`), and `scale` channels.
   - Multi-instance skeletal skinning engine computing `inv(meshWorld) * jointWorld[j] * inverseBindMatrix[j]` into a contiguous GPU-ready joint matrix buffer.
-  - Added `Quat::slerp` and general 4×4 `Mat4::inverse` to `ferrum-core/src/math.rs`.
-- **Full glTF 2.0 PBR, Draco & Shared `GLBAsset` Instancing (`ferrum-core/src/gltf.rs`, `scene/draco.ts`, `scene/gltf.ts`)**:
+  - Added `Quat::slerp` and general 4×4 `Mat4::inverse` to `bary-core/src/math.rs`.
+- **Full glTF 2.0 PBR, Draco & Shared `GLBAsset` Instancing (`bary-core/src/gltf.rs`, `scene/draco.ts`, `scene/gltf.ts`)**:
   - Upgraded GPU vertex layout to 56 bytes (`pos3, normal3, uv0_2, uv1_2, tangent4`) and GPU material struct to 64 bytes (`alphaMode: OPAQUE/MASK/BLEND`, `alphaCutoff`, `doubleSided`, `occlusionTexture` + `TEXCOORD_0/1`, `emissiveTexture`).
   - Added `KHR_draco_mesh_compression` metadata extraction in Rust and lazy official Apache-2.0 Draco WASM decoding via `configureDracoDecoder()`.
   - Added `scene.loadGLBAsset()` + `GLBAsset.instantiate()` sharing GPU buffers, deduplicated sRGB/linear mipmapped textures, animation clips, and inverse bind matrices across clones with constant GPU-driven draw calls.
@@ -53,29 +53,29 @@ Major photorealistic HDR, animation, skeletal skinning, and official Three.js pa
   - Added `OrbitControls.syncFromCamera()`.
 - **Official Three.js Parity Comparison Suite (`apps/benchmark`)**:
   - Side-by-side synchronized-camera `LittlestTokyo.glb` comparison against Three.js `0.188.0` official `webgl_animation_keyframes` (`1× / 4× / 9× / 16×` animated city scaling & exclusive benchmark).
-  - Official GLB Gallery featuring `DamagedHelmet.glb`, `RobotExpressive.glb` (all 14 named animation clips + `1× / 9× / 25×` dancing robot squads), and `ferrum-foundry-core.glb`.
+  - Official GLB Gallery featuring `DamagedHelmet.glb`, `RobotExpressive.glb` (all 14 named animation clips + `1× / 9× / 25×` dancing robot squads), and `bary-foundry-core.glb`.
   - Expanded automated WebGPU verification suite to **17 checks** covering Draco, animation, skinning, shared-asset batching, PMREM IBL, SSAO, Bloom, raycast, 50k swarm, and `GPUDevice.popErrorScope()` zero-error validation.
 
 ### Verified Performance (Apple Metal 3 Chrome WebGPU)
-- `16× LittlestTokyo.glb` (3,424 nodes / 512 joints): Ferrum `1.54 ms` CPU / `135` draws vs Three.js `5.44 ms` CPU / `1,236` draws (**3.5× faster CPU, 9.2× fewer draw calls**).
-- `100,000` Dynamic PBR Entities: Ferrum `2.84 ms` CPU / `4` draws vs Three.js WebGPU `9.11 ms` (**3.2× faster**) and Three.js WebGL2 `22.92 ms` (**8.1× faster**).
-- `1.88 MB` GLB Parse: Ferrum Rust WASM `3.24 ms` vs Three.js `GLTFLoader` `6.46 ms` (**1.99× faster**).
+- `16× LittlestTokyo.glb` (3,424 nodes / 512 joints): Bary `1.54 ms` CPU / `135` draws vs Three.js `5.44 ms` CPU / `1,236` draws (**3.5× faster CPU, 9.2× fewer draw calls**).
+- `100,000` Dynamic PBR Entities: Bary `2.84 ms` CPU / `4` draws vs Three.js WebGPU `9.11 ms` (**3.2× faster**) and Three.js WebGL2 `22.92 ms` (**8.1× faster**).
+- `1.88 MB` GLB Parse: Bary Rust WASM `3.24 ms` vs Three.js `GLTFLoader` `6.46 ms` (**1.99× faster**).
 - WASM Core Footprint: **56.1 KB gzip** (`131.1 KB` raw, zero Rust crate dependencies).
 
 ---
 
 ## [1.0.0] - 2026-12-25
 
-First production release of **`@ferrum/engine`** and **`ferrum-core` / `ferrum-wasm`**.
+First production release of **`bary`** and **`bary-core` / `bary-wasm`**.
 
 ### Added
-- **`ferrum-core` (Pure Rust, zero external crate dependencies)**:
+- **`bary-core` (Pure Rust, zero external crate dependencies)**:
   - Column-major WebGPU NDC `[0, 1]` 3D math library (`Vec3`, `Quat`, `Mat4`, `Frustum`, `BoundingSphere`, `Ray`, TRS composition & decomposition).
   - Generational `EntityId(u32)` handles with ABA stale-reference safety and `O(1)` slot reuse (`child_counts` tracked for `O(1)` flat/leaf despawn).
   - Structure-of-Arrays (SoA) `World` with depth-bucketed non-recursive hierarchy propagation, 256-entity dirty-chunk bitsets, separate metadata dirty tracking, and `O(1)` `DrawGroup` batch accounting.
   - Fast branchless minimax `fast_sin_cos` bulk simulation kernels (`step_orbital_swarm`, `step_wave_grid`).
   - Spatial world bounding-sphere raycaster (`raycast_nearest`).
   - Spec-compliant zero-dependency binary `glTF 2.0 / GLB` parser.
-- **`ferrum-wasm` (46.3 KB gzip C-ABI WebAssembly binary)**.
-- **`@ferrum/engine@1.0.0` (Publishable TypeScript WebGPU Engine)**.
+- **`bary-wasm` (46.3 KB gzip C-ABI WebAssembly binary)**.
+- **`bary@1.0.0` (Publishable TypeScript WebGPU Engine)**.
 - **`apps/benchmark` (Interactive Benchmark Lab, GLB Studio & 1.0.0 Verification Suite)**.

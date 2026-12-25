@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { FerrumWebGPUError } from './errors.js';
+import { BaryWebGPUError } from './errors.js';
 import { Geometries, VERTEX_FLOATS } from './geometry/primitives.js';
-import { createEngine, FERRUM_VERSION } from './index.js';
+import { createEngine, BARY_VERSION } from './index.js';
 import {
   CULL_WGSL,
   PBR_SKINNED_WGSL,
@@ -18,7 +18,7 @@ import { PerspectiveCamera } from './scene/camera.js';
 import { LightRig } from './scene/lights.js';
 import { MATERIAL_FLOATS, MaterialTable } from './scene/material.js';
 import { ALPHA_BLEND, ALPHA_MASK, WasmWorld } from './wasm/kernel.js';
-import { loadFerrumWasm } from './wasm/loader.js';
+import { loadBaryWasm } from './wasm/loader.js';
 
 function buildMinimalTestGlb(): Uint8Array {
   const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
@@ -85,9 +85,9 @@ function buildMinimalTestGlb(): Uint8Array {
 
 const MODELS_DIR = path.resolve(import.meta.dirname, '../../../apps/benchmark/public/models');
 
-describe('@ferrum/engine 2.0 core + real WASM integration', () => {
-  it('loads compiled ferrum.wasm and survives memory.grow across 60,000 entities via WasmMemoryGuard', async () => {
-    const module = await loadFerrumWasm();
+describe('bary 2.0 core + real WASM integration', () => {
+  it('loads compiled bary.wasm and survives memory.grow across 60,000 entities via WasmMemoryGuard', async () => {
+    const module = await loadBaryWasm();
     const world = new WasmWorld(module, 256);
 
     const ids = world.spawnBatch(60_000, 0, 1, 0.5);
@@ -106,7 +106,7 @@ describe('@ferrum/engine 2.0 core + real WASM integration', () => {
   });
 
   it('parses binary GLB via Rust WASM into 56-byte GPU vertices and extended PBR materials', async () => {
-    const module = await loadFerrumWasm();
+    const module = await loadBaryWasm();
     const world = new WasmWorld(module, 64);
 
     const parsed = world.parseGLB(buildMinimalTestGlb());
@@ -125,7 +125,7 @@ describe('@ferrum/engine 2.0 core + real WASM integration', () => {
   });
 
   it('parses official Three.js LittlestTokyo, DamagedHelmet, and RobotExpressive GLBs & steps animations/skins in WASM', async () => {
-    const module = await loadFerrumWasm();
+    const module = await loadBaryWasm();
     const world = new WasmWorld(module, 1024);
 
     // 1. LittlestTokyo.glb (Draco + 214 nodes + 1 animation + 32-joint skin)
@@ -196,7 +196,7 @@ describe('@ferrum/engine 2.0 core + real WASM integration', () => {
   });
 
   it('raycasts through PerspectiveCamera screen coordinates into Rust WASM World', async () => {
-    const module = await loadFerrumWasm();
+    const module = await loadBaryWasm();
     const world = new WasmWorld(module, 32);
 
     const target = world.spawn(0, 0, 1.0);
@@ -270,20 +270,20 @@ describe('@ferrum/engine 2.0 core + real WASM integration', () => {
     const shadowMat = rig.computeShadowMatrix([0, 0, 0], 40);
     expect(shadowMat.length).toBe(16);
 
-    const err = new FerrumWebGPUError('WEBGPU_UNSUPPORTED', 'No navigator.gpu');
+    const err = new BaryWebGPUError('WEBGPU_UNSUPPORTED', 'No navigator.gpu');
     expect(err.code).toBe('WEBGPU_UNSUPPORTED');
   });
 
-  it('exposes 2.1.0 version and throws typed FerrumWebGPUError when WebGPU is unavailable', async () => {
-    expect(FERRUM_VERSION).toBe('2.1.0');
+  it('exposes 2.1.0 version and throws typed BaryWebGPUError when WebGPU is unavailable', async () => {
+    expect(BARY_VERSION).toBe('2.1.0');
     await expect(createEngine({ canvas: {} as HTMLCanvasElement })).rejects.toMatchObject({
-      name: 'FerrumWebGPUError',
+      name: 'BaryWebGPUError',
       code: 'WEBGPU_UNSUPPORTED',
     });
   });
 
-  it('steps built-in Rust 3D rigid-body physics and exposes @ferrum/engine/three compatibility classes', async () => {
-    const module = await loadFerrumWasm();
+  it('steps built-in Rust 3D rigid-body physics and exposes bary/three compatibility classes', async () => {
+    const module = await loadBaryWasm();
     const world = new WasmWorld(module, 64);
     world.setPhysicsBounds(0, 20);
     const e0 = world.spawn(0, 0, 0.5);
@@ -302,7 +302,7 @@ describe('@ferrum/engine 2.0 core + real WASM integration', () => {
     expect(Number.isFinite(mats[12])).toBe(true);
     world.dispose();
 
-    // Verify @ferrum/engine/three drop-in scene graph ergonomics
+    // Verify bary/three drop-in scene graph ergonomics
     const scene = new THREE_COMPAT.Scene();
     const cam = new THREE_COMPAT.PerspectiveCamera(50, 16 / 9, 0.1, 200);
     cam.position.set(0, 5, 10);

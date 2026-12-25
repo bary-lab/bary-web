@@ -1,14 +1,14 @@
 /**
- * `@ferrum/engine/three` — Zero-Friction Three.js Compatibility Adapter!
+ * `bary/three` — Zero-Friction Three.js Compatibility Adapter!
  *
  * Change ONE import line from `import * as THREE from 'three'` to
- * `import * as THREE from '@ferrum/engine/three'` and existing Three.js OOP scenes
+ * `import * as THREE from 'bary/three'` and existing Three.js OOP scenes
  * (even 10,000 individual `new THREE.Mesh(geo, mat)` objects!) are automatically
- * routed into Ferrum's Rust WASM SoA kernel + WebGPU `drawIndexedIndirect` GPU-driven
+ * routed into Bary's Rust WASM SoA kernel + WebGPU `drawIndexedIndirect` GPU-driven
  * auto-batching (19,000+ draw calls -> 4 draw calls, 20x–50x faster CPU!).
  */
 
-import { createEngine, type FerrumEngine } from '../engine.js';
+import { createEngine, type BaryEngine } from '../engine.js';
 import { Geometries, type GeometryData } from '../geometry/primitives.js';
 import { quatFromEulerYXZ, type ColorRGB } from '../math/types.js';
 import type { EntityHandle } from '../scene/entity.js';
@@ -132,9 +132,9 @@ export class Euler {
 
 export class BufferGeometry {
   /** @internal */
-  readonly _ferrumGeo: GeometryData;
+  readonly _baryGeo: GeometryData;
   constructor(geo: GeometryData) {
-    this._ferrumGeo = geo;
+    this._baryGeo = geo;
   }
   dispose(): void {}
 }
@@ -197,7 +197,7 @@ export class MeshStandardMaterial {
   transparent: boolean;
   side: number;
   /** @internal */
-  _ferrumMatIds = new WeakMap<FerrumEngine, number>();
+  _baryMatIds = new WeakMap<BaryEngine, number>();
 
   constructor(params: MeshStandardMaterialParameters = {}) {
     this.color = new Color(params.color ?? 0xffffff);
@@ -211,8 +211,8 @@ export class MeshStandardMaterial {
   }
 
   /** @internal */
-  _ensureRegistered(engine: FerrumEngine): number {
-    let id = this._ferrumMatIds.get(engine);
+  _ensureRegistered(engine: BaryEngine): number {
+    let id = this._baryMatIds.get(engine);
     if (id !== undefined) return id;
     const c = this.color.toLinearTuple();
     const e = this.emissive.toLinearTuple();
@@ -224,7 +224,7 @@ export class MeshStandardMaterial {
       alphaMode: this.transparent ? ALPHA_BLEND : ALPHA_OPAQUE,
       doubleSided: this.side === DoubleSide,
     });
-    this._ferrumMatIds.set(engine, id);
+    this._baryMatIds.set(engine, id);
     return id;
   }
 
@@ -249,7 +249,7 @@ export class Object3D {
   /** @internal */
   _entityHandle: EntityHandle | null = null;
   /** @internal */
-  _boundEngine: FerrumEngine | null = null;
+  _boundEngine: BaryEngine | null = null;
 
   constructor() {
     const mark = () => { this._dirtyTransform = true; };
@@ -389,7 +389,7 @@ export interface WebGLRendererParameters {
 }
 
 /**
- * Drop-in replacement for `THREE.WebGLRenderer` / `THREE.WebGPURenderer` powered by Ferrum's
+ * Drop-in replacement for `THREE.WebGLRenderer` / `THREE.WebGPURenderer` powered by Bary's
  * Rust WASM SoA kernel + WebGPU GPU-driven `drawIndexedIndirect` renderer.
  */
 export class WebGPURenderer {
@@ -402,8 +402,8 @@ export class WebGPURenderer {
   private readonly antialias: boolean;
   private readonly hdrPostProcess: boolean;
   private pixelRatio = 1;
-  private engine: FerrumEngine | null = null;
-  private initPromise: Promise<FerrumEngine> | null = null;
+  private engine: BaryEngine | null = null;
+  private initPromise: Promise<BaryEngine> | null = null;
   private syncedMeshes: Mesh[] = [];
   private syncedSet = new WeakSet<Object3D>();
   private disposed = false;
@@ -447,7 +447,7 @@ export class WebGPURenderer {
   }
 
   /**
-   * Synchronizes the Three.js scene graph into Ferrum's Rust WASM SoA linear memory
+   * Synchronizes the Three.js scene graph into Bary's Rust WASM SoA linear memory
    * (auto-batching thousands of individual `new THREE.Mesh` objects into single indirect draw calls!)
    * and executes one WebGPU GPU-driven frame.
    */
@@ -486,7 +486,7 @@ export class WebGPURenderer {
           this.syncedSet.add(node);
           const matId = node.material._ensureRegistered(eng);
           const handle = eng.scene.spawn({
-            geometry: node.geometry._ferrumGeo,
+            geometry: node.geometry._baryGeo,
             materialId: matId,
             position: [node.position.x, node.position.y, node.position.z],
             euler: [node.rotation.y, node.rotation.x, node.rotation.z],
@@ -580,8 +580,8 @@ export class WebGPURenderer {
     this.info.render.frame = eng.stats.frameCount;
   }
 
-  /** Access the underlying native `FerrumEngine` when combining Three compat code with Ferrum native features. */
-  get ferrumEngine(): FerrumEngine | null {
+  /** Access the underlying native `BaryEngine` when combining Three compat code with Bary native features. */
+  get baryEngine(): BaryEngine | null {
     return this.engine;
   }
 
@@ -594,5 +594,5 @@ export class WebGPURenderer {
   }
 }
 
-/** Drop-in alias so existing `new THREE.WebGLRenderer()` code runs on Ferrum WebGPU! */
+/** Drop-in alias so existing `new THREE.WebGLRenderer()` code runs on Bary WebGPU! */
 export class WebGLRenderer extends WebGPURenderer {}

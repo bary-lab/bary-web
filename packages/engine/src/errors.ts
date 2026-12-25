@@ -1,4 +1,4 @@
-export type FerrumErrorCode =
+export type BaryErrorCode =
   | 'WEBGPU_UNSUPPORTED'
   | 'NO_ADAPTER'
   | 'DEVICE_LOST'
@@ -7,34 +7,34 @@ export type FerrumErrorCode =
   | 'GLB_PARSE_FAILED'
   | 'INVALID_STATE';
 
-export class FerrumError extends Error {
-  readonly code: FerrumErrorCode;
+export class BaryError extends Error {
+  readonly code: BaryErrorCode;
 
-  constructor(code: FerrumErrorCode, message: string, options?: ErrorOptions) {
+  constructor(code: BaryErrorCode, message: string, options?: ErrorOptions) {
     super(message, options);
-    this.name = 'FerrumError';
+    this.name = 'BaryError';
     this.code = code;
   }
 }
 
-export class FerrumWebGPUError extends FerrumError {
+export class BaryWebGPUError extends BaryError {
   constructor(
-    code: Extract<FerrumErrorCode, 'WEBGPU_UNSUPPORTED' | 'NO_ADAPTER' | 'DEVICE_LOST' | 'CANVAS_CONTEXT'>,
+    code: Extract<BaryErrorCode, 'WEBGPU_UNSUPPORTED' | 'NO_ADAPTER' | 'DEVICE_LOST' | 'CANVAS_CONTEXT'>,
     message: string,
     options?: ErrorOptions,
   ) {
     super(code, message, options);
-    this.name = 'FerrumWebGPUError';
+    this.name = 'BaryWebGPUError';
   }
 }
 
-export class FerrumAssetError extends FerrumError {
+export class BaryAssetError extends BaryError {
   constructor(
-    code: Extract<FerrumErrorCode, 'WASM_LOAD_FAILED' | 'GLB_PARSE_FAILED'>,
+    code: Extract<BaryErrorCode, 'WASM_LOAD_FAILED' | 'GLB_PARSE_FAILED'>,
     message: string,
     options?: ErrorOptions,
   ) {
     super(code, message, options);
-    this.name = 'FerrumAssetError';
+    this.name = 'BaryAssetError';
   }
 }

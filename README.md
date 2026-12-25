@@ -1,6 +1,8 @@
-# Ferrum `v2.1.0`
+# Bary `v2.1.0`
 
-**Next-generation WebGPU-first 3D engine backed by a 67.7 KB gzipped zero-dependency Rust WebAssembly kernel (SoA ECS + 3D Rigid-Body Physics + Keyframe Animation + Skeletal Skinning + glTF 2.0/Draco) + Dual-Path WebGPU Renderer + Drop-In Three.js Compatibility (`@ferrum/engine/three`).**
+**Next-generation WebGPU-first 3D engine backed by a 67.7 KB gzipped zero-dependency Rust WebAssembly kernel (SoA ECS + 3D Rigid-Body Physics + Keyframe Animation + Skeletal Skinning + glTF 2.0/Draco) + Dual-Path WebGPU Renderer + Drop-In Three.js Compatibility (`bary/three`).**
+
+> **Part of the [Bary Lab](https://github.com/bary-lab) Ecosystem** — Create with AI in [**Bary Studio**](https://github.com/bary-lab/bary-studio) (pure-Rust `wgpu` + native MCP 3D creation studio) and ship to the Web in 67 KB with **Bary**.
 
 ---
 
@@ -8,31 +10,31 @@
 
 ### 1. Cinema HDR Realism vs Three.js Official `webgl_animation_keyframes` (`LittlestTokyo.glb`)
 
-![Side-by-side comparison: Three.js 0.188 official webgl_animation_keyframes (left) vs Ferrum 2.1 Cyber Tokyo Rain Night with real-time Wet-Asphalt SSR, 8 practical neon lights, 12-tap Vogel soft shadows, SSAO & HDR Bloom (right)](./docs/assets/tokyo-night-split.png)
+![Side-by-side comparison: Three.js 0.188 official webgl_animation_keyframes (left) vs Bary 2.1 Cyber Tokyo Rain Night with real-time Wet-Asphalt SSR, 8 practical neon lights, 12-tap Vogel soft shadows, SSAO & HDR Bloom (right)](./docs/assets/tokyo-night-split.png)
 
 ![Golden Sunset mode with Volumetric God Rays, 12-tap Vogel Disk soft shadows & wet-road Screen-Space Reflections](./docs/assets/tokyo-sunset-split.png)
 
 > *Identical 3.9 MB Draco-compressed `LittlestTokyo.glb` by Glen Fox (CC-BY-4.0) rendered simultaneously from a synchronized camera. Right pane runs at locked **60 FPS / 0.31 ms CPU** (**2.7× faster CPU than Three.js's unlit flat official example**) while adding real-time wet-asphalt SSR reflections, 12-tap Vogel soft shadows, SSAO, 8 practical neon/lantern lights, 4-mip HDR Bloom, and 6,000 GPU-computed night rain motes.*
 
-### 2. Change ONE Line of Code — Make Classic Three.js OOP Scenes **11× Faster** (`@ferrum/engine/three`)
+### 2. Change ONE Line of Code — Make Classic Three.js OOP Scenes **11× Faster** (`bary/three`)
 
-![1-Line Three.js migration side-by-side: identical 10,000 new THREE.Mesh() loop running on three@0.188 (left: 36.4 FPS, 16,950 draws) vs @ferrum/engine/three (right: 60.0 FPS, 4 draws)](./docs/assets/compat-1line-duel.png)
+![1-Line Three.js migration side-by-side: identical 10,000 new THREE.Mesh() loop running on three@0.188 (left: 36.4 FPS, 16,950 draws) vs bary/three (right: 60.0 FPS, 4 draws)](./docs/assets/compat-1line-duel.png)
 
 ```diff
 - import * as THREE from 'three';
-+ import * as THREE from '@ferrum/engine/three';
++ import * as THREE from 'bary/three';
 ```
 
 | 10,000 Standard `new THREE.Mesh()` Loop | Avg FPS | CPU Time | Draw Calls | Advantage |
 | :--- | ---: | ---: | ---: | :--- |
 | `import * as THREE from 'three'` (WebGL2) | 36.4 FPS | 27.36 ms | 16,950 | Baseline |
-| **`import * as THREE from '@ferrum/engine/three'`** | **60.0 FPS** | **2.45 ms** | **4** | **11.2× faster CPU · 4,238× fewer draws · +65% FPS** |
+| **`import * as THREE from 'bary/three'`** | **60.0 FPS** | **2.45 ms** | **4** | **11.2× faster CPU · 4,238× fewer draws · +65% FPS** |
 
 ### 3. Built-In 500,000 GPU-Compute Particles + 2,000 Rust 3D Colliding Rigid Bodies (0 External Physics Libs!)
 
 ![500,000 live GPU Compute glowing sparks + 2,000 Rust WASM colliding metallic PBR rigid bodies over a wet obsidian SSR floor](./docs/assets/physics-500k-arena.png)
 
-- **2,000 colliding metallic PBR spheres & cubes** simulated inside Ferrum's built-in zero-allocation **Rust Spatial-Hash 3D Rigid-Body Physics** kernel (no 650 KB+ Rapier/Ammo download!).
+- **2,000 colliding metallic PBR spheres & cubes** simulated inside Bary's built-in zero-allocation **Rust Spatial-Hash 3D Rigid-Body Physics** kernel (no 650 KB+ Rapier/Ammo download!).
 - **500,000 live 3D glowing GPU-Compute sparks** with 3D curl-noise turbulence, floor bounce, vortex attractor, and double-click shockwave blast rendered in **1 single draw call**.
 - **Total simulated: 502,000 live objects in 11 draw calls, 3.0 ms CPU, 49–60 FPS** with wet-floor SSR + soft shadows + HDR Bloom!
 
@@ -44,7 +46,7 @@ All measurements captured in real Chrome (`Apple Metal 3` hardware WebGPU, 1440�
 
 ### A. Same-Pipeline Animated & Skinned `LittlestTokyo.glb` Scaling (`1×` to `36×`)
 
-| Animated City Scale | Nodes / Skeletal Joints | Three.js `0.188` FPS / CPU | **Ferrum `2.1` FPS / CPU** | CPU Speedup | Draws (`Three → Ferrum`) |
+| Animated City Scale | Nodes / Skeletal Joints | Three.js `0.188` FPS / CPU | **Bary `2.1` FPS / CPU** | CPU Speedup | Draws (`Three → Bary`) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
 | **1×** Official | 214 / 32 | 60.0 FPS / 0.86 ms | **60.0 FPS / 0.30 ms** | **2.9× faster** | `78 → 71` |
 | **9×** City | 1,926 / 288 | 60.0 FPS / 3.48 ms | **60.0 FPS / 0.49 ms** | **7.1× faster** | `696 → 71` (**9.8× fewer**) |
@@ -55,14 +57,14 @@ All measurements captured in real Chrome (`Apple Metal 3` hardware WebGPU, 1440�
 
 | Entities | Engine | Avg FPS | CPU Step | CPU Speedup | Draw Calls | JS Heap |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
-| **10,000** | **Ferrum 2.1 (Rust + WebGPU)** | **60.0** | **0.32 ms** | **1.0×** | **4** | — |
+| **10,000** | **Bary 2.1 (Rust + WebGPU)** | **60.0** | **0.32 ms** | **1.0×** | **4** | — |
 | 10,000 | Three.js 0.188 (WebGPU Instanced) | 60.0 | 0.99 ms | **3.1× slower** | 4 | 26.3 MB |
 | 10,000 | Three.js 0.188 (WebGL2 Instanced) | 60.0 | 1.44 ms | **4.4× slower** | 3 | 12.0 MB |
 | 10,000 | Three.js 0.188 (WebGL2 OOP Meshes) | 38.2 | 25.87 ms | **79.8× slower** | 19,119 | 47.0 MB |
-| **50,000** | **Ferrum 2.1 (Rust + WebGPU)** | **60.0** | **1.34 ms** | **1.0×** | **4** | — |
+| **50,000** | **Bary 2.1 (Rust + WebGPU)** | **60.0** | **1.34 ms** | **1.0×** | **4** | — |
 | 50,000 | Three.js 0.188 (WebGPU Instanced) | 60.0 | 4.57 ms | **3.4× slower** | 4 | 29.7 MB |
 | 50,000 | Three.js 0.188 (WebGL2 Instanced) | 53.1 | 5.58 ms | **4.2× slower** | 3 | 18.6 MB |
-| **100,000** | **Ferrum 2.1 (Rust + WebGPU)** | **48.2** | **2.84 ms** | **1.0×** | **4** | **16.1 MB** |
+| **100,000** | **Bary 2.1 (Rust + WebGPU)** | **48.2** | **2.84 ms** | **1.0×** | **4** | **16.1 MB** |
 | 100,000 | Three.js 0.188 (WebGPU Instanced) | 47.4 | 9.15 ms | **3.2× slower** | 4 | 21.0 MB |
 | 100,000 | Three.js 0.188 (WebGL2 Instanced) | 43.6 | 22.67 ms | **8.0× slower** | 3 | 28.1 MB |
 
@@ -70,16 +72,16 @@ All measurements captured in real Chrome (`Apple Metal 3` hardware WebGPU, 1440�
 
 | `DamagedHelmet.glb` (5-Texture PBR + PMREM IBL + Bloom) | `RobotExpressive.glb` (9× Dancing Squad, 14 Clips, 18 Skins) |
 | :---: | :---: |
-| ![DamagedHelmet rendered in Ferrum](./docs/assets/gallery-helmet.png) | ![RobotExpressive 9x squad rendered in Ferrum](./docs/assets/gallery-robot-9x.png) |
+| ![DamagedHelmet rendered in Bary](./docs/assets/gallery-helmet.png) | ![RobotExpressive 9x squad rendered in Bary](./docs/assets/gallery-robot-9x.png) |
 
 ---
 
 ## Dual-Layer Ergonomic API
 
-### Option A — Modern Native Ferrum 2.1 API (Zero Bitmasks, Built-in Moods, Physics & GPU Particles)
+### Option A — Modern Native Bary 2.1 API (Zero Bitmasks, Built-in Moods, Physics & GPU Particles)
 
 ```ts
-import { configureDracoDecoder, createEngine, Geometries } from '@ferrum/engine';
+import { configureDracoDecoder, createEngine, Geometries } from 'bary';
 
 configureDracoDecoder({ decoderPath: '/draco/' });
 
@@ -99,10 +101,10 @@ const controls = engine.createOrbitControls();
 engine.loop((dt) => controls.update(dt));
 ```
 
-### Option B — Drop-In Three.js Migration (`@ferrum/engine/three`)
+### Option B — Drop-In Three.js Migration (`bary/three`)
 
 ```ts
-import * as THREE from '@ferrum/engine/three'; // <-- Change ONLY this line!
+import * as THREE from 'bary/three'; // <-- Change ONLY this line!
 
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
 await renderer.init();
@@ -131,7 +133,7 @@ renderer.render(scene, camera);
 ```bash
 npm install
 npm run test        # 26 Rust unit tests + 9 real-WASM Vitest tests
-npm run build       # Compiles ferrum.wasm (67.7 KB gz) + @ferrum/engine + benchmark showcase
+npm run build       # Compiles bary.wasm (67.7 KB gz) + bary + benchmark showcase
 npm run dev         # Opens all 6 live showcases (Tokyo Night/36x, 500k Physics, 1-Line Compat, Gallery, 100k, Verify)
 npm run preview &
 npm run test:e2e    # Automated real-Chrome WebGPU verification & Three.js benchmark runner

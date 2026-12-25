@@ -1,10 +1,10 @@
-# `@ferrum/engine` (`v2.1.0`)
+# `bary` (`v2.1.0`)
 
-Next-generation WebGPU-first 3D engine backed by a **67.7 KB gzipped** zero-dependency Rust WebAssembly kernel (SoA ECS + 3D Rigid-Body Physics + Keyframe Animation + World-Space Skeletal Skinning + glTF 2.0/Draco) with **Dual-Path HDR/Direct-SDR Rendering** and a **drop-in Three.js compatibility adapter (`@ferrum/engine/three`)**.
+Next-generation WebGPU-first 3D engine backed by a **67.7 KB gzipped** zero-dependency Rust WebAssembly kernel (SoA ECS + 3D Rigid-Body Physics + Keyframe Animation + World-Space Skeletal Skinning + glTF 2.0/Draco) with **Dual-Path HDR/Direct-SDR Rendering** and a **drop-in Three.js compatibility adapter (`bary/three`)**.
 
 ## Highlights
 
-- **Drop-In Three.js Compatibility (`@ferrum/engine/three`)**: Change `from 'three'` to `from '@ferrum/engine/three'` and classic 10,000-mesh `new THREE.Mesh()` OOP scenes auto-batch into **4 WebGPU `drawIndexedIndirect` draw calls** (**11× faster CPU, 4,238× fewer draws, 60 FPS**).
+- **Drop-In Three.js Compatibility (`bary/three`)**: Change `from 'three'` to `from 'bary/three'` and classic 10,000-mesh `new THREE.Mesh()` OOP scenes auto-batch into **4 WebGPU `drawIndexedIndirect` draw calls** (**11× faster CPU, 4,238× fewer draws, 60 FPS**).
 - **Dual-Path WebGPU Renderer**:
   - **Cinema HDR Path (`rgba16float`)**: GPU-precomputed PMREM IBL, 12-tap Vogel Disk soft shadows, GTAO-style depth SSAO, real-time wet-asphalt **Screen-Space Reflections (SSR)**, **Volumetric Sun Shafts (God Rays)**, 4-mip Dual-Filter HDR Bloom, ACES Filmic, and one-line `scene.setMood('day' | 'sunset' | 'tokyo-night')`.
   - **Direct-to-Swapchain Fast Path**: Zero-overhead 8-bit MSAA path when post-FX are disabled — outperforming Three.js WebGPU on FPS, CPU, and JS Heap across 10k–100k dynamic entities and 36× animated `LittlestTokyo` cities.
@@ -15,7 +15,7 @@ Next-generation WebGPU-first 3D engine backed by a **67.7 KB gzipped** zero-depe
 ## Install
 
 ```bash
-npm install @ferrum/engine
+npm install bary
 ```
 
 ## License

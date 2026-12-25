@@ -1,18 +1,18 @@
 import {
   configureDracoDecoder,
   createEngine,
-  type FerrumEngine,
+  type BaryEngine,
   type GLBAsset,
   type GLBInstance,
   type GPUParticleSystem,
-} from '@ferrum/engine';
+} from 'bary';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 
-export type TokyoViewMode = 'split' | 'ferrum' | 'three';
+export type TokyoViewMode = 'split' | 'bary' | 'three';
 export type TokyoBlockCount = 1 | 4 | 9 | 16 | 36;
 export type TokyoMood = 'tokyo-night' | 'sunset' | 'day' | 'speed-parity';
 
@@ -27,12 +27,12 @@ export interface PaneStats {
 
 export interface TokyoComparisonStats {
   three: PaneStats;
-  ferrum: PaneStats;
+  bary: PaneStats;
   blockCount: TokyoBlockCount;
   viewMode: TokyoViewMode;
   mood: TokyoMood;
   loadTimeThreeMs: number;
-  loadTimeFerrumMs: number;
+  loadTimeBaryMs: number;
 }
 
 export interface TokyoBenchRow {
@@ -40,9 +40,9 @@ export interface TokyoBenchRow {
   threeFps: number;
   threeCpuMs: number;
   threeDraws: number;
-  ferrumFps: number;
-  ferrumCpuMs: number;
-  ferrumDraws: number;
+  baryFps: number;
+  baryCpuMs: number;
+  baryDraws: number;
 }
 
 export interface TokyoComparisonController {
@@ -117,7 +117,7 @@ function readJsHeapMB(): number | null {
 
 /**
  * Side-by-side live comparison between Three.js 0.188 official `webgl_animation_keyframes`
- * (`LittlestTokyo.glb`) and Ferrum 2.1 WebGPU (Cinema HDR: Tokyo Rain Night w/ Wet SSR + Neon Bloom + 24k GPU Rain,
+ * (`LittlestTokyo.glb`) and Bary 2.1 WebGPU (Cinema HDR: Tokyo Rain Night w/ Wet SSR + Neon Bloom + 24k GPU Rain,
  * Golden Sunset w/ Volumetric God Rays + Soft Shadows, Daylight HDR, and Direct-SDR Speed Parity up to 36x!).
  */
 export async function createTokyoComparison(
@@ -149,13 +149,13 @@ export async function createTokyoComparison(
   divider.className = 'tokyo-divider';
 
   const rightPane = document.createElement('div');
-  rightPane.className = 'tokyo-pane tokyo-pane-ferrum';
+  rightPane.className = 'tokyo-pane tokyo-pane-bary';
   const rightCanvas = document.createElement('canvas');
   const rightTag = document.createElement('div');
-  rightTag.className = 'pane-badge ferrum';
+  rightTag.className = 'pane-badge bary';
   rightTag.innerHTML = `
-    <span class="pane-title" id="tokyo-ferrum-title">Ferrum 2.1 — Cyber Tokyo Rain Night</span>
-    <span class="pane-sub" id="tokyo-ferrum-meta">Loading LittlestTokyo.glb…</span>
+    <span class="pane-title" id="tokyo-bary-title">Bary 2.1 — Cyber Tokyo Rain Night</span>
+    <span class="pane-sub" id="tokyo-bary-meta">Loading LittlestTokyo.glb…</span>
   `;
   rightPane.appendChild(rightCanvas);
   rightPane.appendChild(rightTag);
@@ -178,9 +178,9 @@ export async function createTokyoComparison(
   const glbArrayBuffer = await glbRes.arrayBuffer();
   const glbBytes = new Uint8Array(glbArrayBuffer);
 
-  // ---- 1. Initialize Ferrum 2.1 Engine (Right Pane) ----
-  const ferrumStart = performance.now();
-  const ferrumEngine: FerrumEngine = await createEngine({
+  // ---- 1. Initialize Bary 2.1 Engine (Right Pane) ----
+  const baryStart = performance.now();
+  const baryEngine: BaryEngine = await createEngine({
     canvas: rightCanvas,
     antialias: true,
     shadows: true,
@@ -194,8 +194,8 @@ export async function createTokyoComparison(
     },
   });
 
-  const ferrumAsset: GLBAsset = await ferrumEngine.scene.loadGLBAsset(glbBytes);
-  const loadTimeFerrumMs = performance.now() - ferrumStart;
+  const baryAsset: GLBAsset = await baryEngine.scene.loadGLBAsset(glbBytes);
+  const loadTimeBaryMs = performance.now() - baryStart;
 
   // ---- 2. Initialize Three.js 0.188 Official `webgl_animation_keyframes` (Left Pane) ----
   const threeStart = performance.now();
@@ -238,20 +238,20 @@ export async function createTokyoComparison(
   let benchBusy = false;
   let rainParticles: GPUParticleSystem | null = null;
 
-  const ferrumInstances: GLBInstance[] = [];
+  const baryInstances: GLBInstance[] = [];
   const threeRoots: THREE.Object3D[] = [];
   const threeMixers: THREE.AnimationMixer[] = [];
 
   const elThreeMeta = leftTag.querySelector<HTMLElement>('#tokyo-three-meta')!;
-  const elFerrumTitle = rightTag.querySelector<HTMLElement>('#tokyo-ferrum-title')!;
-  const elFerrumMeta = rightTag.querySelector<HTMLElement>('#tokyo-ferrum-meta')!;
+  const elBaryTitle = rightTag.querySelector<HTMLElement>('#tokyo-bary-title')!;
+  const elBaryMeta = rightTag.querySelector<HTMLElement>('#tokyo-bary-meta')!;
 
   let camState = defaultCameraForBlocks(initialBlocks);
 
   function applyMood(nextMood: TokyoMood): void {
     mood = nextMood;
-    const sc = ferrumEngine.scene;
-    const r = ferrumEngine.renderer;
+    const sc = baryEngine.scene;
+    const r = baryEngine.renderer;
     sc.lights.clearPointLights();
 
     if (rainParticles) {
@@ -289,7 +289,7 @@ export async function createTokyoComparison(
         groundColor: [0.32, 0.30, 0.28],
         intensity: 0.95,
       });
-      elFerrumTitle.textContent = 'Ferrum 2.1 — Direct-SDR Parity (Same Pipeline)';
+      elBaryTitle.textContent = 'Bary 2.1 — Direct-SDR Parity (Same Pipeline)';
     } else if (nextMood === 'tokyo-night') {
       sc.setMood('tokyo-night');
       r.shadowsEnabled = true;
@@ -320,7 +320,7 @@ export async function createTokyoComparison(
         });
         rainParticles.attractor = [0.6, 1.4, 0.8];
       }
-      elFerrumTitle.textContent = 'Ferrum 2.1 — Cyber Tokyo Rain Night (Wet SSR + 8 Neon Lights + Bloom)';
+      elBaryTitle.textContent = 'Bary 2.1 — Cyber Tokyo Rain Night (Wet SSR + 8 Neon Lights + Bloom)';
     } else if (nextMood === 'sunset') {
       sc.setMood('sunset');
       r.shadowsEnabled = true;
@@ -330,7 +330,7 @@ export async function createTokyoComparison(
         sc.lights.addPointLight({ position: [0.85, 0.55, 2.05], color: [1.0, 0.60, 0.22], intensity: 3.2, range: 4.6 });
         sc.lights.addPointLight({ position: [-0.95, 1.45, 1.85], color: [1.0, 0.72, 0.36], intensity: 2.2, range: 4.2 });
       }
-      elFerrumTitle.textContent = 'Ferrum 2.1 — Golden Sunset (God Rays + 12-Tap Soft Shadows + Wet SSR)';
+      elBaryTitle.textContent = 'Bary 2.1 — Golden Sunset (God Rays + 12-Tap Soft Shadows + Wet SSR)';
     } else {
       sc.setMood('day');
       r.shadowsEnabled = true;
@@ -340,7 +340,7 @@ export async function createTokyoComparison(
         sc.lights.addPointLight({ position: [0.85, 0.55, 1.85], color: [1.0, 0.68, 0.30], intensity: 3.4, range: 4.5 });
         sc.lights.addPointLight({ position: [-0.95, 1.35, 1.55], color: [1.0, 0.76, 0.42], intensity: 2.6, range: 4.2 });
       }
-      elFerrumTitle.textContent = 'Ferrum 2.1 — Daylight HDR (Vogel Soft Shadows + SSAO + Bloom)';
+      elBaryTitle.textContent = 'Bary 2.1 — Daylight HDR (Vogel Soft Shadows + SSAO + Bloom)';
     }
   }
 
@@ -350,7 +350,7 @@ export async function createTokyoComparison(
     const y = camState.target[1] + camState.radius * Math.cos(camState.phi);
     const z = camState.target[2] + camState.radius * sinPhi * Math.cos(camState.theta);
 
-    ferrumEngine.scene.camera.setPosition(x, y, z).lookAt(camState.target[0], camState.target[1], camState.target[2]);
+    baryEngine.scene.camera.setPosition(x, y, z).lookAt(camState.target[0], camState.target[1], camState.target[2]);
     threeCamera.position.set(x, y, z);
     threeCamera.lookAt(camState.target[0], camState.target[1], camState.target[2]);
   }
@@ -369,15 +369,15 @@ export async function createTokyoComparison(
 
     const rr = rightPane.getBoundingClientRect();
     if (rr.width > 2 && rr.height > 2) {
-      ferrumEngine.syncCanvasSize();
+      baryEngine.syncCanvasSize();
     }
   }
 
   function rebuildBlocks(blocks: TokyoBlockCount): void {
     blockCount = blocks;
 
-    for (const inst of ferrumInstances) inst.dispose();
-    ferrumInstances.length = 0;
+    for (const inst of baryInstances) inst.dispose();
+    baryInstances.length = 0;
 
     for (const m of threeMixers) m.stopAllAction();
     threeMixers.length = 0;
@@ -390,14 +390,14 @@ export async function createTokyoComparison(
       const pos = positions[i];
       const stagger = blocks === 1 ? 0 : (i * 0.7) % 10;
 
-      const fInst = ferrumAsset.instantiate({
+      const fInst = baryAsset.instantiate({
         position: pos,
         scale: 0.01,
         autoPlayAnimation: 0,
         animationTimeOffset: stagger,
       });
       fInst.setPlaying(playing);
-      ferrumInstances.push(fInst);
+      baryInstances.push(fInst);
 
       const tObj = i === 0 ? parsedThree.scene : SkeletonUtils.clone(parsedThree.scene);
       tObj.position.set(pos[0], pos[1], pos[2]);
@@ -466,14 +466,14 @@ export async function createTokyoComparison(
   syncSizes();
 
   const threeStats: PaneStats = { fps: 0, frameTimeMs: 0, cpuStepMs: 0, drawCalls: 0, entityCount: 0, jsHeapMB: null };
-  const ferrumStats: PaneStats = { fps: 0, frameTimeMs: 0, cpuStepMs: 0, drawCalls: 0, entityCount: 0, jsHeapMB: null };
+  const baryStats: PaneStats = { fps: 0, frameTimeMs: 0, cpuStepMs: 0, drawCalls: 0, entityCount: 0, jsHeapMB: null };
 
   let rafId = 0;
   let lastTs = performance.now();
   let fpsAccum = 0;
   let fpsFrames = 0;
   let threeCpuAccum = 0;
-  let ferrumCpuAccum = 0;
+  let baryCpuAccum = 0;
   let lastUiUpdate = 0;
 
   const tick = (now: number) => {
@@ -490,7 +490,7 @@ export async function createTokyoComparison(
       applyCameras();
     }
 
-    if (viewMode !== 'ferrum') {
+    if (viewMode !== 'bary') {
       const t0 = performance.now();
       if (playing) {
         for (let i = 0; i < threeMixers.length; i++) threeMixers[i].update(dt);
@@ -504,11 +504,11 @@ export async function createTokyoComparison(
 
     if (viewMode !== 'three') {
       const f0 = performance.now();
-      ferrumEngine.render(playing ? dt : 0);
-      ferrumStats.cpuStepMs = performance.now() - f0;
-      ferrumStats.drawCalls = ferrumEngine.stats.drawCalls;
-      ferrumStats.entityCount = ferrumEngine.stats.entityCount;
-      ferrumCpuAccum += ferrumStats.cpuStepMs;
+      baryEngine.render(playing ? dt : 0);
+      baryStats.cpuStepMs = performance.now() - f0;
+      baryStats.drawCalls = baryEngine.stats.drawCalls;
+      baryStats.entityCount = baryEngine.stats.entityCount;
+      baryCpuAccum += baryStats.cpuStepMs;
     }
 
     fpsAccum += frameMs;
@@ -520,21 +520,21 @@ export async function createTokyoComparison(
       threeStats.fps = avgFps;
       threeStats.frameTimeMs = avgFrame;
       threeStats.jsHeapMB = heap;
-      ferrumStats.fps = avgFps;
-      ferrumStats.frameTimeMs = avgFrame;
-      ferrumStats.jsHeapMB = heap;
+      baryStats.fps = avgFps;
+      baryStats.frameTimeMs = avgFrame;
+      baryStats.jsHeapMB = heap;
 
       if (now - lastUiUpdate >= 260) {
         const avgThreeCpu = threeCpuAccum / fpsFrames;
-        const avgFerrumCpu = ferrumCpuAccum / fpsFrames;
+        const avgBaryCpu = baryCpuAccum / fpsFrames;
         elThreeMeta.textContent = `${avgFps.toFixed(0)} FPS · CPU ${avgThreeCpu.toFixed(2)}ms · ${threeStats.drawCalls} draws`;
-        elFerrumMeta.textContent = `${avgFps.toFixed(0)} FPS · CPU ${avgFerrumCpu.toFixed(2)}ms · ${ferrumStats.drawCalls} draws`;
+        elBaryMeta.textContent = `${avgFps.toFixed(0)} FPS · CPU ${avgBaryCpu.toFixed(2)}ms · ${baryStats.drawCalls} draws`;
         lastUiUpdate = now;
       }
       fpsAccum = 0;
       fpsFrames = 0;
       threeCpuAccum = 0;
-      ferrumCpuAccum = 0;
+      baryCpuAccum = 0;
     }
   };
 
@@ -543,9 +543,9 @@ export async function createTokyoComparison(
   threeStats.drawCalls = threeRenderer.info.render.calls;
   threeStats.entityCount = blockCount * 214;
 
-  ferrumEngine.render(0.016);
-  ferrumStats.drawCalls = ferrumEngine.stats.drawCalls;
-  ferrumStats.entityCount = ferrumEngine.stats.entityCount;
+  baryEngine.render(0.016);
+  baryStats.drawCalls = baryEngine.stats.drawCalls;
+  baryStats.entityCount = baryEngine.stats.entityCount;
 
   rafId = requestAnimationFrame(tick);
 
@@ -553,12 +553,12 @@ export async function createTokyoComparison(
     getStats(): TokyoComparisonStats {
       return {
         three: { ...threeStats },
-        ferrum: { ...ferrumStats },
+        bary: { ...baryStats },
         blockCount,
         viewMode,
         mood,
         loadTimeThreeMs,
-        loadTimeFerrumMs,
+        loadTimeBaryMs,
       };
     },
     setViewMode(mode: TokyoViewMode): void {
@@ -576,16 +576,16 @@ export async function createTokyoComparison(
     },
     setPostFx(opts): void {
       if (opts.shadows !== undefined) {
-        ferrumEngine.renderer.shadowsEnabled = opts.shadows;
-        ferrumEngine.scene.lights.directional.castShadow = opts.shadows;
+        baryEngine.renderer.shadowsEnabled = opts.shadows;
+        baryEngine.scene.lights.directional.castShadow = opts.shadows;
       }
-      if (opts.ssao !== undefined) ferrumEngine.renderer.ssaoEnabled = opts.ssao;
-      if (opts.bloom !== undefined) ferrumEngine.renderer.bloomEnabled = opts.bloom;
-      if (opts.ssr !== undefined) ferrumEngine.renderer.ssrEnabled = opts.ssr;
-      if (opts.godRays !== undefined) ferrumEngine.renderer.godRaysEnabled = opts.godRays;
+      if (opts.ssao !== undefined) baryEngine.renderer.ssaoEnabled = opts.ssao;
+      if (opts.bloom !== undefined) baryEngine.renderer.bloomEnabled = opts.bloom;
+      if (opts.ssr !== undefined) baryEngine.renderer.ssrEnabled = opts.ssr;
+      if (opts.godRays !== undefined) baryEngine.renderer.godRaysEnabled = opts.godRays;
       if (opts.playing !== undefined) {
         playing = opts.playing;
-        for (const inst of ferrumInstances) inst.setPlaying(playing);
+        for (const inst of baryInstances) inst.setPlaying(playing);
       }
       if (opts.autoOrbit !== undefined) autoOrbit = opts.autoOrbit;
     },
@@ -658,26 +658,26 @@ export async function createTokyoComparison(
           );
           const threeDraws = threeRenderer.info.render.calls;
 
-          root.className = 'tokyo-stage view-ferrum';
+          root.className = 'tokyo-stage view-bary';
           syncSizes();
-          onProgress?.(`Benchmarking Ferrum 2.1 Direct-SDR (${blocks}× LittlestTokyo)...`);
+          onProgress?.(`Benchmarking Bary 2.1 Direct-SDR (${blocks}× LittlestTokyo)...`);
           const fRes = await measureEngine(
             (dt) => {
-              ferrumEngine.render(dt);
+              baryEngine.render(dt);
             },
             14,
             1300,
           );
-          const ferrumDraws = ferrumEngine.stats.drawCalls;
+          const baryDraws = baryEngine.stats.drawCalls;
 
           rows.push({
             blocks,
             threeFps: tRes.avgFps,
             threeCpuMs: tRes.avgCpuMs,
             threeDraws,
-            ferrumFps: fRes.avgFps,
-            ferrumCpuMs: fRes.avgCpuMs,
-            ferrumDraws,
+            baryFps: fRes.avgFps,
+            baryCpuMs: fRes.avgCpuMs,
+            baryDraws,
           });
         }
       } finally {
@@ -707,7 +707,7 @@ export async function createTokyoComparison(
       envTex.dispose();
       dracoLoader.dispose();
       threeRenderer.dispose();
-      ferrumEngine.dispose();
+      baryEngine.dispose();
       host.innerHTML = '';
     },
   };

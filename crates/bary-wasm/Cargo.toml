@@ -1,0 +1,12 @@
+[package]
+name = "bary-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-overhead C-ABI WebAssembly export layer for Bary 3D engine."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+bary-core = { path = "../bary-core" }

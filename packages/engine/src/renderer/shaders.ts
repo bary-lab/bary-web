@@ -1,5 +1,5 @@
 /**
- * WGSL Shaders for Ferrum 2.1 — Dual-Path (Direct SDR Fast-Path + Photorealistic Cinema HDR) WebGPU Renderer:
+ * WGSL Shaders for Bary 2.1 — Dual-Path (Direct SDR Fast-Path + Photorealistic Cinema HDR) WebGPU Renderer:
  * 1. CULL_WGSL:             Parallel 6-plane frustum culling + atomic indirect compaction
  * 2. SHADOW_STATIC_WGSL:    Static directional depth shadow map pass
  * 3. SHADOW_SKINNED_WGSL:   World-space 4-bone GPU-skinned directional shadow pass (glTF 2.0 §3.7.3.1)

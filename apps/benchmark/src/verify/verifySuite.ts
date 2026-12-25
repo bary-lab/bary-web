@@ -1,12 +1,12 @@
 import {
   configureDracoDecoder,
   createEngine,
-  FERRUM_VERSION,
+  BARY_VERSION,
   Geometries,
   MATERIAL_FLOATS,
-  type FerrumEngine,
-} from '@ferrum/engine';
-import * as THREE_COMPAT from '@ferrum/engine/three';
+  type BaryEngine,
+} from 'bary';
+import * as THREE_COMPAT from 'bary/three';
 
 export interface VerificationCheck {
   id: string;
@@ -28,7 +28,7 @@ export interface VerificationReport {
 export async function runFullVerificationSuite(
   host: HTMLElement,
   onCheckDone?: (check: VerificationCheck) => void,
-): Promise<{ report: VerificationReport; engine: FerrumEngine | null }> {
+): Promise<{ report: VerificationReport; engine: BaryEngine | null }> {
   configureDracoDecoder({ decoderPath: '/draco/' });
 
   host.innerHTML = '';
@@ -37,7 +37,7 @@ export async function runFullVerificationSuite(
 
   const checks: VerificationCheck[] = [];
   const validationErrors: string[] = [];
-  let engine: FerrumEngine | null = null;
+  let engine: BaryEngine | null = null;
 
   const runCheck = async (id: string, name: string, fn: () => Promise<string> | string) => {
     const t0 = performance.now();
@@ -60,7 +60,7 @@ export async function runFullVerificationSuite(
   };
 
   await runCheck('init', 'WebGPU 2.1 Dual-Path Engine Init & Version', async () => {
-    if (FERRUM_VERSION !== '2.1.0') throw new Error(`Expected 2.1.0, got ${FERRUM_VERSION}`);
+    if (BARY_VERSION !== '2.1.0') throw new Error(`Expected 2.1.0, got ${BARY_VERSION}`);
     engine = await createEngine({
       canvas,
       antialias: true,
@@ -77,7 +77,7 @@ export async function runFullVerificationSuite(
   });
 
   if (engine) {
-    const eng: FerrumEngine = engine;
+    const eng: BaryEngine = engine;
     const { scene } = eng;
 
     await runCheck('geometries', 'All 6 Procedural 56-Byte PBR Geometries', () => {
@@ -161,7 +161,7 @@ export async function runFullVerificationSuite(
     });
 
     await runCheck('glb-foundry', 'Binary GLB 2.0 Loading (Hierarchy + Mipmapped PNGs)', async () => {
-      const glb = await scene.loadGLB('/models/ferrum-foundry-core.glb', { position: [0, 0, -2.5], scale: 0.65 });
+      const glb = await scene.loadGLB('/models/bary-foundry-core.glb', { position: [0, 0, -2.5], scale: 0.65 });
       eng.render(0.016);
       glb.dispose();
       return `${glb.meshCount} meshes, ${glb.textureCount} mipmapped PNGs in ${glb.parseTimeMs.toFixed(2)}ms`;
@@ -267,7 +267,7 @@ export async function runFullVerificationSuite(
       return `Canvas synced (${canvas.width}×${canvas.height}), OrbitControls clean`;
     });
 
-    await runCheck('three-compat', '@ferrum/engine/three Drop-In Adapter (2,000 OOP Meshes -> 2 Draws)', async () => {
+    await runCheck('three-compat', 'bary/three Drop-In Adapter (2,000 OOP Meshes -> 2 Draws)', async () => {
       const c2 = document.createElement('canvas');
       c2.width = 320;
       c2.height = 180;
@@ -331,7 +331,7 @@ export async function runFullVerificationSuite(
 
   const passedCount = checks.filter((c) => c.passed).length;
   const report: VerificationReport = {
-    version: FERRUM_VERSION,
+    version: BARY_VERSION,
     allPassed: passedCount === checks.length && checks.length > 0 && validationErrors.length === 0,
     passedCount,
     totalCount: checks.length,

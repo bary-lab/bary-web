@@ -1,16 +1,16 @@
-//! Zero-overhead C-ABI WebAssembly export layer for Ferrum 2.0.
+//! Zero-overhead C-ABI WebAssembly export layer for Bary 2.0.
 //! Compiles directly to `wasm32-unknown-unknown` with zero `wasm-bindgen` glue overhead.
 
 use std::alloc::{alloc, dealloc, Layout};
 
-use ferrum_core::animation::AnimationSystem;
-use ferrum_core::gltf::{parse_glb, ParsedGlb};
-use ferrum_core::handle::EntityId;
-use ferrum_core::kernels::{step_orbital_swarm, step_wave_grid};
-use ferrum_core::math::{Mat4, Ray, Vec3};
-use ferrum_core::physics::PhysicsWorld;
-use ferrum_core::raycast::raycast_nearest;
-use ferrum_core::world::World;
+use bary_core::animation::AnimationSystem;
+use bary_core::gltf::{parse_glb, ParsedGlb};
+use bary_core::handle::EntityId;
+use bary_core::kernels::{step_orbital_swarm, step_wave_grid};
+use bary_core::math::{Mat4, Ray, Vec3};
+use bary_core::physics::PhysicsWorld;
+use bary_core::raycast::raycast_nearest;
+use bary_core::world::World;
 
 const ALIGN: usize = 16;
 
@@ -19,7 +19,7 @@ const ALIGN: usize = 16;
 // ============================================================================
 
 #[no_mangle]
-pub extern "C" fn ferrum_alloc(len: usize) -> *mut u8 {
+pub extern "C" fn bary_alloc(len: usize) -> *mut u8 {
     let size = len.max(1);
     let Ok(layout) = Layout::from_size_align(size, ALIGN) else {
         return core::ptr::null_mut();
@@ -28,7 +28,7 @@ pub extern "C" fn ferrum_alloc(len: usize) -> *mut u8 {
 }
 
 #[no_mangle]
-pub extern "C" fn ferrum_dealloc(ptr: *mut u8, len: usize) {
+pub extern "C" fn bary_dealloc(ptr: *mut u8, len: usize) {
     if ptr.is_null() {
         return;
     }

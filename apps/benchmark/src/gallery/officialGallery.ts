@@ -3,11 +3,11 @@ import {
   createEngine,
   Geometries,
   type EntityHandle,
-  type FerrumEngine,
+  type BaryEngine,
   type GLBAsset,
   type GLBInstance,
   type OrbitControls,
-} from '@ferrum/engine';
+} from 'bary';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { BenchmarkLiveStats } from '../benchmarks/palette.js';
 import type { GlbParseComparison } from '../studio/glbStudio.js';
@@ -45,7 +45,7 @@ export async function createOfficialGallery(
   const canvas = document.createElement('canvas');
   host.appendChild(canvas);
 
-  const engine: FerrumEngine = await createEngine({
+  const engine: BaryEngine = await createEngine({
     canvas,
     antialias: true,
     shadows: true,
@@ -117,7 +117,7 @@ export async function createOfficialGallery(
         ? '/models/DamagedHelmet.glb'
         : id === 'robot'
           ? '/models/RobotExpressive.glb'
-          : '/models/ferrum-foundry-core.glb';
+          : '/models/bary-foundry-core.glb';
     const asset = await engine.scene.loadGLBAsset(url);
     cachedAssets.set(id, asset);
     return asset;
@@ -241,7 +241,7 @@ export async function createOfficialGallery(
       state.clips = [];
       state.activeClip = '';
       state.squadSize = 1;
-      state.summary = `ferrum-foundry-core.glb — ${asset.meshCount} meshes, ${asset.materialCount} PBR materials, ${asset.textureCount} textures (Rust parse ${asset.parseTimeMs.toFixed(2)}ms)`;
+      state.summary = `bary-foundry-core.glb — ${asset.meshCount} meshes, ${asset.materialCount} PBR materials, ${asset.textureCount} textures (Rust parse ${asset.parseTimeMs.toFixed(2)}ms)`;
       engine.scene.camera.setPosition(6.8, 5.2, 8.6).lookAt(0, 2.8, 0);
       controls.autoRotate = false;
       controls.syncFromCamera();
@@ -338,7 +338,7 @@ export async function createOfficialGallery(
 
       const fStart = performance.now();
       for (let i = 0; i < runs; i++) engine.world.parseGLB(u8, false);
-      const ferrumWasmMs = (performance.now() - fStart) / runs;
+      const baryWasmMs = (performance.now() - fStart) / runs;
 
       const loader = new GLTFLoader();
       const parseThree = () =>
@@ -353,9 +353,9 @@ export async function createOfficialGallery(
       return {
         fileName: 'benchmark-complex.glb',
         fileSizeKB: arrayBuf.byteLength / 1024,
-        ferrumWasmMs,
+        baryWasmMs,
         threeGltfMs,
-        speedup: threeGltfMs / Math.max(ferrumWasmMs, 0.01),
+        speedup: threeGltfMs / Math.max(baryWasmMs, 0.01),
         meshCount,
         triangleCount,
       };

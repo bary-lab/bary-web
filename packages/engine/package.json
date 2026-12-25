@@ -1,9 +1,15 @@
 {
-  "name": "@ferrum/engine",
+  "name": "bary",
   "version": "2.1.0",
   "description": "Photorealistic WebGPU-first HDR 3D engine with Rust WASM SoA, 3D rigid-body physics, 500k+ GPU Compute particles, glTF 2.0/Draco animation & drop-in Three.js compatibility.",
   "type": "module",
   "license": "MIT",
+  "homepage": "https://github.com/bary-lab/bary",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bary-lab/bary.git",
+    "directory": "packages/engine"
+  },
   "sideEffects": false,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -16,7 +22,7 @@
       "types": "./dist/compat/three.d.ts",
       "import": "./dist/compat/three.js"
     },
-    "./ferrum.wasm": "./dist/ferrum.wasm"
+    "./bary.wasm": "./dist/bary.wasm"
   },
   "files": [
     "dist",

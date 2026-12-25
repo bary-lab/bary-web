@@ -1,5 +1,5 @@
 {
-  "name": "@ferrum/benchmark",
+  "name": "@bary/benchmark",
   "version": "2.1.0",
   "private": true,
   "type": "module",
@@ -10,7 +10,7 @@
     "preview": "vite preview --host 127.0.0.1 --port 4173"
   },
   "dependencies": {
-    "@ferrum/engine": "*",
+    "bary": "*",
     "three": "^0.188.0"
   },
   "devDependencies": {

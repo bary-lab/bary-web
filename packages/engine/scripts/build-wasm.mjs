@@ -8,15 +8,15 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const engineDir = resolve(__dirname, '..');
 const repoRoot = resolve(engineDir, '../..');
 
-console.log('[ferrum] Compiling ferrum-wasm (wasm32-unknown-unknown --release)...');
-execSync('cargo build -p ferrum-wasm --target wasm32-unknown-unknown --release', {
+console.log('[bary] Compiling bary-wasm (wasm32-unknown-unknown --release)...');
+execSync('cargo build -p bary-wasm --target wasm32-unknown-unknown --release', {
   cwd: repoRoot,
   stdio: 'inherit',
 });
 
-const wasmSrc = resolve(repoRoot, 'target/wasm32-unknown-unknown/release/ferrum_wasm.wasm');
+const wasmSrc = resolve(repoRoot, 'target/wasm32-unknown-unknown/release/bary_wasm.wasm');
 const distDir = resolve(engineDir, 'dist');
-const wasmOut = resolve(distDir, 'ferrum.wasm');
+const wasmOut = resolve(distDir, 'bary.wasm');
 mkdirSync(distDir, { recursive: true });
 copyFileSync(wasmSrc, wasmOut);
 
@@ -35,5 +35,5 @@ writeFileSync(
 );
 
 console.log(
-  `[ferrum] Built ferrum.wasm: ${(wasmBytes.length / 1024).toFixed(2)} KB raw | ${(gzipBytes.length / 1024).toFixed(2)} KB gzip`,
+  `[bary] Built bary.wasm: ${(wasmBytes.length / 1024).toFixed(2)} KB raw | ${(gzipBytes.length / 1024).toFixed(2)} KB gzip`,
 );

@@ -1,16 +1,16 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/ferrum-core",
-    "crates/ferrum-wasm",
+    "crates/bary-core",
+    "crates/bary-wasm",
 ]
 
 [workspace.package]
 version = "2.1.0"
 edition = "2021"
 license = "MIT"
-authors = ["Ferrum Contributors"]
-repository = "https://github.com/ferrum3d/ferrum"
+authors = ["Bary Contributors"]
+repository = "https://github.com/bary-lab/bary"
 
 [profile.release]
 opt-level = 3

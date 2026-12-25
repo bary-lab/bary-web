@@ -1,4 +1,4 @@
-import { FerrumAssetError } from '../errors.js';
+import { BaryAssetError } from '../errors.js';
 import {
   computeBoundingSphereFromVertices,
   VERTEX_FLOATS,
@@ -33,7 +33,7 @@ async function getDracoModule(): Promise<any> {
     const wasmUrl = `${dracoBasePath}draco_decoder.wasm`;
     const [jsRes, wasmRes] = await Promise.all([fetch(wrapperUrl), fetch(wasmUrl)]);
     if (!jsRes.ok || !wasmRes.ok) {
-      throw new FerrumAssetError(
+      throw new BaryAssetError(
         'GLB_PARSE_FAILED',
         `Failed to fetch Draco decoder from "${dracoBasePath}" (HTTP ${jsRes.status}/${wasmRes.status}). Call configureDracoDecoder({ decoderPath }) with your decoder directory.`,
       );
@@ -103,7 +103,7 @@ function computeFallbackTangents(normals: Float32Array): Float32Array {
 }
 
 /**
- * Decodes a `KHR_draco_mesh_compression` primitive into Ferrum's 56-byte GPU vertex layout
+ * Decodes a `KHR_draco_mesh_compression` primitive into Bary's 56-byte GPU vertex layout
  * plus optional skeletal skinning `JOINTS_0` / `WEIGHTS_0` arrays.
  */
 export async function decodeDracoPrimitive(info: ParsedDracoInfo): Promise<GeometryData> {
@@ -116,12 +116,12 @@ export async function decodeDracoPrimitive(info: ParsedDracoInfo): Promise<Geome
   try {
     const geoType = decoder.GetEncodedGeometryType(buffer);
     if (geoType !== draco.TRIANGULAR_MESH) {
-      throw new FerrumAssetError('GLB_PARSE_FAILED', `Unsupported Draco geometry type: ${geoType}`);
+      throw new BaryAssetError('GLB_PARSE_FAILED', `Unsupported Draco geometry type: ${geoType}`);
     }
     mesh = new draco.Mesh();
     const status = decoder.DecodeBufferToMesh(buffer, mesh);
     if (!status.ok() || mesh.ptr === 0) {
-      throw new FerrumAssetError('GLB_PARSE_FAILED', `Draco decode failed: ${status.error_msg()}`);
+      throw new BaryAssetError('GLB_PARSE_FAILED', `Draco decode failed: ${status.error_msg()}`);
     }
 
     const numFaces = mesh.num_faces();
@@ -164,7 +164,7 @@ export async function decodeDracoPrimitive(info: ParsedDracoInfo): Promise<Geome
 
     const positions = readFloatAttr(info.attrPosition, 3);
     if (!positions) {
-      throw new FerrumAssetError('GLB_PARSE_FAILED', 'Draco primitive missing POSITION attribute');
+      throw new BaryAssetError('GLB_PARSE_FAILED', 'Draco primitive missing POSITION attribute');
     }
     const normals = readFloatAttr(info.attrNormal, 3) ?? computeSmoothNormals(positions, indices);
     const uv0 = readFloatAttr(info.attrUv0, 2) ?? new Float32Array(numPoints * 2);

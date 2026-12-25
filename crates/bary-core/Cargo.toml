@@ -1,0 +1,8 @@
+[package]
+name = "bary-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency Rust SoA 3D scene kernel, hierarchy solver, raycaster, and binary GLB parser for Bary."
+
+[dependencies]

@@ -1,4 +1,4 @@
-import { FerrumAssetError } from '../errors.js';
+import { BaryAssetError } from '../errors.js';
 import { VERTEX_FLOATS, type GeometryData } from '../geometry/primitives.js';
 import type { QuatTuple, Vec3Tuple } from '../math/types.js';
 import type { ParsedGlbAnimation, ParsedGlbAsset } from '../wasm/kernel.js';
@@ -331,7 +331,7 @@ export async function loadGLBAssetIntoScene(
   } else {
     const res = await fetch(source);
     if (!res.ok) {
-      throw new FerrumAssetError('GLB_PARSE_FAILED', `HTTP ${res.status} fetching GLB: ${String(source)}`);
+      throw new BaryAssetError('GLB_PARSE_FAILED', `HTTP ${res.status} fetching GLB: ${String(source)}`);
     }
     bytes = new Uint8Array(await res.arrayBuffer());
   }

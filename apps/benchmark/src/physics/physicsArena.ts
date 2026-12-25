@@ -1,10 +1,10 @@
 import {
   createEngine,
   Geometries,
-  type FerrumEngine,
+  type BaryEngine,
   type GPUParticleSystem,
   type OrbitControls,
-} from '@ferrum/engine';
+} from 'bary';
 import type { BenchmarkLiveStats } from '../benchmarks/palette.js';
 
 export interface PhysicsArenaState {
@@ -40,7 +40,7 @@ export async function createPhysicsArena(
   const canvas = document.createElement('canvas');
   host.appendChild(canvas);
 
-  const engine: FerrumEngine = await createEngine({
+  const engine: BaryEngine = await createEngine({
     canvas,
     antialias: true,
     shadows: true,

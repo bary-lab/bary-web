@@ -1,8 +1,8 @@
-import { createFerrumBenchmarkRunner } from './ferrumRunner.js';
+import { createBaryBenchmarkRunner } from './baryRunner.js';
 import type { BenchmarkRunner } from './palette.js';
 import { createThreeBenchmarkRunner, type ThreeMode } from './threeRunner.js';
 
-export type EngineChoice = 'ferrum' | ThreeMode;
+export type EngineChoice = 'bary' | ThreeMode;
 
 export interface TrialResult {
   engine: EngineChoice;
@@ -25,7 +25,7 @@ export async function runTimedBenchmarkSuite(
   durationMs = 2600,
 ): Promise<TrialResult[]> {
   const candidates: EngineChoice[] = [
-    'ferrum',
+    'bary',
     'three-webgl-instanced',
     'three-webgpu-instanced',
   ];
@@ -41,8 +41,8 @@ export async function runTimedBenchmarkSuite(
     let runner: BenchmarkRunner | null = null;
     try {
       runner =
-        choice === 'ferrum'
-          ? await createFerrumBenchmarkRunner(host, entityCount, shadows)
+        choice === 'bary'
+          ? await createBaryBenchmarkRunner(host, entityCount, shadows)
           : await createThreeBenchmarkRunner(host, choice, entityCount, shadows);
 
       // Warmup 700ms so shaders compile & JIT settles

@@ -1,6 +1,6 @@
 import './styles.css';
-import { FERRUM_WASM_META, type FerrumEngine } from '@ferrum/engine';
-import { createFerrumBenchmarkRunner } from './benchmarks/ferrumRunner.js';
+import { BARY_WASM_META, type BaryEngine } from 'bary';
+import { createBaryBenchmarkRunner } from './benchmarks/baryRunner.js';
 import type { BenchmarkLiveStats, BenchmarkRunner } from './benchmarks/palette.js';
 import { runTimedBenchmarkSuite, type EngineChoice, type TrialResult } from './benchmarks/suite.js';
 import { createThreeBenchmarkRunner } from './benchmarks/threeRunner.js';
@@ -49,11 +49,11 @@ const elHeap = document.getElementById('m-heap')!;
 const sparkCanvas = document.getElementById('frame-sparkline') as HTMLCanvasElement;
 const sparkCtx = sparkCanvas.getContext('2d')!;
 
-bundleBadge.textContent = `WASM ${(FERRUM_WASM_META.gzipBytes / 1024).toFixed(1)} KB gz`;
+bundleBadge.textContent = `WASM ${(BARY_WASM_META.gzipBytes / 1024).toFixed(1)} KB gz`;
 
 // Runtime state
 let currentMode: AppMode = 'tokyo';
-let selectedEngine: EngineChoice = 'ferrum';
+let selectedEngine: EngineChoice = 'bary';
 let selectedCount = 100_000;
 let shadowsEnabled = true;
 
@@ -91,7 +91,7 @@ let activePhysics: PhysicsArenaController | null = null;
 let activeCompat: MigrationDuelController | null = null;
 let activeGallery: OfficialGalleryController | null = null;
 let activeRunner: BenchmarkRunner | null = null;
-let activeVerifyEngine: FerrumEngine | null = null;
+let activeVerifyEngine: BaryEngine | null = null;
 let suiteResults: TrialResult[] = [];
 let lastVerifyReport: VerificationReport | null = null;
 let suiteRunning = false;
@@ -163,11 +163,11 @@ setInterval(() => {
   if (activeTokyo) {
     const s = activeTokyo.getStats();
     const showingThree = s.viewMode === 'three';
-    updateTelemetryHUD(showingThree ? s.three : s.ferrum, showingThree);
+    updateTelemetryHUD(showingThree ? s.three : s.bary, showingThree);
   } else if (activePhysics) {
     updateTelemetryHUD(activePhysics.getStats(), false);
   } else if (activeCompat) {
-    updateTelemetryHUD(activeCompat.getStats().ferrum, false);
+    updateTelemetryHUD(activeCompat.getStats().bary, false);
   } else if (activeGallery) {
     updateTelemetryHUD(activeGallery.getStats(), false);
   } else if (activeRunner) {
@@ -195,7 +195,7 @@ function renderTokyoPanel(progressMsg = ''): void {
   controlPanel.classList.add('tokyo-dock');
   const views: { id: TokyoViewMode; label: string }[] = [
     { id: 'split', label: '50/50 Split' },
-    { id: 'ferrum', label: 'Ferrum Full' },
+    { id: 'bary', label: 'Bary Full' },
     { id: 'three', label: 'Three Official' },
   ];
   const moods: { id: TokyoMood; label: string }[] = [
@@ -215,18 +215,18 @@ function renderTokyoPanel(progressMsg = ''): void {
       <div class="section-heading">Same-Pipeline LittlestTokyo Benchmark</div>
       <table class="results-table">
         <thead>
-          <tr><th>Scale</th><th>Three FPS/CPU</th><th>Ferrum FPS/CPU</th><th>Draws (T→F)</th></tr>
+          <tr><th>Scale</th><th>Three FPS/CPU</th><th>Bary FPS/CPU</th><th>Draws (T→F)</th></tr>
         </thead>
         <tbody>
           ${tokyoBenchRows
             .map((r) => {
-              const gain = r.threeCpuMs / Math.max(r.ferrumCpuMs, 0.01);
+              const gain = r.threeCpuMs / Math.max(r.baryCpuMs, 0.01);
               return `
-                <tr class="ferrum-row">
+                <tr class="bary-row">
                   <td>${r.blocks}×</td>
                   <td>${r.threeFps.toFixed(0)} / ${r.threeCpuMs.toFixed(1)}ms</td>
-                  <td>${r.ferrumFps.toFixed(0)} / ${r.ferrumCpuMs.toFixed(2)}ms <span class="badge-win">${gain.toFixed(1)}×</span></td>
-                  <td>${r.threeDraws}→${r.ferrumDraws}</td>
+                  <td>${r.baryFps.toFixed(0)} / ${r.baryCpuMs.toFixed(2)}ms <span class="badge-win">${gain.toFixed(1)}×</span></td>
+                  <td>${r.threeDraws}→${r.baryDraws}</td>
                 </tr>`;
             })
             .join('')}
@@ -317,7 +317,7 @@ async function triggerTokyoBenchmark(counts: TokyoBlockCount[]): Promise<TokyoBe
 async function enterTokyoMode(): Promise<void> {
   cleanupActive();
   engineStatusDot.className = 'status-dot';
-  activeEngineLabel.textContent = 'Ferrum 2.1 vs Three.js 0.188';
+  activeEngineLabel.textContent = 'Bary 2.1 vs Three.js 0.188';
   telemetryPanel.classList.toggle('compact-hidden', tokyoView === 'split');
   renderTokyoPanel();
 
@@ -382,7 +382,7 @@ function renderPhysicsPanel(st: PhysicsArenaState): void {
 
     <div class="callout-box">
       Double-click anywhere on the arena floor to detonate a 3D shockwave simultaneously across all Rust rigid bodies and all ${st.gpuParticleCount.toLocaleString()} GPU Compute particles!
-      Entire Rust core (ECS + glTF + Animation + Skinning + 3D Physics): only ${(FERRUM_WASM_META.gzipBytes / 1024).toFixed(1)} KB gzip.
+      Entire Rust core (ECS + glTF + Animation + Skinning + 3D Physics): only ${(BARY_WASM_META.gzipBytes / 1024).toFixed(1)} KB gzip.
     </div>
   `;
 
@@ -413,7 +413,7 @@ async function enterPhysicsMode(): Promise<void> {
   cleanupActive();
   telemetryPanel.classList.remove('compact-hidden');
   engineStatusDot.className = 'status-dot';
-  activeEngineLabel.textContent = 'Ferrum 2.1 — 500k GPU + Physics';
+  activeEngineLabel.textContent = 'Bary 2.1 — 500k GPU + Physics';
 
   activePhysics = await createPhysicsArena(host, physicsBodies, physicsParticles, (st) => {
     renderPhysicsPanel(st);
@@ -421,7 +421,7 @@ async function enterPhysicsMode(): Promise<void> {
 }
 
 // ============================================================================
-// Mode 3: 1-Line Three.js Migration Duel (`@ferrum/engine/three`)
+// Mode 3: 1-Line Three.js Migration Duel (`bary/three`)
 // ============================================================================
 
 function renderCompatPanel(): void {
@@ -430,7 +430,7 @@ function renderCompatPanel(): void {
   document.getElementById('tokyo-bench-drawer')?.remove();
   if (compatDuelRow && currentMode === 'compat') {
     const r = compatDuelRow;
-    const cpuGain = r.threeCpuMs / Math.max(r.ferrumCpuMs, 0.01);
+    const cpuGain = r.threeCpuMs / Math.max(r.baryCpuMs, 0.01);
     const drawer = document.createElement('div');
     drawer.id = 'tokyo-bench-drawer';
     drawer.className = 'tokyo-bench-drawer';
@@ -445,11 +445,11 @@ function renderCompatPanel(): void {
             <td>${r.threeCpuMs.toFixed(1)} ms</td>
             <td>${r.threeDraws.toLocaleString()}</td>
           </tr>
-          <tr class="ferrum-row">
-            <td>from '@ferrum/engine/three'</td>
-            <td>${r.ferrumFps.toFixed(1)}</td>
-            <td>${r.ferrumCpuMs.toFixed(2)} ms <span class="badge-win">${cpuGain.toFixed(1)}×</span></td>
-            <td>${r.ferrumDraws}</td>
+          <tr class="bary-row">
+            <td>from 'bary/three'</td>
+            <td>${r.baryFps.toFixed(1)}</td>
+            <td>${r.baryCpuMs.toFixed(2)} ms <span class="badge-win">${cpuGain.toFixed(1)}×</span></td>
+            <td>${r.baryDraws}</td>
           </tr>
         </tbody>
       </table>`;
@@ -498,7 +498,7 @@ async function enterCompatMode(): Promise<void> {
   cleanupActive();
   telemetryPanel.classList.add('compact-hidden');
   engineStatusDot.className = 'status-dot';
-  activeEngineLabel.textContent = '@ferrum/engine/three Compat';
+  activeEngineLabel.textContent = 'bary/three Compat';
   renderCompatPanel();
   activeCompat = await createMigrationDuel(host, compatMeshCount);
 }
@@ -555,9 +555,9 @@ function renderGalleryPanel(gState: GalleryState): void {
         <table class="results-table">
           <thead><tr><th>Parser</th><th>Avg Time</th><th>Gain</th></tr></thead>
           <tbody>
-            <tr class="ferrum-row">
-              <td>Ferrum Rust WASM</td>
-              <td>${lastGlbBench.ferrumWasmMs.toFixed(2)} ms</td>
+            <tr class="bary-row">
+              <td>Bary Rust WASM</td>
+              <td>${lastGlbBench.baryWasmMs.toFixed(2)} ms</td>
               <td><span class="badge-win">${lastGlbBench.speedup.toFixed(2)}×</span></td>
             </tr>
             <tr>
@@ -637,7 +637,7 @@ async function enterGalleryMode(): Promise<void> {
   cleanupActive();
   telemetryPanel.classList.remove('compact-hidden');
   engineStatusDot.className = 'status-dot';
-  activeEngineLabel.textContent = 'Ferrum 2.1 — Official Gallery';
+  activeEngineLabel.textContent = 'Bary 2.1 — Official Gallery';
 
   activeGallery = await createOfficialGallery(host, galleryModel, (st) => {
     renderGalleryPanel(st);
@@ -652,14 +652,14 @@ async function enterGalleryMode(): Promise<void> {
 async function startBenchmarkEngine(): Promise<void> {
   cleanupActive();
   telemetryPanel.classList.remove('compact-hidden');
-  const isThree = selectedEngine !== 'ferrum';
+  const isThree = selectedEngine !== 'bary';
   engineStatusDot.className = isThree ? 'status-dot three' : 'status-dot';
   activeEngineLabel.textContent = 'Initializing...';
 
   try {
     activeRunner =
-      selectedEngine === 'ferrum'
-        ? await createFerrumBenchmarkRunner(host, selectedCount, shadowsEnabled)
+      selectedEngine === 'bary'
+        ? await createBaryBenchmarkRunner(host, selectedCount, shadowsEnabled)
         : await createThreeBenchmarkRunner(host, selectedEngine, selectedCount, shadowsEnabled);
     activeEngineLabel.textContent = activeRunner.label;
   } catch (err) {
@@ -672,13 +672,13 @@ function renderBenchmarkPanel(statusMsg = ''): void {
   controlPanel.classList.remove('tokyo-dock');
   const counts = [10_000, 50_000, 100_000, 200_000];
   const engines: { id: EngineChoice; label: string; isThree: boolean }[] = [
-    { id: 'ferrum', label: 'Ferrum WebGPU', isThree: false },
+    { id: 'bary', label: 'Bary WebGPU', isThree: false },
     { id: 'three-webgl-instanced', label: 'Three WebGL2', isThree: true },
     { id: 'three-webgpu-instanced', label: 'Three WebGPU', isThree: true },
     { id: 'three-webgl-oop', label: 'Three OOP', isThree: true },
   ];
 
-  const ferrumRow = suiteResults.find((r) => r.engine === 'ferrum');
+  const baryRow = suiteResults.find((r) => r.engine === 'bary');
 
   const resultsHtml =
     suiteResults.length > 0
@@ -695,12 +695,12 @@ function renderBenchmarkPanel(statusMsg = ''): void {
                   return `<tr><td>${r.label}</td><td colspan="3" style="color:#f87171">${r.error.slice(0, 28)}</td></tr>`;
                 }
                 const cpuSpeedup =
-                  ferrumRow && r.engine !== 'ferrum' && ferrumRow.avgCpuMs > 0
-                    ? r.avgCpuMs / ferrumRow.avgCpuMs
+                  baryRow && r.engine !== 'bary' && baryRow.avgCpuMs > 0
+                    ? r.avgCpuMs / baryRow.avgCpuMs
                     : null;
                 return `
-                  <tr class="${r.engine === 'ferrum' ? 'ferrum-row' : ''}">
-                    <td>${r.label.replace('Three.js 0.188 ', 'Three ').replace('Ferrum 2.1 ', 'Ferrum ')}</td>
+                  <tr class="${r.engine === 'bary' ? 'bary-row' : ''}">
+                    <td>${r.label.replace('Three.js 0.188 ', 'Three ').replace('Bary 2.1 ', 'Bary ')}</td>
                     <td>${r.avgFps.toFixed(1)}</td>
                     <td>${r.avgCpuMs.toFixed(2)}${cpuSpeedup && cpuSpeedup > 1.15 ? ` <span class="badge-win">${cpuSpeedup.toFixed(1)}×</span>` : ''}</td>
                     <td>${r.p99FrameMs.toFixed(1)}</td>
@@ -750,7 +750,7 @@ function renderBenchmarkPanel(statusMsg = ''): void {
     </button>
 
     <div class="callout-box">
-      Identical 5-arm orbital galaxy math, 16 alloy PBR colors, 3 point lights, 2048px shadow map, Direct-to-Swapchain 8-bit parity. Ferrum runs Rust WASM SoA + WGSL compute frustum culling + drawIndexedIndirect.
+      Identical 5-arm orbital galaxy math, 16 alloy PBR colors, 3 point lights, 2048px shadow map, Direct-to-Swapchain 8-bit parity. Bary runs Rust WASM SoA + WGSL compute frustum culling + drawIndexedIndirect.
     </div>
 
     ${resultsHtml}
@@ -769,7 +769,7 @@ function renderBenchmarkPanel(statusMsg = ''): void {
     btn.addEventListener('click', async () => {
       if (suiteRunning) return;
       selectedCount = Number(btn.dataset.count);
-      if (selectedEngine === 'three-webgl-oop' && selectedCount > 10_000) selectedEngine = 'ferrum';
+      if (selectedEngine === 'three-webgl-oop' && selectedCount > 10_000) selectedEngine = 'bary';
       renderBenchmarkPanel();
       await startBenchmarkEngine();
     });
@@ -806,7 +806,7 @@ async function enterVerifyMode(): Promise<VerificationReport> {
   controlPanel.classList.remove('tokyo-dock');
   telemetryPanel.classList.remove('compact-hidden');
   engineStatusDot.className = 'status-dot';
-  activeEngineLabel.textContent = 'Ferrum 2.1 — Verification';
+  activeEngineLabel.textContent = 'Bary 2.1 — Verification';
 
   const liveChecks: VerificationReport['checks'] = [];
   const paintVerify = (finalReport?: VerificationReport) => {
@@ -818,8 +818,8 @@ async function enterVerifyMode(): Promise<VerificationReport> {
 
     controlPanel.innerHTML = `
       <div>
-        <div class="section-heading">Ferrum 2.1.0 WebGPU Audit (20 Checks)</div>
-        <p class="section-desc">Validates Rust Physics, 500k GPU Particles, SSR, God Rays, Draco, Skinning, @ferrum/engine/three &amp; 0 GPU errors.</p>
+        <div class="section-heading">Bary 2.1.0 WebGPU Audit (20 Checks)</div>
+        <p class="section-desc">Validates Rust Physics, 500k GPU Particles, SSR, God Rays, Draco, Skinning, bary/three &amp; 0 GPU errors.</p>
       </div>
       ${banner}
       <button id="btn-rerun-verify" class="primary-action">Re-run 20-Point Suite</button>
@@ -888,7 +888,7 @@ document.querySelectorAll<HTMLButtonElement>('.mode-tab').forEach((btn) => {
   });
 });
 
-(window as unknown as Record<string, unknown>).__FERRUM_APP__ = {
+(window as unknown as Record<string, unknown>).__BARY_APP__ = {
   switchMode,
   setTokyoConfig: async (blocks: TokyoBlockCount, view: TokyoViewMode, mood: TokyoMood = tokyoMood) => {
     tokyoBlocks = blocks;

@@ -1,11 +1,11 @@
-export const FERRUM_VERSION = '2.1.0';
+export const BARY_VERSION = '2.1.0';
 
-export { createEngine, FerrumEngine, type EngineOptions, type EngineStats } from './engine.js';
+export { createEngine, BaryEngine, type EngineOptions, type EngineStats } from './engine.js';
 export {
-  FerrumError,
-  FerrumWebGPUError,
-  FerrumAssetError,
-  type FerrumErrorCode,
+  BaryError,
+  BaryWebGPUError,
+  BaryAssetError,
+  type BaryErrorCode,
 } from './errors.js';
 export {
   Geometries,
@@ -60,8 +60,8 @@ export {
   type DracoDecoderOptions,
 } from './scene/draco.js';
 export {
-  loadFerrumWasm,
-  FERRUM_WASM_META,
+  loadBaryWasm,
+  BARY_WASM_META,
   type WasmLoadOptions,
 } from './wasm/loader.js';
 export {

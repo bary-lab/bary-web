@@ -1,4 +1,4 @@
-import * as FERRUM_THREE from '@ferrum/engine/three';
+import * as BARY_THREE from 'bary/three';
 import * as OFFICIAL_THREE from 'three';
 import type { PaneStats } from '../tokyo/tokyoComparison.js';
 
@@ -7,13 +7,13 @@ export interface MigrationDuelRow {
   threeFps: number;
   threeCpuMs: number;
   threeDraws: number;
-  ferrumFps: number;
-  ferrumCpuMs: number;
-  ferrumDraws: number;
+  baryFps: number;
+  baryCpuMs: number;
+  baryDraws: number;
 }
 
 export interface MigrationDuelController {
-  getStats(): { three: PaneStats; ferrum: PaneStats; meshCount: number };
+  getStats(): { three: PaneStats; bary: PaneStats; meshCount: number };
   setMeshCount(count: number): Promise<void>;
   runExclusiveDuel(): Promise<MigrationDuelRow>;
   dispose(): void;
@@ -25,12 +25,12 @@ const PALETTE_HEX = [
 
 /**
  * IDENTICAL standard Three.js OOP user code — receives either `import * as THREE from 'three'`
- * OR `import * as THREE from '@ferrum/engine/three'`!
- * Zero changes to business logic, yet Ferrum auto-batches 10,000+ `new THREE.Mesh()` calls
+ * OR `import * as THREE from 'bary/three'`!
+ * Zero changes to business logic, yet Bary auto-batches 10,000+ `new THREE.Mesh()` calls
  * into Rust WASM SoA + 4 WebGPU indirect draw calls!
  */
 async function buildIdenticalThreeOOPScene(
-  THREE_API: typeof FERRUM_THREE,
+  THREE_API: typeof BARY_THREE,
   isOfficialThree: boolean,
   canvas: HTMLCanvasElement,
   meshCount: number,
@@ -148,9 +148,9 @@ async function buildIdenticalThreeOOPScene(
 }
 
 /**
- * Side-by-side live demonstration of `@ferrum/engine/three`:
+ * Side-by-side live demonstration of `bary/three`:
  * Left runs 10,000 standard `new THREE.Mesh()` objects on Three.js 0.188 WebGL2;
- * Right runs the EXACT SAME function with only `from 'three'` -> `from '@ferrum/engine/three'`!
+ * Right runs the EXACT SAME function with only `from 'three'` -> `from 'bary/three'`!
  */
 export async function createMigrationDuel(
   host: HTMLElement,
@@ -176,13 +176,13 @@ export async function createMigrationDuel(
   divider.className = 'tokyo-divider';
 
   const rightPane = document.createElement('div');
-  rightPane.className = 'tokyo-pane tokyo-pane-ferrum';
+  rightPane.className = 'tokyo-pane tokyo-pane-bary';
   const rightCanvas = document.createElement('canvas');
   const rightBadge = document.createElement('div');
-  rightBadge.className = 'pane-badge ferrum';
+  rightBadge.className = 'pane-badge bary';
   rightBadge.innerHTML = `
-    <span class="pane-title">import * as THREE from '@ferrum/engine/three'</span>
-    <span class="pane-sub" id="mig-ferrum-meta">Initializing 10,000 Auto-Batched Meshes…</span>
+    <span class="pane-title">import * as THREE from 'bary/three'</span>
+    <span class="pane-sub" id="mig-bary-meta">Initializing 10,000 Auto-Batched Meshes…</span>
   `;
   rightPane.appendChild(rightCanvas);
   rightPane.appendChild(rightBadge);
@@ -193,33 +193,33 @@ export async function createMigrationDuel(
   host.appendChild(root);
 
   const elThreeMeta = leftBadge.querySelector<HTMLElement>('#mig-three-meta')!;
-  const elFerrumMeta = rightBadge.querySelector<HTMLElement>('#mig-ferrum-meta')!;
+  const elBaryMeta = rightBadge.querySelector<HTMLElement>('#mig-bary-meta')!;
 
   let meshCount = initialCount;
   let threeSceneHandle: Awaited<ReturnType<typeof buildIdenticalThreeOOPScene>> | null = null;
-  let ferrumSceneHandle: Awaited<ReturnType<typeof buildIdenticalThreeOOPScene>> | null = null;
+  let barySceneHandle: Awaited<ReturnType<typeof buildIdenticalThreeOOPScene>> | null = null;
   let disposed = false;
   let duelBusy = false;
 
   const threeStats: PaneStats = { fps: 0, frameTimeMs: 0, cpuStepMs: 0, drawCalls: 0, entityCount: meshCount, jsHeapMB: null };
-  const ferrumStats: PaneStats = { fps: 0, frameTimeMs: 0, cpuStepMs: 0, drawCalls: 0, entityCount: meshCount, jsHeapMB: null };
+  const baryStats: PaneStats = { fps: 0, frameTimeMs: 0, cpuStepMs: 0, drawCalls: 0, entityCount: meshCount, jsHeapMB: null };
 
   const syncSizes = () => {
     const lr = leftPane.getBoundingClientRect();
     const rr = rightPane.getBoundingClientRect();
     threeSceneHandle?.resize(lr.width, lr.height);
-    ferrumSceneHandle?.resize(rr.width, rr.height);
+    barySceneHandle?.resize(rr.width, rr.height);
   };
 
   async function rebuild(count: number): Promise<void> {
     meshCount = count;
     threeSceneHandle?.dispose();
-    ferrumSceneHandle?.dispose();
-    threeSceneHandle = await buildIdenticalThreeOOPScene(OFFICIAL_THREE as unknown as typeof FERRUM_THREE, true, leftCanvas, count);
-    ferrumSceneHandle = await buildIdenticalThreeOOPScene(FERRUM_THREE, false, rightCanvas, count);
+    barySceneHandle?.dispose();
+    threeSceneHandle = await buildIdenticalThreeOOPScene(OFFICIAL_THREE as unknown as typeof BARY_THREE, true, leftCanvas, count);
+    barySceneHandle = await buildIdenticalThreeOOPScene(BARY_THREE, false, rightCanvas, count);
     syncSizes();
     threeStats.entityCount = count;
-    ferrumStats.entityCount = count;
+    baryStats.entityCount = count;
   }
 
   await rebuild(initialCount);
@@ -249,10 +249,10 @@ export async function createMigrationDuel(
       threeStats.drawCalls = r.draws;
       tCpuAcc += r.cpuMs;
     }
-    if (ferrumSceneHandle) {
-      const r = ferrumSceneHandle.stepAndRender(simTime);
-      ferrumStats.cpuStepMs = r.cpuMs;
-      ferrumStats.drawCalls = r.draws;
+    if (barySceneHandle) {
+      const r = barySceneHandle.stepAndRender(simTime);
+      baryStats.cpuStepMs = r.cpuMs;
+      baryStats.drawCalls = r.draws;
       fCpuAcc += r.cpuMs;
     }
 
@@ -264,10 +264,10 @@ export async function createMigrationDuel(
       const fCpu = fCpuAcc / frames;
       threeStats.fps = fps;
       threeStats.frameTimeMs = accumMs / frames;
-      ferrumStats.fps = fps;
-      ferrumStats.frameTimeMs = accumMs / frames;
+      baryStats.fps = fps;
+      baryStats.frameTimeMs = accumMs / frames;
       elThreeMeta.textContent = `${fps.toFixed(0)} FPS · CPU ${tCpu.toFixed(1)}ms · ${threeStats.drawCalls.toLocaleString()} draws`;
-      elFerrumMeta.textContent = `${fps.toFixed(0)} FPS · CPU ${fCpu.toFixed(2)}ms · ${ferrumStats.drawCalls} draws`;
+      elBaryMeta.textContent = `${fps.toFixed(0)} FPS · CPU ${fCpu.toFixed(2)}ms · ${baryStats.drawCalls} draws`;
       accumMs = 0;
       frames = 0;
       tCpuAcc = 0;
@@ -277,7 +277,7 @@ export async function createMigrationDuel(
   rafId = requestAnimationFrame(tick);
 
   return {
-    getStats: () => ({ three: { ...threeStats }, ferrum: { ...ferrumStats }, meshCount }),
+    getStats: () => ({ three: { ...threeStats }, bary: { ...baryStats }, meshCount }),
     async setMeshCount(count: number) {
       if (duelBusy) return;
       await rebuild(count);
@@ -321,18 +321,18 @@ export async function createMigrationDuel(
         syncSizes();
         const tRes = await measure((t) => threeSceneHandle!.stepAndRender(t));
 
-        root.className = 'tokyo-stage view-ferrum';
+        root.className = 'tokyo-stage view-bary';
         syncSizes();
-        const fRes = await measure((t) => ferrumSceneHandle!.stepAndRender(t));
+        const fRes = await measure((t) => barySceneHandle!.stepAndRender(t));
 
         return {
           meshCount,
           threeFps: tRes.fps,
           threeCpuMs: tRes.cpuMs,
           threeDraws: tRes.draws,
-          ferrumFps: fRes.fps,
-          ferrumCpuMs: fRes.cpuMs,
-          ferrumDraws: fRes.draws,
+          baryFps: fRes.fps,
+          baryCpuMs: fRes.cpuMs,
+          baryDraws: fRes.draws,
         };
       } finally {
         root.className = 'tokyo-stage view-split';
@@ -347,7 +347,7 @@ export async function createMigrationDuel(
       cancelAnimationFrame(rafId);
       ro.disconnect();
       threeSceneHandle?.dispose();
-      ferrumSceneHandle?.dispose();
+      barySceneHandle?.dispose();
       host.innerHTML = '';
     },
   };

@@ -2,16 +2,16 @@ import {
   createEngine,
   Geometries,
   type EntityHandle,
-  type FerrumEngine,
+  type BaryEngine,
   type OrbitControls,
-} from '@ferrum/engine';
+} from 'bary';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { BenchmarkLiveStats } from '../benchmarks/palette.js';
 
 export interface GlbParseComparison {
   fileName: string;
   fileSizeKB: number;
-  ferrumWasmMs: number;
+  baryWasmMs: number;
   threeGltfMs: number;
   speedup: number;
   meshCount: number;
@@ -35,7 +35,7 @@ export async function createGlbStudio(
   const canvas = document.createElement('canvas');
   host.appendChild(canvas);
 
-  const engine: FerrumEngine = await createEngine({
+  const engine: BaryEngine = await createEngine({
     canvas,
     antialias: true,
     shadows: true,
@@ -83,9 +83,9 @@ export async function createGlbStudio(
   });
 
   // Load real multi-node textured PBR binary GLB via Rust WASM parser
-  const loaded = await scene.loadGLB('/models/ferrum-foundry-core.glb', { position: [0, 0, 0] });
+  const loaded = await scene.loadGLB('/models/bary-foundry-core.glb', { position: [0, 0, 0] });
   onLoaded(
-    `Loaded ferrum-foundry-core.glb — ${loaded.meshCount} meshes, ${loaded.materialCount} PBR materials, ${loaded.textureCount} PNG textures (Rust parse: ${loaded.parseTimeMs.toFixed(2)} ms)`,
+    `Loaded bary-foundry-core.glb — ${loaded.meshCount} meshes, ${loaded.materialCount} PBR materials, ${loaded.textureCount} PNG textures (Rust parse: ${loaded.parseTimeMs.toFixed(2)} ms)`,
   );
 
   // Orbiting procedural satellite nodes to showcase mixed GLB + procedural PBR
@@ -190,7 +190,7 @@ export async function createGlbStudio(
       const u8 = new Uint8Array(arrayBuf);
       const runs = 5;
 
-      // 1. Ferrum Rust WASM binary parser (warm 1 + timed 5)
+      // 1. Bary Rust WASM binary parser (warm 1 + timed 5)
       const warm = engine.world.parseGLB(u8);
       const meshCount = warm.primitives.length;
       const triangleCount = warm.primitives.reduce((acc, p) => acc + p.indices.length / 3, 0);
@@ -199,7 +199,7 @@ export async function createGlbStudio(
       for (let i = 0; i < runs; i++) {
         engine.world.parseGLB(u8);
       }
-      const ferrumWasmMs = (performance.now() - fStart) / runs;
+      const baryWasmMs = (performance.now() - fStart) / runs;
 
       // 2. Three.js GLTFLoader.parse() (warm 1 + timed 5)
       const loader = new GLTFLoader();
@@ -217,9 +217,9 @@ export async function createGlbStudio(
       return {
         fileName: 'benchmark-complex.glb',
         fileSizeKB: arrayBuf.byteLength / 1024,
-        ferrumWasmMs,
+        baryWasmMs,
         threeGltfMs,
-        speedup: threeGltfMs / Math.max(ferrumWasmMs, 0.01),
+        speedup: threeGltfMs / Math.max(baryWasmMs, 0.01),
         meshCount,
         triangleCount,
       };

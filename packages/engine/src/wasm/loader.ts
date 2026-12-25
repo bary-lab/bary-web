@@ -1,14 +1,14 @@
-import { FerrumAssetError } from '../errors.js';
+import { BaryAssetError } from '../errors.js';
 import { EMBEDDED_WASM_BASE64, WASM_GZIP_BYTES, WASM_RAW_BYTES } from './embedded.js';
 
 export interface WasmLoadOptions {
-  /** Optional custom URL pointing to `ferrum.wasm`. */
+  /** Optional custom URL pointing to `bary.wasm`. */
   wasmUrl?: string | URL;
   /** Optional raw `.wasm` binary bytes (skips network fetch and base64 decode). */
   wasmBytes?: BufferSource;
 }
 
-export const FERRUM_WASM_META = {
+export const BARY_WASM_META = {
   rawBytes: WASM_RAW_BYTES,
   gzipBytes: WASM_GZIP_BYTES,
 } as const;
@@ -26,10 +26,10 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
 }
 
 /**
- * Compiles and caches the Ferrum Rust WebAssembly kernel module.
+ * Compiles and caches the Bary Rust WebAssembly kernel module.
  * Works zero-config across browsers, bundlers (Vite/Webpack/Rollup), Web Workers, and Node.js.
  */
-export async function loadFerrumWasm(options?: WasmLoadOptions): Promise<WebAssembly.Module> {
+export async function loadBaryWasm(options?: WasmLoadOptions): Promise<WebAssembly.Module> {
   if (!options?.wasmBytes && !options?.wasmUrl && cachedModule) {
     return cachedModule;
   }
@@ -59,9 +59,9 @@ export async function loadFerrumWasm(options?: WasmLoadOptions): Promise<WebAsse
     cachedModule = mod;
     return mod;
   } catch (cause) {
-    throw new FerrumAssetError(
+    throw new BaryAssetError(
       'WASM_LOAD_FAILED',
-      `Failed to compile Ferrum WebAssembly kernel: ${cause instanceof Error ? cause.message : String(cause)}`,
+      `Failed to compile Bary WebAssembly kernel: ${cause instanceof Error ? cause.message : String(cause)}`,
       { cause },
     );
   }

@@ -1,4 +1,4 @@
-import { FerrumAssetError, FerrumError } from '../errors.js';
+import { BaryAssetError, BaryError } from '../errors.js';
 import type { BoundingSphereTuple, ColorRGB, ColorRGBA, QuatTuple, Vec3Tuple } from '../math/types.js';
 
 export const ENTITY_NONE = 0xffff_ffff;
@@ -10,10 +10,10 @@ export const ALPHA_OPAQUE = 0;
 export const ALPHA_MASK = 1;
 export const ALPHA_BLEND = 2;
 
-export interface FerrumWasmExports extends WebAssembly.Exports {
+export interface BaryWasmExports extends WebAssembly.Exports {
   memory: WebAssembly.Memory;
-  ferrum_alloc(len: number): number;
-  ferrum_dealloc(ptr: number, len: number): void;
+  bary_alloc(len: number): number;
+  bary_dealloc(ptr: number, len: number): void;
 
   world_create(initialCapacity: number): number;
   world_destroy(ptr: number): void;
@@ -294,7 +294,7 @@ export class WasmMemoryGuard {
 }
 
 export class WasmWorld {
-  readonly exports: FerrumWasmExports;
+  readonly exports: BaryWasmExports;
   readonly guard: WasmMemoryGuard;
   private ptr: number;
   private animPtr: number;
@@ -305,17 +305,17 @@ export class WasmWorld {
 
   constructor(module: WebAssembly.Module, initialCapacity = 1024) {
     const instance = new WebAssembly.Instance(module, {});
-    this.exports = instance.exports as FerrumWasmExports;
+    this.exports = instance.exports as BaryWasmExports;
     this.guard = new WasmMemoryGuard(this.exports.memory);
     this.ptr = this.exports.world_create(initialCapacity);
     this.animPtr = this.exports.anim_create();
     this.physicsPtr = this.exports.physics_create(256);
-    this.scratchPtr = this.exports.ferrum_alloc(this.scratchBytes);
+    this.scratchPtr = this.exports.bary_alloc(this.scratchBytes);
   }
 
   private assertAlive(): void {
     if (this.disposed || this.ptr === 0) {
-      throw new FerrumError('INVALID_STATE', 'WasmWorld has been disposed.');
+      throw new BaryError('INVALID_STATE', 'WasmWorld has been disposed.');
     }
   }
 
@@ -390,14 +390,14 @@ export class WasmWorld {
     this.assertAlive();
     if (count <= 0) return new Uint32Array(0);
     const bytes = count * 4;
-    const outPtr = this.exports.ferrum_alloc(bytes);
+    const outPtr = this.exports.bary_alloc(bytes);
     try {
       const spawned = this.exports.world_spawn_batch(
         this.ptr, count >>> 0, batchId >>> 0, materialId >>> 0, localRadius, outPtr,
       ) >>> 0;
       return new Uint32Array(this.guard.sliceU32(outPtr, spawned));
     } finally {
-      this.exports.ferrum_dealloc(outPtr, bytes);
+      this.exports.bary_dealloc(outPtr, bytes);
     }
   }
 
@@ -491,13 +491,13 @@ export class WasmWorld {
     this.assertAlive();
     const len = nodeEntityIds.length;
     const bytes = Math.max(4, len * 4);
-    const bufPtr = this.exports.ferrum_alloc(bytes);
+    const bufPtr = this.exports.bary_alloc(bytes);
     try {
       const dst = this.guard.sliceU32(bufPtr, len);
       for (let i = 0; i < len; i++) dst[i] = nodeEntityIds[i] >>> 0;
       return this.exports.anim_add_instance(this.animPtr, clipId >>> 0, bufPtr, len >>> 0) >>> 0;
     } finally {
-      this.exports.ferrum_dealloc(bufPtr, bytes);
+      this.exports.bary_dealloc(bufPtr, bytes);
     }
   }
 
@@ -535,7 +535,7 @@ export class WasmWorld {
     this.assertAlive();
     const len = jointEntityIds.length;
     const bytes = Math.max(4, len * 4);
-    const bufPtr = this.exports.ferrum_alloc(bytes);
+    const bufPtr = this.exports.bary_alloc(bytes);
     try {
       const dst = this.guard.sliceU32(bufPtr, len);
       for (let i = 0; i < len; i++) dst[i] = jointEntityIds[i] >>> 0;
@@ -550,7 +550,7 @@ export class WasmWorld {
       const gpuOffset = this.guard.sliceU32(this.scratchPtr, 1)[0] >>> 0;
       return { skinInstId, gpuOffset };
     } finally {
-      this.exports.ferrum_dealloc(bufPtr, bytes);
+      this.exports.bary_dealloc(bufPtr, bytes);
     }
   }
 
@@ -646,19 +646,19 @@ export class WasmWorld {
   parseGLB(bytes: Uint8Array, registerAnimationsAndSkins = true): ParsedGlbAsset {
     this.assertAlive();
     if (bytes.byteLength < 20) {
-      throw new FerrumAssetError('GLB_PARSE_FAILED', 'GLB buffer is smaller than 20-byte header.');
+      throw new BaryAssetError('GLB_PARSE_FAILED', 'GLB buffer is smaller than 20-byte header.');
     }
-    const inPtr = this.exports.ferrum_alloc(bytes.byteLength);
+    const inPtr = this.exports.bary_alloc(bytes.byteLength);
     let glbPtr = 0;
     try {
       this.guard.u8.set(bytes, inPtr);
       glbPtr = this.exports.glb_parse(inPtr, bytes.byteLength) >>> 0;
     } finally {
-      this.exports.ferrum_dealloc(inPtr, bytes.byteLength);
+      this.exports.bary_dealloc(inPtr, bytes.byteLength);
     }
 
     if (glbPtr === 0) {
-      throw new FerrumAssetError('GLB_PARSE_FAILED', 'Failed to parse binary GLB 2.0 payload.');
+      throw new BaryAssetError('GLB_PARSE_FAILED', 'Failed to parse binary GLB 2.0 payload.');
     }
 
     try {
@@ -783,12 +783,12 @@ export class WasmWorld {
       if (animCount > 0) {
         const clipIds = new Uint32Array(animCount);
         if (registerAnimationsAndSkins) {
-          const outPtr = this.exports.ferrum_alloc(animCount * 4);
+          const outPtr = this.exports.bary_alloc(animCount * 4);
           try {
             this.exports.glb_register_animations(glbPtr, this.animPtr, outPtr);
             clipIds.set(this.guard.sliceU32(outPtr, animCount));
           } finally {
-            this.exports.ferrum_dealloc(outPtr, animCount * 4);
+            this.exports.bary_dealloc(outPtr, animCount * 4);
           }
         }
         for (let i = 0; i < animCount; i++) {
@@ -806,12 +806,12 @@ export class WasmWorld {
       if (skinCount > 0) {
         const defIds = new Uint32Array(skinCount);
         if (registerAnimationsAndSkins) {
-          const outPtr = this.exports.ferrum_alloc(skinCount * 4);
+          const outPtr = this.exports.bary_alloc(skinCount * 4);
           try {
             this.exports.glb_register_skins(glbPtr, this.animPtr, outPtr);
             defIds.set(this.guard.sliceU32(outPtr, skinCount));
           } finally {
-            this.exports.ferrum_dealloc(outPtr, skinCount * 4);
+            this.exports.bary_dealloc(outPtr, skinCount * 4);
           }
         }
         for (let i = 0; i < skinCount; i++) {
@@ -834,7 +834,7 @@ export class WasmWorld {
     if (this.disposed) return;
     this.disposed = true;
     if (this.scratchPtr !== 0) {
-      this.exports.ferrum_dealloc(this.scratchPtr, this.scratchBytes);
+      this.exports.bary_dealloc(this.scratchPtr, this.scratchBytes);
     }
     if (this.physicsPtr !== 0) {
       this.exports.physics_destroy(this.physicsPtr);

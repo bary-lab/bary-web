@@ -1,9 +1,9 @@
 /**
- * Automated Real-Chrome WebGPU E2E Verification & Flagship Showcase Benchmark Runner (Ferrum 2.1).
+ * Automated Real-Chrome WebGPU E2E Verification & Flagship Showcase Benchmark Runner (Bary 2.1).
  * Verifies 0 console, 0 page, and 0 WebGPU validation errors across:
  * 1. LittlestTokyo.glb Cinema Moods (Tokyo Rain Night SSR + 24k GPU Rain, Golden Sunset God Rays) + 1x/9x/16x/36x Speed Parity Benchmark
  * 2. 500,000 GPU Compute Particles + 2,000 Rust 3D Colliding Rigid Bodies Physics Arena
- * 3. 1-Line Three.js Migration Duel (`from 'three'` vs `from '@ferrum/engine/three'` on 10,000 OOP Meshes!)
+ * 3. 1-Line Three.js Migration Duel (`from 'three'` vs `from 'bary/three'` on 10,000 OOP Meshes!)
  * 4. Official Khronos/Three.js GLB Gallery (DamagedHelmet.glb, RobotExpressive.glb, Foundry Core)
  * 5. 20-Point 2.1.0 WebGPU Verification Suite + 10k / 50k / 100k Direct-SDR Swarm Benchmark
  */
@@ -11,8 +11,8 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright-core';
 
-const URL = process.env.FERRUM_URL || 'http://127.0.0.1:4175/';
-const OUT_DIR = process.env.FERRUM_OUT_DIR || resolve(process.cwd(), 'e2e-results');
+const URL = process.env.BARY_URL || 'http://127.0.0.1:4175/';
+const OUT_DIR = process.env.BARY_OUT_DIR || resolve(process.cwd(), 'e2e-results');
 mkdirSync(OUT_DIR, { recursive: true });
 
 function findChromeExecutable() {
@@ -97,13 +97,13 @@ async function main() {
   page.on('pageerror', (err) => pageErrors.push(String(err)));
 
   await page.goto(URL, { waitUntil: 'networkidle' });
-  await page.waitForFunction(() => Boolean(window.__FERRUM_APP__), { timeout: 20000 });
+  await page.waitForFunction(() => Boolean(window.__BARY_APP__), { timeout: 20000 });
 
   // Wait for LittlestTokyo split-screen to render
   await page.waitForFunction(
     () => {
-      const st = window.__FERRUM_APP__.getState();
-      return st.tokyoStats && st.tokyoStats.ferrum.drawCalls > 0 && st.tokyoStats.three.drawCalls > 0;
+      const st = window.__BARY_APP__.getState();
+      return st.tokyoStats && st.tokyoStats.bary.drawCalls > 0 && st.tokyoStats.three.drawCalls > 0;
     },
     { timeout: 30000 },
   );
@@ -111,44 +111,44 @@ async function main() {
 
   // 1. Cyber Tokyo Rain Night Split-Screen vs Three.js Official
   await page.screenshot({ path: resolve(OUT_DIR, '01-tokyo-night-split.png') });
-  const tokyoNightStats = await page.evaluate(() => window.__FERRUM_APP__.getState().tokyoStats);
+  const tokyoNightStats = await page.evaluate(() => window.__BARY_APP__.getState().tokyoStats);
   console.log('[e2e] Tokyo Rain Night split stats:', JSON.stringify(tokyoNightStats));
 
   // 2. Golden Sunset (Volumetric God Rays + 12-tap Soft Shadows + SSR) Split-Screen
-  await page.evaluate(() => window.__FERRUM_APP__.setTokyoConfig(1, 'split', 'sunset'));
+  await page.evaluate(() => window.__BARY_APP__.setTokyoConfig(1, 'split', 'sunset'));
   await page.waitForTimeout(1200);
   await page.screenshot({ path: resolve(OUT_DIR, '02-tokyo-sunset-split.png') });
 
   // 3. Same-Pipeline LittlestTokyo Benchmark across 1x / 9x / 16x / 36x (7,704 nodes!)
   console.log('[e2e] Running fair Same-Pipeline LittlestTokyo benchmark (1x, 9x, 16x, 36x)...');
   const tokyoBench = await page.evaluate(async () => {
-    return await window.__FERRUM_APP__.runTokyoBenchmark([1, 9, 16, 36]);
+    return await window.__BARY_APP__.runTokyoBenchmark([1, 9, 16, 36]);
   });
   console.log('[e2e] LittlestTokyo 1x–36x benchmark:', JSON.stringify(tokyoBench, null, 2));
 
   // 4. 500,000 GPU Compute Particles + 2,000 Rust 3D Colliding Rigid Bodies Physics Arena
   console.log('[e2e] Testing 500k GPU Compute Particles + 2,000 Rust 3D Physics Arena...');
-  await page.evaluate(() => window.__FERRUM_APP__.switchMode('physics'));
+  await page.evaluate(() => window.__BARY_APP__.switchMode('physics'));
   await page.waitForTimeout(1600);
-  const physicsStats = await page.evaluate(() => window.__FERRUM_APP__.getState().physicsStats);
+  const physicsStats = await page.evaluate(() => window.__BARY_APP__.getState().physicsStats);
   await page.screenshot({ path: resolve(OUT_DIR, '03-physics-500k-arena.png') });
   console.log('[e2e] Physics + 500k GPU Particles live stats:', JSON.stringify(physicsStats));
 
-  // 5. 1-Line Three.js Migration Duel (`from 'three'` vs `from '@ferrum/engine/three'`, 10,000 OOP Meshes)
+  // 5. 1-Line Three.js Migration Duel (`from 'three'` vs `from 'bary/three'`, 10,000 OOP Meshes)
   console.log('[e2e] Running 1-Line Three.js Migration Duel (10,000 OOP Meshes)...');
   const compatDuel = await page.evaluate(async () => {
-    return await window.__FERRUM_APP__.runCompatDuel(10_000);
+    return await window.__BARY_APP__.runCompatDuel(10_000);
   });
   await page.waitForTimeout(1200);
   await page.screenshot({ path: resolve(OUT_DIR, '04-compat-1line-duel.png') });
   console.log('[e2e] 1-Line Three.js Migration Duel:', JSON.stringify(compatDuel, null, 2));
 
   // 6. 20-Point 2.1.0 Verification Suite
-  console.log('[e2e] Running 20-Point Ferrum 2.1.0 Verification Suite...');
+  console.log('[e2e] Running 20-Point Bary 2.1.0 Verification Suite...');
   const verifyReport = await page.evaluate(async () => {
-    await window.__FERRUM_APP__.switchMode('verify');
+    await window.__BARY_APP__.switchMode('verify');
     for (let i = 0; i < 200; i++) {
-      const st = window.__FERRUM_APP__.getState();
+      const st = window.__BARY_APP__.getState();
       if (st.lastVerifyReport) return st.lastVerifyReport;
       await new Promise((r) => setTimeout(r, 150));
     }
@@ -165,8 +165,8 @@ async function main() {
   const runTier = async (count) => {
     console.log(`[e2e] Running Direct-SDR swarm head-to-head @ ${count.toLocaleString()} entities...`);
     return await page.evaluate(async (n) => {
-      await window.__FERRUM_APP__.setBenchmarkConfig('ferrum', n, true);
-      return await window.__FERRUM_APP__.runAutomatedSuite();
+      await window.__BARY_APP__.setBenchmarkConfig('bary', n, true);
+      return await window.__BARY_APP__.runAutomatedSuite();
     }, count);
   };
   const bench10k = await runTier(10_000);

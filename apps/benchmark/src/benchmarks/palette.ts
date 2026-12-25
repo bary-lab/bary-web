@@ -1,4 +1,4 @@
-import type { ColorRGBA, Vec3Tuple } from '@ferrum/engine';
+import type { ColorRGBA, Vec3Tuple } from 'bary';
 
 export interface SwatchMaterial {
   baseColor: ColorRGBA;
@@ -7,7 +7,7 @@ export interface SwatchMaterial {
   hex: number;
 }
 
-/** Shared 16-material forged alloy & ceramic PBR palette used identically by Ferrum & Three.js. */
+/** Shared 16-material forged alloy & ceramic PBR palette used identically by Bary & Three.js. */
 export const SWARM_PALETTE: SwatchMaterial[] = [
   { baseColor: [0.96, 0.62, 0.14, 1], metallic: 0.88, roughness: 0.22, hex: 0xf59e24 },
   { baseColor: [0.92, 0.42, 0.16, 1], metallic: 0.82, roughness: 0.26, hex: 0xeb6b29 },

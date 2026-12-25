@@ -1,4 +1,4 @@
-import { createEngine, Geometries, type FerrumEngine, type OrbitControls } from '@ferrum/engine';
+import { createEngine, Geometries, type BaryEngine, type OrbitControls } from 'bary';
 import {
   BENCHMARK_CAMERA_EYE,
   BENCHMARK_CAMERA_TARGET,
@@ -7,7 +7,7 @@ import {
   type BenchmarkRunner,
 } from './palette.js';
 
-export async function createFerrumBenchmarkRunner(
+export async function createBaryBenchmarkRunner(
   host: HTMLElement,
   entityCount: number,
   shadows: boolean,
@@ -17,7 +17,7 @@ export async function createFerrumBenchmarkRunner(
   host.appendChild(canvas);
 
   // Direct-to-Swapchain 8-bit Fast Path (fair 1-to-1 apples-to-apples match against Three.js WebGPU/WebGL2!)
-  const engine: FerrumEngine = await createEngine({
+  const engine: BaryEngine = await createEngine({
     canvas,
     antialias: true,
     shadows,
@@ -66,7 +66,7 @@ export async function createFerrumBenchmarkRunner(
     castShadow: false,
   });
 
-  // Zero-bitmask ergonomic Ferrum 2.1 Swarm API!
+  // Zero-bitmask ergonomic Bary 2.1 Swarm API!
   const swarm = scene.spawnSwarm(entityCount, {
     geometry: Geometries.icosahedron(0.62, 0),
     materials: SWARM_PALETTE.map((m) => ({
@@ -98,7 +98,7 @@ export async function createFerrumBenchmarkRunner(
   });
 
   return {
-    label: `Ferrum 2.1 (WebGPU + Rust)`,
+    label: `Bary 2.1 (WebGPU + Rust)`,
     isThree: false,
     getStats(): BenchmarkLiveStats {
       return {

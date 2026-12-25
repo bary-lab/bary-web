@@ -1,7 +1,7 @@
 /**
  * Generates authentic, spec-compliant binary glTF 2.0 (.glb) assets with real zlib-compressed
  * embedded PNG albedo & normal textures and multi-node hierarchies for GLB Studio and
- * Ferrum vs Three.js GLTFLoader parse benchmarks.
+ * Bary vs Three.js GLTFLoader parse benchmarks.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -332,7 +332,7 @@ function packGLB({ meshes, materials, images, nodes }) {
   }
 
   const gltfJson = {
-    asset: { version: '2.0', generator: 'Ferrum 1.0 Asset Builder' },
+    asset: { version: '2.0', generator: 'Bary 1.0 Asset Builder' },
     scene: 0,
     scenes: [{ nodes: rootNodes }],
     nodes,
@@ -369,7 +369,7 @@ function packGLB({ meshes, materials, images, nodes }) {
 }
 
 // ============================================================================
-// 1. Build `ferrum-foundry-core.glb` (Studio Hero Asset)
+// 1. Build `bary-foundry-core.glb` (Studio Hero Asset)
 // ============================================================================
 
 const albedoPng = makeBrushedMetalAlbedoPNG(256);
@@ -453,7 +453,7 @@ const foundryGlb = packGLB({
   ],
 });
 
-writeFileSync(resolve(outDir, 'ferrum-foundry-core.glb'), foundryGlb);
+writeFileSync(resolve(outDir, 'bary-foundry-core.glb'), foundryGlb);
 
 // ============================================================================
 // 2. Build `benchmark-complex.glb` (~65,000 triangles across 16 PBR meshes)
@@ -503,5 +503,5 @@ const complexGlb = packGLB({
 writeFileSync(resolve(outDir, 'benchmark-complex.glb'), complexGlb);
 
 console.log(
-  `[assets] Generated ferrum-foundry-core.glb (${(foundryGlb.length / 1024).toFixed(1)} KB) and benchmark-complex.glb (${(complexGlb.length / 1024).toFixed(1)} KB)`,
+  `[assets] Generated bary-foundry-core.glb (${(foundryGlb.length / 1024).toFixed(1)} KB) and benchmark-complex.glb (${(complexGlb.length / 1024).toFixed(1)} KB)`,
 );

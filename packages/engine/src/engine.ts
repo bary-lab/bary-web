@@ -1,11 +1,11 @@
 import { OrbitControls, type OrbitControlsOptions } from './controls/orbit.js';
-import { FerrumWebGPUError } from './errors.js';
+import { BaryWebGPUError } from './errors.js';
 import type { ColorRGB } from './math/types.js';
 import { WebGPURenderer } from './renderer/pipeline.js';
 import type { CameraOptions } from './scene/camera.js';
 import { Scene } from './scene/scene.js';
 import { WasmWorld } from './wasm/kernel.js';
-import { loadFerrumWasm, type WasmLoadOptions } from './wasm/loader.js';
+import { loadBaryWasm, type WasmLoadOptions } from './wasm/loader.js';
 
 export interface EngineOptions extends WasmLoadOptions {
   canvas: HTMLCanvasElement;
@@ -51,7 +51,7 @@ export interface EngineStats {
   frameCount: number;
 }
 
-export class FerrumEngine {
+export class BaryEngine {
   readonly canvas: HTMLCanvasElement;
   readonly device: GPUDevice;
   readonly renderer: WebGPURenderer;
@@ -216,23 +216,23 @@ export class FerrumEngine {
   }
 }
 
-export async function createEngine(options: EngineOptions): Promise<FerrumEngine> {
+export async function createEngine(options: EngineOptions): Promise<BaryEngine> {
   if (typeof navigator === 'undefined' || !navigator.gpu) {
-    throw new FerrumWebGPUError(
+    throw new BaryWebGPUError(
       'WEBGPU_UNSUPPORTED',
-      'WebGPU is not available in this browser/environment. Ferrum 2.1 requires a WebGPU-capable browser (Chrome 113+, Edge 113+, Safari 18+, Firefox 141+).',
+      'WebGPU is not available in this browser/environment. Bary 2.1 requires a WebGPU-capable browser (Chrome 113+, Edge 113+, Safari 18+, Firefox 141+).',
     );
   }
 
   const [wasmModule, adapter] = await Promise.all([
-    loadFerrumWasm({ wasmUrl: options.wasmUrl, wasmBytes: options.wasmBytes }),
+    loadBaryWasm({ wasmUrl: options.wasmUrl, wasmBytes: options.wasmBytes }),
     navigator.gpu.requestAdapter({
       powerPreference: options.powerPreference ?? 'high-performance',
     }),
   ]);
 
   if (!adapter) {
-    throw new FerrumWebGPUError(
+    throw new BaryWebGPUError(
       'NO_ADAPTER',
       'Failed to acquire a WebGPU GPUAdapter on this system.',
     );
@@ -245,7 +245,7 @@ export async function createEngine(options: EngineOptions): Promise<FerrumEngine
 
   const context = options.canvas.getContext('webgpu');
   if (!context) {
-    throw new FerrumWebGPUError(
+    throw new BaryWebGPUError(
       'CANVAS_CONTEXT',
       'Failed to acquire WebGPU context from the provided HTMLCanvasElement.',
     );
@@ -285,5 +285,5 @@ export async function createEngine(options: EngineOptions): Promise<FerrumEngine
   });
 
   const world = new WasmWorld(wasmModule, options.initialCapacity ?? 1024);
-  return new FerrumEngine(options.canvas, device, renderer, world, options);
+  return new BaryEngine(options.canvas, device, renderer, world, options);
 }
