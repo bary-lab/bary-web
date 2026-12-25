@@ -152,6 +152,38 @@ impl Quat {
         v.add(t.scale(self.w)).add(u.cross(t))
     }
 
+    #[inline]
+    pub fn slerp(self, other: Self, t: f32) -> Self {
+        let mut dot = self.x * other.x + self.y * other.y + self.z * other.z + self.w * other.w;
+        let mut b = other;
+        if dot < 0.0 {
+            dot = -dot;
+            b = Self::new(-b.x, -b.y, -b.z, -b.w);
+        }
+        if dot > 0.9995 {
+            return Self::new(
+                self.x + (b.x - self.x) * t,
+                self.y + (b.y - self.y) * t,
+                self.z + (b.z - self.z) * t,
+                self.w + (b.w - self.w) * t,
+            )
+            .normalize();
+        }
+        let theta_0 = dot.clamp(-1.0, 1.0).acos();
+        let theta = theta_0 * t;
+        let sin_theta = theta.sin();
+        let sin_theta_0 = theta_0.sin();
+        let s0 = theta.cos() - dot * sin_theta / sin_theta_0;
+        let s1 = sin_theta / sin_theta_0;
+        Self::new(
+            self.x * s0 + b.x * s1,
+            self.y * s0 + b.y * s1,
+            self.z * s0 + b.z * s1,
+            self.w * s0 + b.w * s1,
+        )
+        .normalize()
+    }
+
     /// Extract unit quaternion from orthonormal 3x3 rotation columns (c0, c1, c2).
     #[inline]
     pub fn from_rotation_columns(c0: Vec3, c1: Vec3, c2: Vec3) -> Self {
@@ -283,6 +315,52 @@ impl Mat4 {
         let sy2 = m[4] * m[4] + m[5] * m[5] + m[6] * m[6];
         let sz2 = m[8] * m[8] + m[9] * m[9] + m[10] * m[10];
         sx2.max(sy2).max(sz2).sqrt()
+    }
+
+    /// General 4x4 matrix inverse (returns `None` if singular).
+    pub fn inverse(self) -> Option<Self> {
+        let m = &self.0;
+        let a00 = m[0]; let a01 = m[1]; let a02 = m[2]; let a03 = m[3];
+        let a10 = m[4]; let a11 = m[5]; let a12 = m[6]; let a13 = m[7];
+        let a20 = m[8]; let a21 = m[9]; let a22 = m[10]; let a23 = m[11];
+        let a30 = m[12]; let a31 = m[13]; let a32 = m[14]; let a33 = m[15];
+
+        let b00 = a00 * a11 - a01 * a10;
+        let b01 = a00 * a12 - a02 * a10;
+        let b02 = a00 * a13 - a03 * a10;
+        let b03 = a01 * a12 - a02 * a11;
+        let b04 = a01 * a13 - a03 * a11;
+        let b05 = a02 * a13 - a03 * a12;
+        let b06 = a20 * a31 - a21 * a30;
+        let b07 = a20 * a32 - a22 * a30;
+        let b08 = a20 * a33 - a23 * a30;
+        let b09 = a21 * a32 - a22 * a31;
+        let b10 = a21 * a33 - a23 * a31;
+        let b11 = a22 * a33 - a23 * a32;
+
+        let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+        if det.abs() < 1e-12 {
+            return None;
+        }
+        let inv = 1.0 / det;
+        Some(Self([
+            (a11 * b11 - a12 * b10 + a13 * b09) * inv,
+            (a02 * b10 - a01 * b11 - a03 * b09) * inv,
+            (a31 * b05 - a32 * b04 + a33 * b03) * inv,
+            (a22 * b04 - a21 * b05 - a23 * b03) * inv,
+            (a12 * b08 - a10 * b11 - a13 * b07) * inv,
+            (a00 * b11 - a02 * b08 + a03 * b07) * inv,
+            (a32 * b02 - a30 * b05 - a33 * b01) * inv,
+            (a20 * b05 - a22 * b02 + a23 * b01) * inv,
+            (a10 * b10 - a11 * b08 + a13 * b06) * inv,
+            (a01 * b08 - a00 * b10 - a03 * b06) * inv,
+            (a30 * b04 - a31 * b02 + a33 * b00) * inv,
+            (a21 * b02 - a20 * b04 - a23 * b00) * inv,
+            (a11 * b07 - a10 * b09 - a12 * b06) * inv,
+            (a00 * b09 - a01 * b07 + a02 * b06) * inv,
+            (a31 * b01 - a30 * b03 - a32 * b00) * inv,
+            (a20 * b03 - a21 * b01 + a22 * b00) * inv,
+        ]))
     }
 
     /// Right-handed perspective projection mapping depth into WebGPU NDC [0, 1].
@@ -497,5 +575,25 @@ mod tests {
 
         let behind = ray.intersect_sphere(BoundingSphere { center: Vec3::new(0.0, 0.0, 10.0), radius: 1.0 });
         assert!(behind.is_none());
+    }
+
+    #[test]
+    fn quat_slerp_and_mat4_inverse_are_exact() {
+        let q0 = Quat::IDENTITY;
+        let q1 = Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), FRAC_PI_2);
+        let qmid = q0.slerp(q1, 0.5);
+        let expected = Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), FRAC_PI_2 * 0.5);
+        assert!(approx(qmid.y, expected.y, 1e-4) && approx(qmid.w, expected.w, 1e-4));
+
+        let m = Mat4::from_trs(
+            Vec3::new(3.0, -2.0, 5.0),
+            Quat::from_euler_yxz(0.5, -0.3, 0.2),
+            Vec3::new(1.5, 2.0, 0.5),
+        );
+        let inv = m.inverse().expect("TRS matrix must be invertible");
+        let prod = m.mul(inv);
+        for i in 0..16 {
+            assert!(approx(prod.0[i], Mat4::IDENTITY.0[i], 1e-4));
+        }
     }
 }

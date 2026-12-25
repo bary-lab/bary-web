@@ -1,14 +1,13 @@
-# `@ferrum/engine` (`v1.0.0`)
+# `@ferrum/engine` (`v2.0.0`)
 
-Ultra-fast WebGPU-first 3D engine backed by a zero-dependency **46.3 KB gzipped** Rust WebAssembly SoA kernel and a zero-copy TypeScript WebGPU GPU-driven renderer.
+Photorealistic WebGPU-first HDR 3D engine backed by a zero-dependency **56.1 KB gzipped** Rust WebAssembly SoA, animation, skeletal skinning & glTF 2.0 kernel.
 
 ## Highlights
 
-- **GPU-Driven Rendering**: WGSL compute 6-plane frustum culling + `drawIndexedIndirect` (100% WebGPU Core spec, no optional extensions required).
-- **Zero-GC Rust WASM Core**: Structure-of-Arrays (SoA) linear memory for 1M+ entities, generational `EntityId` ABA protection, depth-bucketed hierarchy transforms, 256-entity coalesced dirty-chunk uploads, and automatic `WasmMemoryGuard` detachment protection.
-- **Built-in PBR & Shadows**: Cook-Torrance Metallic-Roughness PBR (specialized untextured fast-path + textured albedo/normal/metallicRoughness variant), 2048×2048 4-tap hardware PCF directional shadows, up to 32 dynamic point lights, procedural studio sky, ACES Filmic tone mapping, and 4× MSAA.
-- **Built-in Rust Binary `glTF 2.0 / GLB` Parser**: Zero external dependencies; outputs GPU-aligned 48-byte interleaved vertices, auto-generated normals/tangents, bounding spheres, PBR materials, embedded textures, and node hierarchies.
-- **Zero-Config Packaging**: Embedded WASM fallback works out of the box across Vite, Webpack, Rollup, browsers, and Node.js (optional `wasmUrl` / `wasmBytes` overrides also supported).
+- **GPU-Driven HDR Rendering**: `rgba16float` linear HDR pipeline, WGSL compute 6-plane frustum culling + `drawIndexedIndirect` (100% WebGPU Core spec), GPU-precomputed **PMREM IBL** (128×128 Split-Sum GGX BRDF LUT + 6-mip specular cubemap + diffuse irradiance cubemap), **2048px 4-tap hardware PCF shadows**, **Screen-Space Depth SSAO**, **4-mip Dual-Filter HDR Bloom**, **ACES Filmic tone mapping**, and **4× MSAA**.
+- **Complete glTF 2.0 / GLB Pipeline**: Rust binary GLB parser + lazy `KHR_draco_mesh_compression` decoding (`configureDracoDecoder`), 56-byte GPU vertices (`pos`, `normal`, `uv0`, `uv1`, `tangent`), 64-byte materials (`OPAQUE`/`MASK`/`BLEND`, `doubleSided`, `UV0`/`UV1` baked AO, `emissiveTexture`), deduplicated sRGB/linear GPU-mipmapped textures with 8× anisotropy, and reusable `GLBAsset` templates (`loadGLBAsset` + `instantiate`) that keep draw calls constant across clones.
+- **Zero-GC Rust Keyframe Animation & GPU Skeletal Skinning**: Full glTF 2.0 `STEP`/`LINEAR`/`CUBICSPLINE` keyframe evaluation with shortest-arc quaternion `slerp`, multi-clip switching (`setClip`), and 4-bone GPU vertex skinning across static & shadow passes.
+- **Zero-GC Rust WASM SoA Core**: Linear memory for 1M+ entities, generational `EntityId` ABA protection, depth-bucketed hierarchy propagation, 256-entity coalesced dirty-chunk uploads, spatial raycasting, and automatic `WasmMemoryGuard` detachment protection.
 
 ## Install
 
@@ -19,22 +18,24 @@ npm install @ferrum/engine
 ## Quick Start
 
 ```ts
-import { createEngine, Geometries } from '@ferrum/engine';
+import { configureDracoDecoder, createEngine } from '@ferrum/engine';
 
-const engine = await createEngine({ canvas: document.querySelector('canvas')! });
-const { scene } = engine;
+configureDracoDecoder({ decoderPath: '/draco/' });
 
-const box = scene.spawn({
-  geometry: Geometries.box(1, 1, 1),
-  material: { baseColor: [0.96, 0.62, 0.14, 1], metallic: 0.85, roughness: 0.25 },
-  position: [0, 1, 0],
+const engine = await createEngine({
+  canvas: document.querySelector('canvas')!,
+  shadows: true,
+  bloomEnabled: true,
+  ssaoEnabled: true,
 });
 
-const controls = engine.createOrbitControls({ autoRotate: true });
-engine.loop((dt) => {
-  box.rotateY(dt);
-  controls.update(dt);
+const model = await engine.scene.loadGLB('/models/LittlestTokyo.glb', {
+  position: [1, 1, 0],
+  scale: 0.01,
 });
+const controls = engine.createOrbitControls();
+
+engine.loop((dt) => controls.update(dt));
 ```
 
 ## License

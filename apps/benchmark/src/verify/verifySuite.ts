@@ -1,7 +1,9 @@
 import {
+  configureDracoDecoder,
   createEngine,
   FERRUM_VERSION,
   Geometries,
+  MATERIAL_FLOATS,
   type FerrumEngine,
 } from '@ferrum/engine';
 
@@ -26,6 +28,8 @@ export async function runFullVerificationSuite(
   host: HTMLElement,
   onCheckDone?: (check: VerificationCheck) => void,
 ): Promise<{ report: VerificationReport; engine: FerrumEngine | null }> {
+  configureDracoDecoder({ decoderPath: '/draco/' });
+
   host.innerHTML = '';
   const canvas = document.createElement('canvas');
   host.appendChild(canvas);
@@ -60,24 +64,26 @@ export async function runFullVerificationSuite(
     }
   };
 
-  await runCheck('init', 'WebGPU Engine Init & Release Version 1.0.0', async () => {
-    if (FERRUM_VERSION !== '1.0.0') throw new Error(`Expected 1.0.0, got ${FERRUM_VERSION}`);
+  await runCheck('init', 'WebGPU HDR Engine Init & Release Version 2.0.0', async () => {
+    if (FERRUM_VERSION !== '2.0.0') throw new Error(`Expected 2.0.0, got ${FERRUM_VERSION}`);
     engine = await createEngine({
       canvas,
       antialias: true,
       shadows: true,
-      initialCapacity: 1024,
+      bloomEnabled: true,
+      ssaoEnabled: true,
+      initialCapacity: 2048,
       camera: { fov: 50, position: [0, 7, 16], target: [0, 1.5, 0] },
     });
     engine.device.pushErrorScope('validation');
-    return `WebGPU ready (${engine.renderer.format}, ${engine.renderer.sampleCount}x MSAA)`;
+    return `WebGPU HDR ready (${engine.renderer.format}, ${engine.renderer.sampleCount}x MSAA, PMREM IBL + SSAO + Bloom)`;
   });
 
   if (engine) {
     const eng: FerrumEngine = engine;
     const { scene } = eng;
 
-    await runCheck('geometries', 'All 6 Procedural PBR Geometries', () => {
+    await runCheck('geometries', 'All 6 Procedural 56-Byte PBR Geometries', () => {
       const geos = [
         Geometries.box(1.1, 1.1, 1.1),
         Geometries.sphere(0.65, 24, 16),
@@ -107,14 +113,20 @@ export async function runFullVerificationSuite(
       return `6 primitives registered & rendered (${eng.renderer.meshes.length} GPU meshes)`;
     });
 
-    await runCheck('materials', 'Dynamic PBR Material Registration & Live Update', () => {
+    await runCheck('materials', '64-Byte PBR Material Table & Live Update', () => {
       const mId = scene.registerMaterial({ baseColor: [0.2, 0.2, 0.2, 1], metallic: 0.1, roughness: 0.9 });
-      scene.updateMaterial(mId, { baseColor: [0.98, 0.72, 0.2, 1], metallic: 0.9, roughness: 0.15, emissive: [0.2, 0.1, 0] });
+      scene.updateMaterial(mId, {
+        baseColor: [0.98, 0.72, 0.2, 1],
+        metallic: 0.9,
+        roughness: 0.15,
+        emissive: [0.2, 0.1, 0],
+        doubleSided: true,
+      });
       const data = scene.materials.dataView();
-      if (Math.abs(data[mId * 12] - 0.98) > 1e-3 || Math.abs(data[mId * 12 + 4] - 0.9) > 1e-3) {
-        throw new Error('Material update did not reflect in GPU buffer view');
+      if (Math.abs(data[mId * MATERIAL_FLOATS] - 0.98) > 1e-3 || Math.abs(data[mId * MATERIAL_FLOATS + 4] - 0.9) > 1e-3) {
+        throw new Error('Material update did not reflect in 64-byte GPU buffer view');
       }
-      return `Material #${mId} updated & synced cleanly`;
+      return `Material #${mId} (64B struct) synced cleanly`;
     });
 
     await runCheck('hierarchy', 'Multi-Level Parent-Child Transform Hierarchy', () => {
@@ -144,34 +156,101 @@ export async function runFullVerificationSuite(
       const temp = scene.spawn({ geometry: Geometries.box(0.5, 0.5, 0.5), position: [99, 99, 99] });
       const oldId = temp.id;
       const oldSlot = temp.slot;
-      if (!temp.alive) throw new Error('Newly spawned entity not alive');
-      if (!temp.destroy()) throw new Error('Destroy returned false');
-      if (temp.alive) throw new Error('Destroyed entity still reports alive');
+      if (!temp.alive || !temp.destroy() || temp.alive) throw new Error('Destroy lifecycle failed');
       const reused = scene.spawn({ geometry: Geometries.box(0.5, 0.5, 0.5), position: [98, 99, 99] });
-      if (reused.slot !== oldSlot || reused.id === oldId) {
-        throw new Error(`Expected slot ${oldSlot} reuse with bumped generation`);
+      if (reused.slot !== oldSlot || reused.id === oldId || eng.world.isAlive(oldId)) {
+        throw new Error('Generational ABA protection failed');
       }
-      if (eng.world.isAlive(oldId)) throw new Error('Stale ABA handle erroneously marked alive');
       reused.destroy();
-      return `Slot ${oldSlot} reused safely (old id ${oldId} rejected, new id ${reused.id} alive)`;
+      return `Slot ${oldSlot} reused safely (stale id ${oldId} rejected)`;
     });
 
-    await runCheck('glb', 'Binary GLB 2.0 Loading (Hierarchy + Embedded PNG Textures)', async () => {
+    await runCheck('glb-foundry', 'Binary GLB 2.0 Loading (Hierarchy + Mipmapped PNGs)', async () => {
       const glb = await scene.loadGLB('/models/ferrum-foundry-core.glb', { position: [0, 0, -2.5], scale: 0.65 });
       if (glb.meshCount < 5 || glb.textureCount < 2) {
         throw new Error(`Unexpected GLB contents: meshes=${glb.meshCount}, textures=${glb.textureCount}`);
       }
       eng.render(0.016);
-      return `${glb.meshCount} meshes, ${glb.materialCount} mats, ${glb.textureCount} PNGs in ${glb.parseTimeMs.toFixed(2)}ms`;
+      glb.dispose();
+      return `${glb.meshCount} meshes, ${glb.materialCount} mats, ${glb.textureCount} mipmapped PNGs in ${glb.parseTimeMs.toFixed(2)}ms`;
     });
 
-    await runCheck('lights', 'Directional PCF Shadows + Multi-Point Lighting', () => {
-      scene.lights.setDirectionalLight({ direction: [-0.5, -0.85, -0.45], intensity: 3.1, castShadow: true });
+    await runCheck('glb-helmet', 'Official DamagedHelmet.glb (5-Texture sRGB/Linear PBR + IBL)', async () => {
+      const helmet = await scene.loadGLB('/models/DamagedHelmet.glb', { position: [0, 2, 0] });
+      if (helmet.textureCount < 4) throw new Error(`Expected >=4 PBR textures, got ${helmet.textureCount}`);
+      eng.render(0.016);
+      helmet.dispose();
+      return `DamagedHelmet rendered (${helmet.textureCount} deduplicated PBR textures, ${helmet.parseTimeMs.toFixed(2)}ms parse)`;
+    });
+
+    await runCheck('glb-tokyo', 'Official LittlestTokyo.glb (71 Draco + 96ch Animation + 32-Bone Skinning)', async () => {
+      const asset = await scene.loadGLBAsset('/models/LittlestTokyo.glb');
+      if (asset.dracoPrimitiveCount !== 71 || asset.animationCount !== 1 || asset.skinCount !== 1) {
+        throw new Error(
+          `Unexpected LittlestTokyo asset: draco=${asset.dracoPrimitiveCount}, anim=${asset.animationCount}, skins=${asset.skinCount}`,
+        );
+      }
+      const inst = asset.instantiate({ position: [1, 1, 0], scale: 0.01 });
+      eng.render(0.016);
+      eng.render(0.5);
+      if (eng.world.totalJoints < 32) throw new Error(`Expected >=32 active GPU joints, got ${eng.world.totalJoints}`);
+      inst.dispose();
+      return `71 Draco primitives decoded, 32-joint skin + 96ch animation stepped cleanly`;
+    });
+
+    await runCheck('glb-tokyo-multi', 'Shared GLBAsset Multi-Instance Batching (4× LittlestTokyo)', async () => {
+      const asset = await scene.loadGLBAsset('/models/LittlestTokyo.glb');
+      const i1 = asset.instantiate({ position: [-3, 1, 0], scale: 0.01 });
+      eng.render(0.016);
+      const draws1 = eng.stats.drawCalls;
+      const i2 = asset.instantiate({ position: [3, 1, 0], scale: 0.01 });
+      const i3 = asset.instantiate({ position: [-3, 1, -5], scale: 0.01 });
+      const i4 = asset.instantiate({ position: [3, 1, -5], scale: 0.01 });
+      eng.render(0.016);
+      const draws4 = eng.stats.drawCalls;
+      i1.dispose();
+      i2.dispose();
+      i3.dispose();
+      i4.dispose();
+      if (draws4 !== draws1) {
+        throw new Error(`Expected constant draw calls across shared instances (1x=${draws1}, 4x=${draws4})`);
+      }
+      return `1×=${draws1} draws, 4×=${draws4} draws (constant GPU-driven batching verified!)`;
+    });
+
+    await runCheck('glb-robot', 'Official RobotExpressive.glb (14 Named Clips & Live Clip Switching)', async () => {
+      const robot = await scene.loadGLB('/models/RobotExpressive.glb', { position: [0, 0, 0], scale: 0.5 });
+      if (robot.animations.length !== 14) throw new Error(`Expected 14 clips, got ${robot.animations.length}`);
+      robot.setClip('Dance');
+      eng.render(0.25);
+      robot.setClip('Wave');
+      eng.render(0.25);
+      robot.setClip('Walking');
+      eng.render(0.25);
+      robot.dispose();
+      return `14 clips loaded & switched live (Dance → Wave → Walking) with rest-pose reset`;
+    });
+
+    await runCheck('postfx', 'HDR Pipeline: PMREM IBL + SSAO + Dual-Filter Bloom + ACES Filmic', () => {
+      eng.renderer.bloomEnabled = true;
+      eng.renderer.ssaoEnabled = true;
+      eng.render(0.016);
+      eng.renderer.bloomEnabled = false;
+      eng.renderer.ssaoEnabled = false;
+      eng.render(0.016);
+      eng.renderer.bloomEnabled = true;
+      eng.renderer.ssaoEnabled = true;
+      eng.render(0.016);
+      return `rgba16float HDR + 4-mip Bloom + depth SSAO + ACES toggles verified`;
+    });
+
+    await runCheck('lights', 'Directional 2048px PCF Shadows + Multi-Point Lighting', () => {
+      scene.lights.setDirectionalLight({ direction: [-0.5, -0.85, -0.45], intensity: 2.8, castShadow: true });
       scene.lights.addPointLight({ position: [4, 4, 4], color: [1.0, 0.6, 0.2], intensity: 25, range: 20 });
       scene.lights.addPointLight({ position: [-4, 4, 4], color: [0.25, 0.7, 1.0], intensity: 25, range: 20 });
       eng.render(0.016);
       if (scene.lights.pointLights.length !== 2) throw new Error('Point light registration mismatch');
-      return `2048x2048 PCF shadow pass + ${scene.lights.pointLights.length} point lights active`;
+      return `2048×2048 PCF shadow pass + ${scene.lights.pointLights.length} point lights active`;
     });
 
     await runCheck('raycast', 'Camera Screen-to-World Rust WASM Raycasting', () => {
@@ -201,19 +280,19 @@ export async function runFullVerificationSuite(
       }
       eng.render(0.016);
       const draws = eng.stats.drawCalls;
-      // Clean up the 50k temporary stress instances so showcase remains clean
       for (let i = 0; i < ids.length; i++) eng.world.despawn(ids[i]);
       eng.render(0.016);
       return `50,000 entities stepped & rendered (${draws} indirect draws), zero detached buffers`;
     });
 
-    await runCheck('controls-resize', 'OrbitControls & DPR Resize Sync', () => {
+    await runCheck('controls-resize', 'OrbitControls syncFromCamera() & DPR Resize Sync', () => {
       const controls = eng.createOrbitControls({ autoRotate: true });
       controls.update(0.05);
+      controls.syncFromCamera();
       eng.syncCanvasSize();
       controls.dispose();
       if (canvas.width <= 0 || canvas.height <= 0) throw new Error('Invalid canvas backing dimensions');
-      return `Canvas synced (${canvas.width}x${canvas.height}), OrbitControls lifecycle clean`;
+      return `Canvas synced (${canvas.width}×${canvas.height}), OrbitControls lifecycle clean`;
     });
 
     await runCheck('validation-scope', 'Zero WebGPU Validation Errors Across All Passes', async () => {
@@ -225,7 +304,7 @@ export async function runFullVerificationSuite(
       return '0 WebGPU validation errors confirmed via GPUDevice.popErrorScope()';
     });
 
-    await runCheck('dispose-reinit', 'Clean dispose() & Zero-Leak Engine Re-Initialization', async () => {
+    await runCheck('dispose-reinit', 'Clean dispose() & Fresh Re-Initialization with LittlestTokyo', async () => {
       eng.dispose();
       const freshCanvas = document.createElement('canvas');
       host.innerHTML = '';
@@ -234,20 +313,22 @@ export async function runFullVerificationSuite(
         canvas: freshCanvas,
         antialias: true,
         shadows: true,
-        camera: { fov: 48, position: [0, 5.5, 12.5], target: [0, 2.2, 0] },
+        bloomEnabled: true,
+        ssaoEnabled: true,
+        backdropMode: 'studio',
+        skyHorizon: [0.54, 0.79, 0.75],
+        skyZenith: [0.34, 0.58, 0.64],
+        camera: { fov: 40, position: [5, 2, 8], target: [0, 0.5, 0] },
       });
       reloaded.device.pushErrorScope('validation');
-      // Populate crisp final verification scene for live visual inspection
-      reloaded.scene.lights.setDirectionalLight({ direction: [-0.55, -0.82, -0.45], intensity: 3.1, castShadow: true });
-      reloaded.scene.lights.addPointLight({ position: [5, 5, 5], color: [1.0, 0.62, 0.2], intensity: 28, range: 22 });
-      reloaded.scene.lights.addPointLight({ position: [-5, 4, -3], color: [0.22, 0.72, 1.0], intensity: 24, range: 22 });
-      reloaded.scene.spawn({
-        geometry: Geometries.plane(36, 36),
-        material: { baseColor: [0.09, 0.11, 0.15, 1], metallic: 0.2, roughness: 0.72 },
-        position: [0, 0, 0],
-        castShadow: false,
+      reloaded.scene.lights.setDirectionalLight({
+        direction: [-0.52, -0.78, -0.42],
+        color: [1.0, 0.94, 0.85],
+        intensity: 2.35,
+        castShadow: true,
+        shadowExtent: 6.5,
       });
-      await reloaded.scene.loadGLB('/models/ferrum-foundry-core.glb', { position: [0, 0, 0], scale: 0.92 });
+      await reloaded.scene.loadGLB('/models/LittlestTokyo.glb', { position: [1, 1, 0], scale: 0.01 });
       reloaded.render(0.016);
       const err2 = await reloaded.device.popErrorScope();
       if (err2) {
@@ -255,9 +336,9 @@ export async function runFullVerificationSuite(
         throw new Error(`Re-init WebGPU validation error: ${err2.message}`);
       }
       engine = reloaded;
-      const controls = reloaded.createOrbitControls({ autoRotate: true, autoRotateSpeed: 0.25 });
+      const controls = reloaded.createOrbitControls({ autoRotate: true, autoRotateSpeed: 0.18 });
       reloaded.loop((dt) => controls.update(dt));
-      return 'Disposed cleanly and re-initialized fresh WebGPU + WASM engine with 0 validation errors';
+      return 'Disposed & re-initialized LittlestTokyo HDR scene with 0 validation errors';
     });
   }
 

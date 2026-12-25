@@ -4,12 +4,26 @@ import { createFerrumBenchmarkRunner } from './benchmarks/ferrumRunner.js';
 import type { BenchmarkLiveStats, BenchmarkRunner } from './benchmarks/palette.js';
 import { runTimedBenchmarkSuite, type EngineChoice, type TrialResult } from './benchmarks/suite.js';
 import { createThreeBenchmarkRunner } from './benchmarks/threeRunner.js';
-import { createGlbStudio, type GlbParseComparison, type GlbStudioController } from './studio/glbStudio.js';
+import {
+  createOfficialGallery,
+  type GalleryState,
+  type OfficialGalleryController,
+  type OfficialModelId,
+} from './gallery/officialGallery.js';
+import type { GlbParseComparison } from './studio/glbStudio.js';
+import {
+  createTokyoComparison,
+  type TokyoBenchRow,
+  type TokyoBlockCount,
+  type TokyoComparisonController,
+  type TokyoViewMode,
+} from './tokyo/tokyoComparison.js';
 import { runFullVerificationSuite, type VerificationReport } from './verify/verifySuite.js';
 
-type AppMode = 'benchmark' | 'studio' | 'verify';
+type AppMode = 'tokyo' | 'gallery' | 'benchmark' | 'verify';
 
 const host = document.getElementById('viewport-host')!;
+const telemetryPanel = document.getElementById('telemetry-panel')!;
 const controlPanel = document.getElementById('control-panel')!;
 const activeEngineLabel = document.getElementById('active-engine-label')!;
 const engineStatusDot = document.getElementById('engine-status-dot')!;
@@ -27,17 +41,38 @@ const sparkCtx = sparkCanvas.getContext('2d')!;
 bundleBadge.textContent = `WASM ${(FERRUM_WASM_META.gzipBytes / 1024).toFixed(1)} KB gz`;
 
 // Runtime state
-let currentMode: AppMode = 'benchmark';
+let currentMode: AppMode = 'tokyo';
 let selectedEngine: EngineChoice = 'ferrum';
 let selectedCount = 50_000;
 let shadowsEnabled = true;
 
+// Tokyo state
+let tokyoView: TokyoViewMode = 'split';
+let tokyoBlocks: TokyoBlockCount = 1;
+let tokyoShadows = true;
+let tokyoSsao = true;
+let tokyoBloom = true;
+let tokyoPlaying = true;
+let tokyoAutoOrbit = false;
+let tokyoStatus = 'Initializing LittlestTokyo.glb comparison…';
+let tokyoBenchRunning = false;
+let tokyoBenchRows: TokyoBenchRow[] = [];
+
+// Gallery state
+let galleryModel: OfficialModelId = 'helmet';
+let galleryShadows = true;
+let gallerySsao = true;
+let galleryBloom = true;
+let galleryAutoSpin = true;
+let glbBenchRunning = false;
+let lastGlbBench: GlbParseComparison | null = null;
+
+// Active controllers
+let activeTokyo: TokyoComparisonController | null = null;
+let activeGallery: OfficialGalleryController | null = null;
 let activeRunner: BenchmarkRunner | null = null;
-let activeStudio: GlbStudioController | null = null;
-let repaintStudioPanel: (() => void) | null = null;
 let activeVerifyEngine: FerrumEngine | null = null;
 let suiteResults: TrialResult[] = [];
-let lastGlbBench: GlbParseComparison | null = null;
 let lastVerifyReport: VerificationReport | null = null;
 let suiteRunning = false;
 
@@ -45,10 +80,12 @@ const sparkHistory = new Float32Array(100);
 let sparkHead = 0;
 
 function cleanupActive(): void {
+  activeTokyo?.dispose();
+  activeTokyo = null;
+  activeGallery?.dispose();
+  activeGallery = null;
   activeRunner?.dispose();
   activeRunner = null;
-  activeStudio?.dispose();
-  activeStudio = null;
   activeVerifyEngine?.dispose();
   activeVerifyEngine = null;
   sparkHistory.fill(0);
@@ -59,7 +96,6 @@ function drawSparkline(isThree: boolean): void {
   const h = sparkCanvas.height;
   sparkCtx.clearRect(0, 0, w, h);
 
-  // 16.67ms (60fps) reference line
   const maxMs = 40;
   const y60 = h - (16.67 / maxMs) * h;
   sparkCtx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
@@ -99,10 +135,14 @@ function updateTelemetryHUD(stats: BenchmarkLiveStats, isThree: boolean): void {
 }
 
 setInterval(() => {
-  if (activeRunner) {
+  if (activeTokyo) {
+    const s = activeTokyo.getStats();
+    const showingThree = s.viewMode === 'three';
+    updateTelemetryHUD(showingThree ? s.three : s.ferrum, showingThree);
+  } else if (activeGallery) {
+    updateTelemetryHUD(activeGallery.getStats(), false);
+  } else if (activeRunner) {
     updateTelemetryHUD(activeRunner.getStats(), activeRunner.isThree);
-  } else if (activeStudio) {
-    updateTelemetryHUD(activeStudio.getStats(), false);
   } else if (activeVerifyEngine) {
     updateTelemetryHUD(
       {
@@ -116,14 +156,324 @@ setInterval(() => {
       false,
     );
   }
-}, 140);
+}, 150);
 
 // ============================================================================
-// Mode 1: Head-to-Head Benchmark vs Three.js
+// Mode 1: LittlestTokyo Side-by-Side Comparison vs Three.js Official Example
+// ============================================================================
+
+function renderTokyoPanel(progressMsg = ''): void {
+  controlPanel.classList.add('tokyo-dock');
+  const views: { id: TokyoViewMode; label: string }[] = [
+    { id: 'split', label: '50/50 Split' },
+    { id: 'ferrum', label: 'Ferrum HDR' },
+    { id: 'three', label: 'Three Official' },
+  ];
+  const counts: TokyoBlockCount[] = [1, 4, 9, 16];
+
+  const existingDrawer = document.getElementById('tokyo-bench-drawer');
+  existingDrawer?.remove();
+  if (tokyoBenchRows.length > 0 && currentMode === 'tokyo') {
+    const drawer = document.createElement('div');
+    drawer.id = 'tokyo-bench-drawer';
+    drawer.className = 'tokyo-bench-drawer';
+    drawer.innerHTML = `
+      <div class="section-heading">LittlestTokyo Benchmark (Same GLB)</div>
+      <table class="results-table">
+        <thead>
+          <tr><th>Scale</th><th>Three CPU</th><th>Ferrum CPU</th><th>Draws (T→F)</th></tr>
+        </thead>
+        <tbody>
+          ${tokyoBenchRows
+            .map((r) => {
+              const gain = r.threeCpuMs / Math.max(r.ferrumCpuMs, 0.01);
+              return `
+                <tr class="ferrum-row">
+                  <td>${r.blocks}× (${r.blocks * 214}n)</td>
+                  <td>${r.threeCpuMs.toFixed(2)}ms</td>
+                  <td>${r.ferrumCpuMs.toFixed(2)}ms ${gain > 1.15 ? `<span class="badge-win">${gain.toFixed(1)}×</span>` : ''}</td>
+                  <td>${r.threeDraws}→${r.ferrumDraws}</td>
+                </tr>`;
+            })
+            .join('')}
+        </tbody>
+      </table>`;
+    document.getElementById('app')!.appendChild(drawer);
+  }
+
+  controlPanel.innerHTML = `
+    <div class="tokyo-dock-group">
+      ${views
+        .map(
+          (v) =>
+            `<button class="ctrl-btn ${tokyoView === v.id ? (v.id === 'three' ? 'active-three' : 'active') : ''}" data-tokyo-view="${v.id}">${v.label}</button>`,
+        )
+        .join('')}
+    </div>
+    <div class="tokyo-dock-sep"></div>
+    <div class="tokyo-dock-group">
+      ${counts
+        .map((c) => `<button class="ctrl-btn ${tokyoBlocks === c ? 'active' : ''}" data-tokyo-blocks="${c}">${c}×</button>`)
+        .join('')}
+    </div>
+    <div class="tokyo-dock-sep"></div>
+    <div class="tokyo-dock-group">
+      <label class="dock-chip"><input id="t-shadows" type="checkbox" ${tokyoShadows ? 'checked' : ''} />Shadows</label>
+      <label class="dock-chip"><input id="t-ssao" type="checkbox" ${tokyoSsao ? 'checked' : ''} />SSAO</label>
+      <label class="dock-chip"><input id="t-bloom" type="checkbox" ${tokyoBloom ? 'checked' : ''} />Bloom</label>
+      <label class="dock-chip"><input id="t-play" type="checkbox" ${tokyoPlaying ? 'checked' : ''} />Anim</label>
+      <label class="dock-chip"><input id="t-orbit" type="checkbox" ${tokyoAutoOrbit ? 'checked' : ''} />Orbit</label>
+    </div>
+    <div class="tokyo-dock-sep"></div>
+    <button id="btn-tokyo-bench" class="primary-action" style="width:auto;padding:7px 12px" ${tokyoBenchRunning ? 'disabled' : ''}>
+      ${tokyoBenchRunning ? progressMsg || 'Benchmarking...' : 'Run 1×–16× Bench'}
+    </button>
+  `;
+
+  controlPanel.querySelectorAll<HTMLButtonElement>('[data-tokyo-view]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (tokyoBenchRunning) return;
+      tokyoView = btn.dataset.tokyoView as TokyoViewMode;
+      activeTokyo?.setViewMode(tokyoView);
+      telemetryPanel.classList.toggle('compact-hidden', tokyoView === 'split');
+      renderTokyoPanel();
+    });
+  });
+
+  controlPanel.querySelectorAll<HTMLButtonElement>('[data-tokyo-blocks]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (tokyoBenchRunning) return;
+      tokyoBlocks = Number(btn.dataset.tokyoBlocks) as TokyoBlockCount;
+      activeTokyo?.setBlockCount(tokyoBlocks);
+      renderTokyoPanel();
+    });
+  });
+
+  controlPanel.querySelector<HTMLInputElement>('#t-shadows')?.addEventListener('change', (e) => {
+    tokyoShadows = (e.target as HTMLInputElement).checked;
+    activeTokyo?.setPostFx({ shadows: tokyoShadows });
+  });
+  controlPanel.querySelector<HTMLInputElement>('#t-ssao')?.addEventListener('change', (e) => {
+    tokyoSsao = (e.target as HTMLInputElement).checked;
+    activeTokyo?.setPostFx({ ssao: tokyoSsao });
+  });
+  controlPanel.querySelector<HTMLInputElement>('#t-bloom')?.addEventListener('change', (e) => {
+    tokyoBloom = (e.target as HTMLInputElement).checked;
+    activeTokyo?.setPostFx({ bloom: tokyoBloom });
+  });
+  controlPanel.querySelector<HTMLInputElement>('#t-play')?.addEventListener('change', (e) => {
+    tokyoPlaying = (e.target as HTMLInputElement).checked;
+    activeTokyo?.setPostFx({ playing: tokyoPlaying });
+  });
+  controlPanel.querySelector<HTMLInputElement>('#t-orbit')?.addEventListener('change', (e) => {
+    tokyoAutoOrbit = (e.target as HTMLInputElement).checked;
+    activeTokyo?.setPostFx({ autoOrbit: tokyoAutoOrbit });
+  });
+  controlPanel.querySelector<HTMLButtonElement>('#btn-tokyo-bench')?.addEventListener('click', async () => {
+    await triggerTokyoBenchmark([1, 4, 9, 16]);
+  });
+}
+
+async function triggerTokyoBenchmark(counts: TokyoBlockCount[]): Promise<TokyoBenchRow[]> {
+  if (!activeTokyo || tokyoBenchRunning) return tokyoBenchRows;
+  tokyoBenchRunning = true;
+  renderTokyoPanel('Starting LittlestTokyo benchmark...');
+  tokyoBenchRows = await activeTokyo.runExclusiveBenchmark(counts, (msg) => {
+    renderTokyoPanel(msg);
+  });
+  tokyoBenchRunning = false;
+  renderTokyoPanel();
+  return tokyoBenchRows;
+}
+
+async function enterTokyoMode(): Promise<void> {
+  cleanupActive();
+  engineStatusDot.className = 'status-dot';
+  activeEngineLabel.textContent = 'Ferrum 2.0 vs Three.js 0.188';
+  telemetryPanel.classList.toggle('compact-hidden', tokyoView === 'split');
+  renderTokyoPanel();
+
+  try {
+    activeTokyo = await createTokyoComparison(host, tokyoBlocks, tokyoView, (msg) => {
+      tokyoStatus = msg;
+      renderTokyoPanel();
+    });
+  } catch (err) {
+    tokyoStatus = `Error: ${String(err)}`;
+    renderTokyoPanel();
+  }
+}
+
+// ============================================================================
+// Mode 2: Official Three.js GLB & Skinning Gallery
+// ============================================================================
+
+function renderGalleryPanel(gState: GalleryState): void {
+  const models: { id: OfficialModelId; label: string }[] = [
+    { id: 'helmet', label: 'DamagedHelmet' },
+    { id: 'robot', label: 'RobotExpressive' },
+    { id: 'foundry', label: 'Foundry Core' },
+  ];
+
+  const robotSection =
+    gState.model === 'robot'
+      ? `
+      <div>
+        <div class="section-heading">Robot Squad (Multi-Skeleton Batching)</div>
+        <div class="btn-group triple">
+          ${[1, 9, 25]
+            .map(
+              (n) =>
+                `<button class="ctrl-btn ${gState.squadSize === n ? 'active' : ''}" data-squad="${n}">${n}× (${n * 2} skins)</button>`,
+            )
+            .join('')}
+        </div>
+      </div>
+      <div>
+        <div class="section-heading">14 Skeletal Animation Clips (Rust WASM)</div>
+        <div class="clip-grid">
+          ${gState.clips
+            .map(
+              (clip) =>
+                `<button class="clip-btn ${gState.activeClip === clip ? 'active' : ''}" data-clip="${clip}">${clip}</button>`,
+            )
+            .join('')}
+        </div>
+      </div>`
+      : '';
+
+  const foundrySection =
+    gState.model === 'foundry'
+      ? `
+      <div class="callout-box">${gState.pickInfo}</div>
+      <button id="btn-glb-bench" class="primary-action" ${glbBenchRunning ? 'disabled' : ''}>
+        ${glbBenchRunning ? 'Benchmarking GLB Parsers...' : 'Benchmark GLB Parse vs Three.js'}
+      </button>
+      ${
+        lastGlbBench
+          ? `
+        <table class="results-table">
+          <thead><tr><th>Parser</th><th>Avg Time</th><th>Gain</th></tr></thead>
+          <tbody>
+            <tr class="ferrum-row">
+              <td>Ferrum Rust WASM</td>
+              <td>${lastGlbBench.ferrumWasmMs.toFixed(2)} ms</td>
+              <td><span class="badge-win">${lastGlbBench.speedup.toFixed(2)}×</span></td>
+            </tr>
+            <tr>
+              <td>Three.js GLTFLoader</td>
+              <td>${lastGlbBench.threeGltfMs.toFixed(2)} ms</td>
+              <td>1.00×</td>
+            </tr>
+          </tbody>
+        </table>`
+          : ''
+      }`
+      : '';
+
+  controlPanel.innerHTML = `
+    <div>
+      <div class="section-heading">Official Three.js / Khronos GLB Assets</div>
+      <div class="btn-group triple">
+        ${models
+          .map(
+            (m) =>
+              `<button class="ctrl-btn ${gState.model === m.id ? 'active' : ''}" data-gmodel="${m.id}">${m.label}</button>`,
+          )
+          .join('')}
+      </div>
+    </div>
+
+    <p class="section-desc">${gState.summary}</p>
+
+    ${robotSection}
+    ${foundrySection}
+
+    <div>
+      <div class="section-heading">HDR Render Controls</div>
+      <div class="toggle-row">
+        <span>2048px PCF Shadows</span>
+        <input id="g-shadows" type="checkbox" ${galleryShadows ? 'checked' : ''} />
+      </div>
+      <div class="toggle-row">
+        <span>Depth SSAO</span>
+        <input id="g-ssao" type="checkbox" ${gallerySsao ? 'checked' : ''} />
+      </div>
+      <div class="toggle-row">
+        <span>HDR Emissive Bloom</span>
+        <input id="g-bloom" type="checkbox" ${galleryBloom ? 'checked' : ''} />
+      </div>
+      <div class="toggle-row">
+        <span>Turntable / Gimbal Motion</span>
+        <input id="g-spin" type="checkbox" ${galleryAutoSpin ? 'checked' : ''} />
+      </div>
+    </div>
+  `;
+
+  controlPanel.querySelectorAll<HTMLButtonElement>('[data-gmodel]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      galleryModel = btn.dataset.gmodel as OfficialModelId;
+      void activeGallery?.selectModel(galleryModel);
+    });
+  });
+
+  controlPanel.querySelectorAll<HTMLButtonElement>('[data-clip]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeGallery?.selectClip(btn.dataset.clip!);
+    });
+  });
+
+  controlPanel.querySelectorAll<HTMLButtonElement>('[data-squad]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeGallery?.setSquadSize(Number(btn.dataset.squad));
+    });
+  });
+
+  controlPanel.querySelector<HTMLInputElement>('#g-shadows')?.addEventListener('change', (e) => {
+    galleryShadows = (e.target as HTMLInputElement).checked;
+    activeGallery?.setPostFx({ shadows: galleryShadows });
+  });
+  controlPanel.querySelector<HTMLInputElement>('#g-ssao')?.addEventListener('change', (e) => {
+    gallerySsao = (e.target as HTMLInputElement).checked;
+    activeGallery?.setPostFx({ ssao: gallerySsao });
+  });
+  controlPanel.querySelector<HTMLInputElement>('#g-bloom')?.addEventListener('change', (e) => {
+    galleryBloom = (e.target as HTMLInputElement).checked;
+    activeGallery?.setPostFx({ bloom: galleryBloom });
+  });
+  controlPanel.querySelector<HTMLInputElement>('#g-spin')?.addEventListener('change', (e) => {
+    galleryAutoSpin = (e.target as HTMLInputElement).checked;
+    activeGallery?.setPostFx({ autoSpin: galleryAutoSpin });
+  });
+  controlPanel.querySelector<HTMLButtonElement>('#btn-glb-bench')?.addEventListener('click', async () => {
+    if (!activeGallery || glbBenchRunning) return;
+    glbBenchRunning = true;
+    renderGalleryPanel(activeGallery.getState());
+    lastGlbBench = await activeGallery.runGlbParseBenchmark();
+    glbBenchRunning = false;
+    renderGalleryPanel(activeGallery.getState());
+  });
+}
+
+async function enterGalleryMode(): Promise<void> {
+  cleanupActive();
+  telemetryPanel.classList.remove('compact-hidden');
+  engineStatusDot.className = 'status-dot';
+  activeEngineLabel.textContent = 'Ferrum 2.0 — Official Gallery';
+
+  activeGallery = await createOfficialGallery(host, galleryModel, (st) => {
+    renderGalleryPanel(st);
+  });
+  renderGalleryPanel(activeGallery.getState());
+}
+
+// ============================================================================
+// Mode 3: 100k Dynamic PBR Swarm Benchmark vs Three.js
 // ============================================================================
 
 async function startBenchmarkEngine(): Promise<void> {
   cleanupActive();
+  telemetryPanel.classList.remove('compact-hidden');
   const isThree = selectedEngine !== 'ferrum';
   engineStatusDot.className = isThree ? 'status-dot three' : 'status-dot';
   activeEngineLabel.textContent = 'Initializing...';
@@ -156,15 +506,10 @@ function renderBenchmarkPanel(statusMsg = ''): void {
       ? `
       <div class="divider"></div>
       <div>
-        <div class="section-heading">Measured Suite Results (${suiteResults[0].entityCount.toLocaleString()} entities)</div>
+        <div class="section-heading">Measured Suite (${suiteResults[0].entityCount.toLocaleString()} entities)</div>
         <table class="results-table">
           <thead>
-            <tr>
-              <th>Engine</th>
-              <th>FPS</th>
-              <th>CPU ms</th>
-              <th>P99 ms</th>
-            </tr>
+            <tr><th>Engine</th><th>FPS</th><th>CPU ms</th><th>P99 ms</th></tr>
           </thead>
           <tbody>
             ${suiteResults
@@ -178,9 +523,9 @@ function renderBenchmarkPanel(statusMsg = ''): void {
                     : null;
                 return `
                   <tr class="${r.engine === 'ferrum' ? 'ferrum-row' : ''}">
-                    <td>${r.label.replace('Three.js 0.188 ', 'Three ').replace('Ferrum 1.0 ', 'Ferrum ')}</td>
+                    <td>${r.label.replace('Three.js 0.188 ', 'Three ').replace('Ferrum 1.0 ', 'Ferrum ').replace('Ferrum 2.0 ', 'Ferrum ')}</td>
                     <td>${r.avgFps.toFixed(1)}</td>
-                    <td>${r.avgCpuMs.toFixed(2)}${cpuSpeedup && cpuSpeedup > 1.15 ? ` <span class="badge-win">${cpuSpeedup.toFixed(1)}x</span>` : ''}</td>
+                    <td>${r.avgCpuMs.toFixed(2)}${cpuSpeedup && cpuSpeedup > 1.15 ? ` <span class="badge-win">${cpuSpeedup.toFixed(1)}×</span>` : ''}</td>
                     <td>${r.p99FrameMs.toFixed(1)}</td>
                   </tr>`;
               })
@@ -240,9 +585,7 @@ function renderBenchmarkPanel(statusMsg = ''): void {
     btn.addEventListener('click', async () => {
       if (suiteRunning) return;
       selectedEngine = btn.dataset.engine as EngineChoice;
-      if (selectedEngine === 'three-webgl-oop' && selectedCount > 10_000) {
-        selectedCount = 10_000;
-      }
+      if (selectedEngine === 'three-webgl-oop' && selectedCount > 10_000) selectedCount = 10_000;
       renderBenchmarkPanel();
       await startBenchmarkEngine();
     });
@@ -252,22 +595,18 @@ function renderBenchmarkPanel(statusMsg = ''): void {
     btn.addEventListener('click', async () => {
       if (suiteRunning) return;
       selectedCount = Number(btn.dataset.count);
-      if (selectedEngine === 'three-webgl-oop' && selectedCount > 10_000) {
-        selectedEngine = 'ferrum';
-      }
+      if (selectedEngine === 'three-webgl-oop' && selectedCount > 10_000) selectedEngine = 'ferrum';
       renderBenchmarkPanel();
       await startBenchmarkEngine();
     });
   });
 
-  const chk = controlPanel.querySelector<HTMLInputElement>('#chk-shadows');
-  chk?.addEventListener('change', () => {
-    shadowsEnabled = chk.checked;
+  controlPanel.querySelector<HTMLInputElement>('#chk-shadows')?.addEventListener('change', (e) => {
+    shadowsEnabled = (e.target as HTMLInputElement).checked;
     activeRunner?.setShadows(shadowsEnabled);
   });
 
-  const btnSuite = controlPanel.querySelector<HTMLButtonElement>('#btn-run-suite');
-  btnSuite?.addEventListener('click', async () => {
+  controlPanel.querySelector<HTMLButtonElement>('#btn-run-suite')?.addEventListener('click', async () => {
     await triggerAutomatedSuite();
   });
 }
@@ -287,124 +626,30 @@ async function triggerAutomatedSuite(): Promise<TrialResult[]> {
 }
 
 // ============================================================================
-// Mode 2: GLB & PBR Studio
-// ============================================================================
-
-async function enterStudioMode(): Promise<void> {
-  cleanupActive();
-  engineStatusDot.className = 'status-dot';
-  activeEngineLabel.textContent = 'Ferrum 1.0 — GLB Studio';
-
-  let loadedText = 'Loading ferrum-foundry-core.glb...';
-  let pickText = 'Click any part of the GLB assembly to raycast-pick via Rust WASM.';
-  let autoSpin = true;
-  let glbBenchRunning = false;
-
-  const paintStudioPanel = () => {
-    const benchHtml = lastGlbBench
-      ? `
-      <div class="divider"></div>
-      <div>
-        <div class="section-heading">GLB Parse Speed (${lastGlbBench.fileSizeKB.toFixed(0)} KB / ${(lastGlbBench.triangleCount / 1000).toFixed(1)}k tris)</div>
-        <table class="results-table">
-          <thead><tr><th>Parser</th><th>Avg Time</th><th>Gain</th></tr></thead>
-          <tbody>
-            <tr class="ferrum-row">
-              <td>Ferrum Rust WASM</td>
-              <td>${lastGlbBench.ferrumWasmMs.toFixed(2)} ms</td>
-              <td><span class="badge-win">${lastGlbBench.speedup.toFixed(2)}x faster</span></td>
-            </tr>
-            <tr>
-              <td>Three.js GLTFLoader</td>
-              <td>${lastGlbBench.threeGltfMs.toFixed(2)} ms</td>
-              <td>1.00x</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>`
-      : '';
-
-    controlPanel.innerHTML = `
-      <div>
-        <div class="section-heading">Binary glTF 2.0 / PBR Pipeline</div>
-        <p class="section-desc">${loadedText}</p>
-      </div>
-      <div class="callout-box" id="studio-pick-info">${pickText}</div>
-      <div class="toggle-row">
-        <span>Animate Gimbal Hierarchy</span>
-        <input id="chk-spin" type="checkbox" ${autoSpin ? 'checked' : ''} />
-      </div>
-      <div class="toggle-row">
-        <span>Directional PCF Shadows</span>
-        <input id="chk-studio-shadows" type="checkbox" ${shadowsEnabled ? 'checked' : ''} />
-      </div>
-      <button id="btn-glb-bench" class="primary-action" ${glbBenchRunning ? 'disabled' : ''}>
-        ${glbBenchRunning ? 'Benchmarking GLB Parsers...' : 'Benchmark GLB Parse vs Three.js'}
-      </button>
-      ${benchHtml}
-    `;
-
-    controlPanel.querySelector<HTMLInputElement>('#chk-spin')?.addEventListener('change', (e) => {
-      autoSpin = (e.target as HTMLInputElement).checked;
-      activeStudio?.setAutoSpin(autoSpin);
-    });
-    controlPanel.querySelector<HTMLInputElement>('#chk-studio-shadows')?.addEventListener('change', (e) => {
-      shadowsEnabled = (e.target as HTMLInputElement).checked;
-      activeStudio?.setShadows(shadowsEnabled);
-    });
-    controlPanel.querySelector<HTMLButtonElement>('#btn-glb-bench')?.addEventListener('click', async () => {
-      if (!activeStudio || glbBenchRunning) return;
-      glbBenchRunning = true;
-      repaintStudioPanel = paintStudioPanel;
-  paintStudioPanel();
-      lastGlbBench = await activeStudio.runGlbParseBenchmark();
-      glbBenchRunning = false;
-      repaintStudioPanel = paintStudioPanel;
-  paintStudioPanel();
-    });
-  };
-
-  repaintStudioPanel = paintStudioPanel;
-  paintStudioPanel();
-  activeStudio = await createGlbStudio(
-    host,
-    (p) => {
-      pickText = p;
-      const el = document.getElementById('studio-pick-info');
-      if (el) el.textContent = p;
-    },
-    (summary) => {
-      loadedText = summary;
-      repaintStudioPanel = paintStudioPanel;
-  paintStudioPanel();
-    },
-  );
-}
-
-// ============================================================================
-// Mode 3: 1.0.0 Verification Suite
+// Mode 4: 2.0.0 Verification Suite (16 WebGPU Checks)
 // ============================================================================
 
 async function enterVerifyMode(): Promise<VerificationReport> {
   cleanupActive();
+  telemetryPanel.classList.remove('compact-hidden');
   engineStatusDot.className = 'status-dot';
-  activeEngineLabel.textContent = 'Ferrum 1.0 — Verification';
+  activeEngineLabel.textContent = 'Ferrum 2.0 — Verification';
 
   const liveChecks: VerificationReport['checks'] = [];
   const paintVerify = (finalReport?: VerificationReport) => {
     const banner = finalReport
       ? `<div class="callout-box" style="border-color:${finalReport.allPassed ? 'rgba(16,185,129,0.55)' : 'rgba(239,68,68,0.55)'};color:${finalReport.allPassed ? '#6ee7b7' : '#fca5a5'}">
-          ${finalReport.allPassed ? 'ALL CHECKS PASSED' : 'VERIFICATION FAILED'} — ${finalReport.passedCount}/${finalReport.totalCount} checks · ${finalReport.webgpuValidationErrors.length} WebGPU validation errors
+          ${finalReport.allPassed ? `ALL ${finalReport.totalCount} CHECKS PASSED` : 'VERIFICATION FAILED'} — ${finalReport.passedCount}/${finalReport.totalCount} · ${finalReport.webgpuValidationErrors.length} WebGPU errors
         </div>`
-      : `<div class="callout-box">Executing 1.0.0 production verification suite inside live WebGPU device...</div>`;
+      : `<div class="callout-box">Executing 2.0.0 production verification suite inside live WebGPU device…</div>`;
 
     controlPanel.innerHTML = `
       <div>
-        <div class="section-heading">Ferrum 1.0.0 Usability &amp; WebGPU Audit</div>
-        <p class="section-desc">Exercises every public API with GPUDevice validation error scopes active.</p>
+        <div class="section-heading">Ferrum 2.0.0 WebGPU &amp; Official GLB Audit</div>
+        <p class="section-desc">Validates Draco, animation, skinning, IBL, SSAO, Bloom, raycast &amp; 50k swarm under GPUDevice error scopes.</p>
       </div>
       ${banner}
-      <button id="btn-rerun-verify" class="primary-action">Re-run Verification Suite</button>
+      <button id="btn-rerun-verify" class="primary-action">Re-run 17-Point Suite</button>
       <div class="verify-list">
         ${liveChecks
           .map(
@@ -438,22 +683,26 @@ async function enterVerifyMode(): Promise<VerificationReport> {
 }
 
 // ============================================================================
-// Mode Switching & Inspection Hooks
+// Mode Switching & Automated E2E Hooks
 // ============================================================================
 
 async function switchMode(mode: AppMode): Promise<void> {
   currentMode = mode;
+  controlPanel.classList.toggle('tokyo-dock', mode === 'tokyo');
+  document.getElementById('tokyo-bench-drawer')?.remove();
   document.querySelectorAll<HTMLButtonElement>('.mode-tab').forEach((btn) => {
     const active = btn.dataset.mode === mode;
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-selected', String(active));
   });
 
-  if (mode === 'benchmark') {
+  if (mode === 'tokyo') {
+    await enterTokyoMode();
+  } else if (mode === 'gallery') {
+    await enterGalleryMode();
+  } else if (mode === 'benchmark') {
     renderBenchmarkPanel();
     await startBenchmarkEngine();
-  } else if (mode === 'studio') {
-    await enterStudioMode();
   } else {
     await enterVerifyMode();
   }
@@ -461,27 +710,57 @@ async function switchMode(mode: AppMode): Promise<void> {
 
 document.querySelectorAll<HTMLButtonElement>('.mode-tab').forEach((btn) => {
   btn.addEventListener('click', () => {
-    if (suiteRunning) return;
+    if (suiteRunning || tokyoBenchRunning) return;
     void switchMode(btn.dataset.mode as AppMode);
   });
 });
 
-// Expose deterministic inspection API for automated Chrome verification
 (window as unknown as Record<string, unknown>).__FERRUM_APP__ = {
   switchMode,
+  setTokyoConfig: async (blocks: TokyoBlockCount, view: TokyoViewMode) => {
+    tokyoBlocks = blocks;
+    tokyoView = view;
+    if (currentMode !== 'tokyo') {
+      await switchMode('tokyo');
+    } else if (activeTokyo) {
+      activeTokyo.setBlockCount(blocks);
+      activeTokyo.setViewMode(view);
+      telemetryPanel.classList.toggle('compact-hidden', view === 'split');
+      renderTokyoPanel();
+    }
+  },
+  runTokyoBenchmark: async (counts: TokyoBlockCount[] = [1, 4, 9, 16]) => {
+    if (currentMode !== 'tokyo') await switchMode('tokyo');
+    return await triggerTokyoBenchmark(counts);
+  },
+  selectGalleryModel: async (model: OfficialModelId, clip?: string, squad = 1) => {
+    galleryModel = model;
+    if (currentMode !== 'gallery') await switchMode('gallery');
+    else if (activeGallery) await activeGallery.selectModel(model);
+    if (activeGallery && model === 'robot') {
+      if (squad > 1) activeGallery.setSquadSize(squad);
+      if (clip) activeGallery.selectClip(clip);
+    }
+    return activeGallery?.getState() ?? null;
+  },
   setBenchmarkConfig: async (engine: EngineChoice, count: number, shadows = true) => {
     selectedEngine = engine;
     selectedCount = count;
     shadowsEnabled = shadows;
-    renderBenchmarkPanel();
-    await startBenchmarkEngine();
+    if (currentMode !== 'benchmark') {
+      await switchMode('benchmark');
+    } else {
+      renderBenchmarkPanel();
+      await startBenchmarkEngine();
+    }
   },
   runAutomatedSuite: triggerAutomatedSuite,
   runGlbParseBenchmark: async () => {
-    if (currentMode !== 'studio') await switchMode('studio');
-    if (!activeStudio) throw new Error('Studio not active');
-    lastGlbBench = await activeStudio.runGlbParseBenchmark();
-    repaintStudioPanel?.();
+    galleryModel = 'foundry';
+    if (currentMode !== 'gallery') await switchMode('gallery');
+    if (!activeGallery) throw new Error('Gallery not active');
+    lastGlbBench = await activeGallery.runGlbParseBenchmark();
+    renderGalleryPanel(activeGallery.getState());
     return lastGlbBench;
   },
   runVerificationSuite: async () => {
@@ -489,14 +768,18 @@ document.querySelectorAll<HTMLButtonElement>('.mode-tab').forEach((btn) => {
   },
   getState: () => ({
     currentMode,
+    tokyoStatus,
+    tokyoStats: activeTokyo?.getStats() ?? null,
+    tokyoBenchRows,
+    galleryState: activeGallery?.getState() ?? null,
     selectedEngine,
     selectedCount,
     shadowsEnabled,
-    liveStats: activeRunner?.getStats() ?? activeStudio?.getStats() ?? null,
+    liveStats: activeRunner?.getStats() ?? activeGallery?.getStats() ?? null,
     suiteResults,
     lastGlbBench,
     lastVerifyReport,
   }),
 };
 
-void switchMode('benchmark');
+void switchMode('tokyo');

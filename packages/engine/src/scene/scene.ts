@@ -4,7 +4,13 @@ import type { WebGPURenderer } from '../renderer/pipeline.js';
 import { BATCH_NONE, type WasmWorld, type WorldZeroCopyViews } from '../wasm/kernel.js';
 import { PerspectiveCamera, type CameraOptions } from './camera.js';
 import { EntityHandle } from './entity.js';
-import { loadGLBIntoScene, type LoadGLBOptions, type LoadedGLBResult } from './gltf.js';
+import {
+  GLBAsset,
+  loadGLBAssetIntoScene,
+  loadGLBIntoScene,
+  type LoadGLBOptions,
+  type LoadedGLBResult,
+} from './gltf.js';
 import { LightRig } from './lights.js';
 import { MaterialTable, type PBRMaterialDescriptor } from './material.js';
 
@@ -24,6 +30,8 @@ export interface SpawnOptions {
   parent?: EntityHandle;
   castShadow?: boolean;
   visible?: boolean;
+  /** Route entity into GPU skeletal-skinned pipeline (requires `mesh.skinned === true` and `world.setSkinOffset`). */
+  skinned?: boolean;
   name?: string;
 }
 
@@ -119,9 +127,13 @@ export class Scene {
           ? this.registerMaterial(options.material)
           : 0;
 
+    const mesh = this.renderer.meshes[meshId];
     const texGroup = this.materials.textureGroupOf(materialId);
-    const batchId = this.renderer.getOrCreateBatch(meshId, texGroup);
-    const bounds = this.renderer.meshes[meshId].bounds;
+    const alphaMode = this.materials.alphaModeOf(materialId);
+    const doubleSided = this.materials.isDoubleSided(materialId);
+    const skinned = Boolean(options.skinned && mesh.skinned);
+    const batchId = this.renderer.getOrCreateBatch(meshId, texGroup, alphaMode, doubleSided, skinned);
+    const bounds = mesh.bounds;
 
     const id = this.world.spawn(batchId, materialId, bounds[3]);
     if (bounds[0] !== 0 || bounds[1] !== 0 || bounds[2] !== 0) {
@@ -173,7 +185,9 @@ export class Scene {
     }
     const baseMatId = options.materialId ?? options.materialIds?.[0] ?? 0;
     const texGroup = this.materials.textureGroupOf(baseMatId);
-    const batchId = this.renderer.getOrCreateBatch(meshId, texGroup);
+    const alphaMode = this.materials.alphaModeOf(baseMatId);
+    const doubleSided = this.materials.isDoubleSided(baseMatId);
+    const batchId = this.renderer.getOrCreateBatch(meshId, texGroup, alphaMode, doubleSided, false);
     const radius = this.renderer.meshes[meshId].bounds[3];
 
     const ids = this.world.spawnBatch(count, batchId, baseMatId, radius);
@@ -211,7 +225,15 @@ export class Scene {
     this.world.stepWaveGrid(startSlot, count, timeSec);
   }
 
-  /** Loads and spawns a binary glTF 2.0 (`.glb`) asset via Ferrum's Rust WASM parser. */
+  /**
+   * Loads a binary glTF 2.0 (`.glb`) asset once into a reusable `GLBAsset` template
+   * that can be instantiated multiple times with shared GPU buffers, textures, and batching.
+   */
+  loadGLBAsset(source: string | URL | ArrayBuffer | Uint8Array): Promise<GLBAsset> {
+    return loadGLBAssetIntoScene(this, source);
+  }
+
+  /** Loads and immediately spawns one instance of a binary glTF 2.0 (`.glb`) asset. */
   loadGLB(
     source: string | URL | ArrayBuffer | Uint8Array,
     options?: LoadGLBOptions,

@@ -1,12 +1,15 @@
 import type { ColorRGB, ColorRGBA } from '../math/types.js';
+import { ALPHA_OPAQUE } from '../wasm/kernel.js';
 
-export const MATERIAL_FLOATS = 12; // 48 bytes = 3 x vec4f
+export const MATERIAL_FLOATS = 16; // 64 bytes = 4 x vec4f
 export const MATERIAL_STRIDE_BYTES = MATERIAL_FLOATS * 4;
 export const MAX_MATERIALS = 4096;
 
 export const MAT_TEX_BASE_COLOR = 1 << 0;
 export const MAT_TEX_NORMAL = 1 << 1;
 export const MAT_TEX_METALLIC_ROUGHNESS = 1 << 2;
+export const MAT_TEX_OCCLUSION = 1 << 3;
+export const MAT_TEX_EMISSIVE = 1 << 4;
 
 export interface PBRMaterialDescriptor {
   baseColor?: ColorRGBA;
@@ -15,20 +18,27 @@ export interface PBRMaterialDescriptor {
   emissive?: ColorRGB;
   normalScale?: number;
   aoStrength?: number;
-  /** Internal texture flags bitmask set by Scene when binding textures. */
+  /** `0 = OPAQUE`, `1 = MASK`, `2 = BLEND`. */
+  alphaMode?: number;
+  alphaCutoff?: number;
+  doubleSided?: boolean;
+  /** `0` for `TEXCOORD_0`, `1` for `TEXCOORD_1`. */
+  occlusionTexCoord?: number;
+  /** Bitmask of `MAT_TEX_*` flags. */
   texFlags?: number;
-  /** Optional texture set group id (0 = untextured mega-batch). */
+  /** Texture bind group id (0 = untextured fast-path). */
   textureGroupId?: number;
 }
 
 export class MaterialTable {
   private readonly buffer = new Float32Array(MAX_MATERIALS * MATERIAL_FLOATS);
   private readonly textureGroups = new Uint32Array(MAX_MATERIALS);
+  private readonly alphaModes = new Uint8Array(MAX_MATERIALS);
+  private readonly doubleSidedFlags = new Uint8Array(MAX_MATERIALS);
   private count = 0;
   dirty = true;
 
   constructor() {
-    // Material 0: crisp default PBR clay material
     this.register({
       baseColor: [0.85, 0.86, 0.89, 1.0],
       metallic: 0.08,
@@ -60,7 +70,7 @@ export class MaterialTable {
       this.buffer[o + 3] = desc.baseColor[3];
     }
     if (desc.metallic !== undefined) this.buffer[o + 4] = desc.metallic;
-    if (desc.roughness !== undefined) this.buffer[o + 5] = desc.roughness;
+    if (desc.roughness !== undefined) this.buffer[o + 5] = Math.max(0.04, desc.roughness);
     if (desc.texFlags !== undefined) this.buffer[o + 6] = desc.texFlags;
     if (desc.normalScale !== undefined) this.buffer[o + 7] = desc.normalScale;
     if (desc.emissive) {
@@ -69,6 +79,16 @@ export class MaterialTable {
       this.buffer[o + 10] = desc.emissive[2];
     }
     if (desc.aoStrength !== undefined) this.buffer[o + 11] = desc.aoStrength;
+    if (desc.alphaCutoff !== undefined) this.buffer[o + 12] = desc.alphaCutoff;
+    if (desc.occlusionTexCoord !== undefined) this.buffer[o + 13] = desc.occlusionTexCoord;
+    if (desc.doubleSided !== undefined) {
+      this.buffer[o + 14] = desc.doubleSided ? 1 : 0;
+      this.doubleSidedFlags[id] = desc.doubleSided ? 1 : 0;
+    }
+    if (desc.alphaMode !== undefined) {
+      this.buffer[o + 15] = desc.alphaMode;
+      this.alphaModes[id] = desc.alphaMode;
+    }
     if (desc.textureGroupId !== undefined) this.textureGroups[id] = desc.textureGroupId >>> 0;
     this.dirty = true;
   }
@@ -77,10 +97,21 @@ export class MaterialTable {
     return id >= 0 && id < this.count ? this.textureGroups[id] : 0;
   }
 
+  alphaModeOf(id: number): number {
+    return id >= 0 && id < this.count ? this.alphaModes[id] : ALPHA_OPAQUE;
+  }
+
+  isDoubleSided(id: number): boolean {
+    return id >= 0 && id < this.count ? this.doubleSidedFlags[id] !== 0 : false;
+  }
+
   private write(id: number, desc: PBRMaterialDescriptor): void {
     const o = id * MATERIAL_FLOATS;
     const bc = desc.baseColor ?? [1, 1, 1, 1];
     const em = desc.emissive ?? [0, 0, 0];
+    const alphaMode = desc.alphaMode ?? ALPHA_OPAQUE;
+    const doubleSided = desc.doubleSided ?? false;
+
     this.buffer[o] = bc[0];
     this.buffer[o + 1] = bc[1];
     this.buffer[o + 2] = bc[2];
@@ -93,7 +124,14 @@ export class MaterialTable {
     this.buffer[o + 9] = em[1];
     this.buffer[o + 10] = em[2];
     this.buffer[o + 11] = desc.aoStrength ?? 1.0;
+    this.buffer[o + 12] = desc.alphaCutoff ?? 0.5;
+    this.buffer[o + 13] = desc.occlusionTexCoord ?? 0;
+    this.buffer[o + 14] = doubleSided ? 1.0 : 0.0;
+    this.buffer[o + 15] = alphaMode;
+
     this.textureGroups[id] = (desc.textureGroupId ?? 0) >>> 0;
+    this.alphaModes[id] = alphaMode;
+    this.doubleSidedFlags[id] = doubleSided ? 1 : 0;
     this.dirty = true;
   }
 

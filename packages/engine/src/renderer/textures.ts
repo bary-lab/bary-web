@@ -1,3 +1,32 @@
+const MIPMAP_WGSL = /* wgsl */ `
+@group(0) @binding(0) var srcTex: texture_2d<f32>;
+@group(0) @binding(1) var srcSampler: sampler;
+
+struct VSOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_mip(@builtin(vertex_index) vid: u32) -> VSOut {
+  var p = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 3.0, -1.0),
+    vec2<f32>(-1.0,  3.0)
+  );
+  let pos = p[vid];
+  var out: VSOut;
+  out.pos = vec4<f32>(pos, 0.0, 1.0);
+  out.uv = vec2<f32>(pos.x * 0.5 + 0.5, 0.5 - pos.y * 0.5);
+  return out;
+}
+
+@fragment
+fn fs_mip(in: VSOut) -> @location(0) vec4<f32> {
+  return textureSample(srcTex, srcSampler, in.uv);
+}
+`;
+
 export interface TextureGroupBinding {
   id: number;
   bindGroup: GPUBindGroup;
@@ -8,7 +37,14 @@ export class TextureManager {
   readonly sampler: GPUSampler;
   readonly whiteTexture: GPUTexture;
   readonly flatNormalTexture: GPUTexture;
+  readonly blackTexture: GPUTexture;
   readonly groups: TextureGroupBinding[] = [];
+
+  private readonly mipSampler: GPUSampler;
+  private readonly mipLayout: GPUBindGroupLayout;
+  private readonly mipPipelines = new Map<GPUTextureFormat, GPURenderPipeline>();
+  private readonly mipModule: GPUShaderModule;
+  private readonly ownedTextures = new Set<GPUTexture>();
 
   constructor(
     private readonly device: GPUDevice,
@@ -20,29 +56,58 @@ export class TextureManager {
       mipmapFilter: 'linear',
       addressModeU: 'repeat',
       addressModeV: 'repeat',
-      maxAnisotropy: 4,
+      maxAnisotropy: 8,
     });
 
-    this.whiteTexture = this.createSolidTexture([255, 255, 255, 255]);
-    this.flatNormalTexture = this.createSolidTexture([128, 128, 255, 255]);
+    this.mipSampler = device.createSampler({
+      magFilter: 'linear',
+      minFilter: 'linear',
+    });
+    this.mipModule = device.createShaderModule({ code: MIPMAP_WGSL });
+    this.mipLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+      ],
+    });
 
-    // Group 0: default untextured PBR bind group shared by all untextured materials
+    this.whiteTexture = this.createSolidTexture([255, 255, 255, 255], 'rgba8unorm');
+    this.flatNormalTexture = this.createSolidTexture([128, 128, 255, 255], 'rgba8unorm');
+    this.blackTexture = this.createSolidTexture([0, 0, 0, 255], 'rgba8unorm');
+
+    // Group 0: default untextured bind group
     const defaultBG = device.createBindGroup({
       layout: groupLayout,
       entries: [
         { binding: 0, resource: this.whiteTexture.createView() },
         { binding: 1, resource: this.flatNormalTexture.createView() },
         { binding: 2, resource: this.whiteTexture.createView() },
-        { binding: 3, resource: this.sampler },
+        { binding: 3, resource: this.whiteTexture.createView() },
+        { binding: 4, resource: this.blackTexture.createView() },
+        { binding: 5, resource: this.sampler },
       ],
     });
     this.groups.push({ id: 0, bindGroup: defaultBG, textures: [] });
   }
 
-  private createSolidTexture(rgba: [number, number, number, number]): GPUTexture {
+  private getMipPipeline(format: GPUTextureFormat): GPURenderPipeline {
+    let pipe = this.mipPipelines.get(format);
+    if (!pipe) {
+      pipe = this.device.createRenderPipeline({
+        layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.mipLayout] }),
+        vertex: { module: this.mipModule, entryPoint: 'vs_mip' },
+        fragment: { module: this.mipModule, entryPoint: 'fs_mip', targets: [{ format }] },
+        primitive: { topology: 'triangle-list' },
+      });
+      this.mipPipelines.set(format, pipe);
+    }
+    return pipe;
+  }
+
+  private createSolidTexture(rgba: [number, number, number, number], format: GPUTextureFormat): GPUTexture {
     const tex = this.device.createTexture({
       size: [1, 1, 1],
-      format: 'rgba8unorm',
+      format,
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     });
     this.device.queue.writeTexture(
@@ -54,13 +119,27 @@ export class TextureManager {
     return tex;
   }
 
-  async createTextureFromBytes(bytes: Uint8Array<ArrayBuffer>, mimeType: string): Promise<GPUTexture> {
+  /**
+   * Decodes PNG/JPEG/WebP bytes via `createImageBitmap`, uploads to GPU with full mipmap chain.
+   * Uses `rgba8unorm-srgb` for color textures (albedo/emissive) and `rgba8unorm` for linear data
+   * textures (normal, metallicRoughness, occlusion).
+   */
+  async createTextureFromBytes(
+    bytes: Uint8Array<ArrayBuffer>,
+    mimeType: string,
+    srgb = false,
+  ): Promise<GPUTexture> {
     const blob = new Blob([bytes], { type: mimeType || 'image/png' });
-    const bitmap = await createImageBitmap(blob);
+    const bitmap = await createImageBitmap(blob, { colorSpaceConversion: 'none' });
     try {
+      const w = bitmap.width;
+      const h = bitmap.height;
+      const mipLevelCount = Math.floor(Math.log2(Math.max(w, h))) + 1;
+      const format: GPUTextureFormat = srgb ? 'rgba8unorm-srgb' : 'rgba8unorm';
       const tex = this.device.createTexture({
-        size: [bitmap.width, bitmap.height, 1],
-        format: 'rgba8unorm',
+        size: [w, h, 1],
+        mipLevelCount,
+        format,
         usage:
           GPUTextureUsage.TEXTURE_BINDING |
           GPUTextureUsage.COPY_DST |
@@ -68,9 +147,39 @@ export class TextureManager {
       });
       this.device.queue.copyExternalImageToTexture(
         { source: bitmap },
-        { texture: tex },
-        [bitmap.width, bitmap.height],
+        { texture: tex, mipLevel: 0 },
+        [w, h],
       );
+
+      if (mipLevelCount > 1) {
+        const pipe = this.getMipPipeline(format);
+        const enc = this.device.createCommandEncoder();
+        for (let level = 1; level < mipLevelCount; level++) {
+          const bg = this.device.createBindGroup({
+            layout: this.mipLayout,
+            entries: [
+              { binding: 0, resource: tex.createView({ baseMipLevel: level - 1, mipLevelCount: 1 }) },
+              { binding: 1, resource: this.mipSampler },
+            ],
+          });
+          const pass = enc.beginRenderPass({
+            colorAttachments: [
+              {
+                view: tex.createView({ baseMipLevel: level, mipLevelCount: 1 }),
+                loadOp: 'clear',
+                storeOp: 'store',
+              },
+            ],
+          });
+          pass.setPipeline(pipe);
+          pass.setBindGroup(0, bg);
+          pass.draw(3);
+          pass.end();
+        }
+        this.device.queue.submit([enc.finish()]);
+      }
+
+      this.ownedTextures.add(tex);
       return tex;
     } finally {
       bitmap.close();
@@ -81,12 +190,16 @@ export class TextureManager {
     baseColor?: GPUTexture;
     normal?: GPUTexture;
     metallicRoughness?: GPUTexture;
+    occlusion?: GPUTexture;
+    emissive?: GPUTexture;
   }): number {
     const id = this.groups.length;
-    const owned: GPUTexture[] = [];
-    if (textures.baseColor) owned.push(textures.baseColor);
-    if (textures.normal) owned.push(textures.normal);
-    if (textures.metallicRoughness) owned.push(textures.metallicRoughness);
+    const refs: GPUTexture[] = [];
+    if (textures.baseColor) refs.push(textures.baseColor);
+    if (textures.normal) refs.push(textures.normal);
+    if (textures.metallicRoughness) refs.push(textures.metallicRoughness);
+    if (textures.occlusion) refs.push(textures.occlusion);
+    if (textures.emissive) refs.push(textures.emissive);
 
     const bindGroup = this.device.createBindGroup({
       layout: this.groupLayout,
@@ -94,24 +207,22 @@ export class TextureManager {
         { binding: 0, resource: (textures.baseColor ?? this.whiteTexture).createView() },
         { binding: 1, resource: (textures.normal ?? this.flatNormalTexture).createView() },
         { binding: 2, resource: (textures.metallicRoughness ?? this.whiteTexture).createView() },
-        { binding: 3, resource: this.sampler },
+        { binding: 3, resource: (textures.occlusion ?? this.whiteTexture).createView() },
+        { binding: 4, resource: (textures.emissive ?? this.blackTexture).createView() },
+        { binding: 5, resource: this.sampler },
       ],
     });
-    this.groups.push({ id, bindGroup, textures: owned });
+    this.groups.push({ id, bindGroup, textures: refs });
     return id;
   }
 
   dispose(): void {
-    const seen = new Set<GPUTexture>();
-    for (const g of this.groups) {
-      for (const t of g.textures) {
-        if (!seen.has(t)) {
-          seen.add(t);
-          t.destroy();
-        }
-      }
+    for (const t of this.ownedTextures) {
+      t.destroy();
     }
+    this.ownedTextures.clear();
     this.whiteTexture.destroy();
     this.flatNormalTexture.destroy();
+    this.blackTexture.destroy();
   }
 }

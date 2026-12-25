@@ -43,7 +43,7 @@ pub fn raycast_nearest(world: &World, ray: Ray) -> Option<RaycastHit> {
         if let Some(t) = norm_ray.intersect_sphere(sphere) {
             if t < best_t {
                 best_t = t;
-                best_entity = EntityId(world.instance_meta[p4 + 3]);
+                best_entity = EntityId::new(s as u32, world.generations[s]);
             }
         }
     }

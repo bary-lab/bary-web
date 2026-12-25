@@ -3,7 +3,12 @@ import type { BoundingSphereTuple, ColorRGB, ColorRGBA, QuatTuple, Vec3Tuple } f
 
 export const ENTITY_NONE = 0xffff_ffff;
 export const BATCH_NONE = 0xffff_ffff;
+export const SKIN_NONE = 0xffff_ffff;
 export const CHUNK_SIZE = 256;
+
+export const ALPHA_OPAQUE = 0;
+export const ALPHA_MASK = 1;
+export const ALPHA_BLEND = 2;
 
 export interface FerrumWasmExports extends WebAssembly.Exports {
   memory: WebAssembly.Memory;
@@ -32,6 +37,7 @@ export interface FerrumWasmExports extends WebAssembly.Exports {
   world_set_batch(ptr: number, entityId: number, batchId: number): number;
   world_set_visible(ptr: number, entityId: number, visible: number): number;
   world_set_cast_shadow(ptr: number, entityId: number, cast: number): number;
+  world_set_skin_offset(ptr: number, entityId: number, skinOffset: number): number;
   world_set_parent(ptr: number, childId: number, parentId: number): number;
   world_mark_slot_dirty(ptr: number, slot: number): void;
   world_mark_all_dirty(ptr: number): void;
@@ -64,18 +70,50 @@ export interface FerrumWasmExports extends WebAssembly.Exports {
     outF32Ptr: number,
   ): number;
 
+  anim_create(): number;
+  anim_destroy(ptr: number): void;
+  anim_add_instance(animPtr: number, clipId: number, nodeEntitiesPtr: number, nodeCount: number): number;
+  anim_set_clip(animPtr: number, instId: number, clipId: number, resetTime: number): void;
+  anim_set_time(animPtr: number, instId: number, time: number): void;
+  anim_set_speed(animPtr: number, instId: number, speed: number): void;
+  anim_set_playing(animPtr: number, instId: number, playing: number): void;
+  anim_remove_instance(animPtr: number, instId: number): void;
+  anim_add_skin_instance(
+    animPtr: number,
+    defId: number,
+    meshEntity: number,
+    jointEntitiesPtr: number,
+    jointCount: number,
+    outGpuOffsetPtr: number,
+  ): number;
+  anim_remove_skin_instance(animPtr: number, skinInstId: number): void;
+  anim_step_animations(animPtr: number, worldPtr: number, dt: number): void;
+  anim_step_skins(animPtr: number, worldPtr: number): void;
+  anim_joint_matrices_ptr(animPtr: number): number;
+  anim_total_joints(animPtr: number): number;
+
   glb_parse(dataPtr: number, dataLen: number): number;
   glb_free(ptr: number): void;
+  glb_register_animations(glbPtr: number, animPtr: number, outClipIdsPtr: number): number;
+  glb_register_skins(glbPtr: number, animPtr: number, outDefIdsPtr: number): number;
   glb_primitive_count(ptr: number): number;
   glb_primitive_vertices_ptr(ptr: number, idx: number): number;
   glb_primitive_vertices_len(ptr: number, idx: number): number;
   glb_primitive_indices_ptr(ptr: number, idx: number): number;
   glb_primitive_indices_len(ptr: number, idx: number): number;
+  glb_primitive_skin_joints_ptr(ptr: number, idx: number): number;
+  glb_primitive_skin_joints_len(ptr: number, idx: number): number;
+  glb_primitive_skin_weights_ptr(ptr: number, idx: number): number;
+  glb_primitive_skin_weights_len(ptr: number, idx: number): number;
+  glb_primitive_is_draco(ptr: number, idx: number): number;
+  glb_primitive_draco_data_ptr(ptr: number, idx: number): number;
+  glb_primitive_draco_data_len(ptr: number, idx: number): number;
+  glb_primitive_draco_copy_attrs(ptr: number, idx: number, outI32Ptr: number): void;
   glb_primitive_bounds_ptr(ptr: number, idx: number): number;
   glb_primitive_material_index(ptr: number, idx: number): number;
   glb_material_count(ptr: number): number;
   glb_material_copy_f32(ptr: number, idx: number, outPtr: number): void;
-  glb_material_copy_images(ptr: number, idx: number, outPtr: number): void;
+  glb_material_copy_i32(ptr: number, idx: number, outPtr: number): void;
   glb_image_count(ptr: number): number;
   glb_image_data_ptr(ptr: number, idx: number): number;
   glb_image_data_len(ptr: number, idx: number): number;
@@ -83,6 +121,13 @@ export interface FerrumWasmExports extends WebAssembly.Exports {
   glb_image_mime_len(ptr: number, idx: number): number;
   glb_node_count(ptr: number): number;
   glb_node_copy_meta(ptr: number, idx: number, outI32Ptr: number, outF32Ptr: number): void;
+  glb_animation_count(ptr: number): number;
+  glb_animation_name_ptr(ptr: number, idx: number): number;
+  glb_animation_name_len(ptr: number, idx: number): number;
+  glb_animation_duration(ptr: number, idx: number): number;
+  glb_skin_count(ptr: number): number;
+  glb_skin_joints_ptr(ptr: number, idx: number): number;
+  glb_skin_joints_len(ptr: number, idx: number): number;
 }
 
 export interface RaycastResult {
@@ -91,11 +136,25 @@ export interface RaycastResult {
   point: Vec3Tuple;
 }
 
+export interface ParsedDracoInfo {
+  compressedBytes: Uint8Array<ArrayBuffer>;
+  attrPosition: number;
+  attrNormal: number;
+  attrUv0: number;
+  attrUv1: number;
+  attrTangent: number;
+  attrJoints: number;
+  attrWeights: number;
+}
+
 export interface ParsedGlbPrimitive {
   vertices: Float32Array;
   indices: Uint32Array;
+  skinJoints: Uint16Array;
+  skinWeights: Float32Array;
   bounds: BoundingSphereTuple;
   materialIndex: number;
+  draco: ParsedDracoInfo | null;
 }
 
 export interface ParsedGlbMaterial {
@@ -103,9 +162,16 @@ export interface ParsedGlbMaterial {
   metallic: number;
   roughness: number;
   emissive: ColorRGB;
+  alphaMode: number;
+  alphaCutoff: number;
+  doubleSided: boolean;
+  occlusionStrength: number;
+  occlusionTexCoord: number;
   baseColorImage: number;
   normalImage: number;
   metallicRoughnessImage: number;
+  occlusionImage: number;
+  emissiveImage: number;
 }
 
 export interface ParsedGlbImage {
@@ -117,9 +183,21 @@ export interface ParsedGlbNode {
   parent: number;
   primitiveStart: number;
   primitiveCount: number;
+  skinIndex: number;
   translation: Vec3Tuple;
   rotation: QuatTuple;
   scale: Vec3Tuple;
+}
+
+export interface ParsedGlbAnimation {
+  clipId: number;
+  name: string;
+  duration: number;
+}
+
+export interface ParsedGlbSkin {
+  defId: number;
+  joints: Uint32Array;
 }
 
 export interface ParsedGlbAsset {
@@ -127,30 +205,26 @@ export interface ParsedGlbAsset {
   materials: ParsedGlbMaterial[];
   images: ParsedGlbImage[];
   nodes: ParsedGlbNode[];
+  animations: ParsedGlbAnimation[];
+  skins: ParsedGlbSkin[];
 }
 
 export interface WorldZeroCopyViews {
-  /** Stride 4 floats per slot: `[x, y, z, 0]`. Call `markAllDirty()` or `markSlotDirty(slot)` after mutating. */
   positions: Float32Array;
-  /** Stride 4 floats per slot: `[qx, qy, qz, qw]`. */
   rotations: Float32Array;
-  /** Stride 4 floats per slot: `[sx, sy, sz, 1]`. */
   scales: Float32Array;
-  /** Stride 16 floats per slot: column-major GPU `mat4x4f`. Read-only snapshot of current frame. */
   worldMatrices: Float32Array;
-  /** Stride 4 floats per slot: `[cx, cy, cz, radius]`. */
   worldBounds: Float32Array;
-  /** Stride 4 u32 per slot: `[batchId, materialId, flags, entityId]`. */
   instanceMeta: Uint32Array;
 }
 
 /**
  * Guards zero-copy TypedArray views against `WebAssembly.Memory.grow()` buffer detachment.
- * Every access automatically refreshes views whenever `memory.buffer` identity changes.
  */
 export class WasmMemoryGuard {
   private lastBuffer: ArrayBuffer;
   private u8View: Uint8Array;
+  private u16View: Uint16Array;
   private f32View: Float32Array;
   private u32View: Uint32Array;
   private i32View: Int32Array;
@@ -158,6 +232,7 @@ export class WasmMemoryGuard {
   constructor(private readonly memory: WebAssembly.Memory) {
     this.lastBuffer = memory.buffer;
     this.u8View = new Uint8Array(this.lastBuffer);
+    this.u16View = new Uint16Array(this.lastBuffer);
     this.f32View = new Float32Array(this.lastBuffer);
     this.u32View = new Uint32Array(this.lastBuffer);
     this.i32View = new Int32Array(this.lastBuffer);
@@ -168,36 +243,19 @@ export class WasmMemoryGuard {
     if (buf !== this.lastBuffer) {
       this.lastBuffer = buf;
       this.u8View = new Uint8Array(buf);
+      this.u16View = new Uint16Array(buf);
       this.f32View = new Float32Array(buf);
       this.u32View = new Uint32Array(buf);
       this.i32View = new Int32Array(buf);
     }
   }
 
-  get buffer(): ArrayBuffer {
-    this.sync();
-    return this.lastBuffer;
-  }
-
-  get u8(): Uint8Array {
-    this.sync();
-    return this.u8View;
-  }
-
-  get f32(): Float32Array {
-    this.sync();
-    return this.f32View;
-  }
-
-  get u32(): Uint32Array {
-    this.sync();
-    return this.u32View;
-  }
-
-  get i32(): Int32Array {
-    this.sync();
-    return this.i32View;
-  }
+  get buffer(): ArrayBuffer { this.sync(); return this.lastBuffer; }
+  get u8(): Uint8Array { this.sync(); return this.u8View; }
+  get u16(): Uint16Array { this.sync(); return this.u16View; }
+  get f32(): Float32Array { this.sync(); return this.f32View; }
+  get u32(): Uint32Array { this.sync(); return this.u32View; }
+  get i32(): Int32Array { this.sync(); return this.i32View; }
 
   sliceF32(bytePtr: number, floatCount: number): Float32Array {
     this.sync();
@@ -210,14 +268,21 @@ export class WasmMemoryGuard {
     const start = bytePtr >>> 2;
     return this.u32View.subarray(start, start + u32Count);
   }
+
+  sliceU16(bytePtr: number, u16Count: number): Uint16Array {
+    this.sync();
+    const start = bytePtr >>> 1;
+    return this.u16View.subarray(start, start + u16Count);
+  }
 }
 
 export class WasmWorld {
   readonly exports: FerrumWasmExports;
   readonly guard: WasmMemoryGuard;
   private ptr: number;
+  private animPtr: number;
   private readonly scratchPtr: number;
-  private readonly scratchBytes = 128;
+  private readonly scratchBytes = 256;
   private disposed = false;
 
   constructor(module: WebAssembly.Module, initialCapacity = 1024) {
@@ -225,6 +290,7 @@ export class WasmWorld {
     this.exports = instance.exports as FerrumWasmExports;
     this.guard = new WasmMemoryGuard(this.exports.memory);
     this.ptr = this.exports.world_create(initialCapacity);
+    this.animPtr = this.exports.anim_create();
     this.scratchPtr = this.exports.ferrum_alloc(this.scratchBytes);
   }
 
@@ -234,35 +300,14 @@ export class WasmWorld {
     }
   }
 
-  get activeCount(): number {
-    this.assertAlive();
-    return this.exports.world_active_count(this.ptr) >>> 0;
-  }
+  get activeCount(): number { this.assertAlive(); return this.exports.world_active_count(this.ptr) >>> 0; }
+  get maxSlot(): number { this.assertAlive(); return this.exports.world_max_slot(this.ptr) >>> 0; }
+  get capacity(): number { this.assertAlive(); return this.exports.world_capacity(this.ptr) >>> 0; }
+  get dirtyChunkCount(): number { this.assertAlive(); return this.exports.world_dirty_chunk_count(this.ptr) >>> 0; }
+  get metaDirty(): boolean { this.assertAlive(); return this.exports.world_meta_dirty(this.ptr) !== 0; }
+  get totalJoints(): number { this.assertAlive(); return this.exports.anim_total_joints(this.animPtr) >>> 0; }
 
-  get maxSlot(): number {
-    this.assertAlive();
-    return this.exports.world_max_slot(this.ptr) >>> 0;
-  }
-
-  get capacity(): number {
-    this.assertAlive();
-    return this.exports.world_capacity(this.ptr) >>> 0;
-  }
-
-  get dirtyChunkCount(): number {
-    this.assertAlive();
-    return this.exports.world_dirty_chunk_count(this.ptr) >>> 0;
-  }
-
-  get metaDirty(): boolean {
-    this.assertAlive();
-    return this.exports.world_meta_dirty(this.ptr) !== 0;
-  }
-
-  clearMetaDirty(): void {
-    this.assertAlive();
-    this.exports.world_clear_meta_dirty(this.ptr);
-  }
+  clearMetaDirty(): void { this.assertAlive(); this.exports.world_clear_meta_dirty(this.ptr); }
 
   spawn(batchId: number, materialId: number, localRadius = 1.0): number {
     this.assertAlive();
@@ -276,15 +321,9 @@ export class WasmWorld {
     const outPtr = this.exports.ferrum_alloc(bytes);
     try {
       const spawned = this.exports.world_spawn_batch(
-        this.ptr,
-        count >>> 0,
-        batchId >>> 0,
-        materialId >>> 0,
-        localRadius,
-        outPtr,
+        this.ptr, count >>> 0, batchId >>> 0, materialId >>> 0, localRadius, outPtr,
       ) >>> 0;
-      const view = this.guard.sliceU32(outPtr, spawned);
-      return new Uint32Array(view);
+      return new Uint32Array(this.guard.sliceU32(outPtr, spawned));
     } finally {
       this.exports.ferrum_dealloc(outPtr, bytes);
     }
@@ -345,29 +384,116 @@ export class WasmWorld {
     return this.exports.world_set_cast_shadow(this.ptr, entityId >>> 0, castShadow ? 1 : 0) !== 0;
   }
 
+  setSkinOffset(entityId: number, skinOffset: number): boolean {
+    this.assertAlive();
+    return this.exports.world_set_skin_offset(this.ptr, entityId >>> 0, skinOffset >>> 0) !== 0;
+  }
+
   setParent(childId: number, parentId: number): boolean {
     this.assertAlive();
     return this.exports.world_set_parent(this.ptr, childId >>> 0, parentId >>> 0) !== 0;
   }
 
-  markSlotDirty(slot: number): void {
-    this.assertAlive();
-    this.exports.world_mark_slot_dirty(this.ptr, slot >>> 0);
-  }
-
-  markAllDirty(): void {
-    this.assertAlive();
-    this.exports.world_mark_all_dirty(this.ptr);
-  }
-
-  clearDirtyChunks(): void {
-    this.assertAlive();
-    this.exports.world_clear_dirty_chunks(this.ptr);
-  }
+  markSlotDirty(slot: number): void { this.assertAlive(); this.exports.world_mark_slot_dirty(this.ptr, slot >>> 0); }
+  markAllDirty(): void { this.assertAlive(); this.exports.world_mark_all_dirty(this.ptr); }
+  clearDirtyChunks(): void { this.assertAlive(); this.exports.world_clear_dirty_chunks(this.ptr); }
 
   step(): number {
     this.assertAlive();
     return this.exports.world_step(this.ptr) >>> 0;
+  }
+
+  stepAnimations(dtSec: number): void {
+    this.assertAlive();
+    this.exports.anim_step_animations(this.animPtr, this.ptr, dtSec);
+  }
+
+  stepSkins(): void {
+    this.assertAlive();
+    if (this.exports.anim_total_joints(this.animPtr) > 0) {
+      this.exports.anim_step_skins(this.animPtr, this.ptr);
+    }
+  }
+
+  addAnimationInstance(clipId: number, nodeEntityIds: Uint32Array | number[]): number {
+    this.assertAlive();
+    const len = nodeEntityIds.length;
+    const bytes = Math.max(4, len * 4);
+    const bufPtr = this.exports.ferrum_alloc(bytes);
+    try {
+      const dst = this.guard.sliceU32(bufPtr, len);
+      for (let i = 0; i < len; i++) dst[i] = nodeEntityIds[i] >>> 0;
+      return this.exports.anim_add_instance(this.animPtr, clipId >>> 0, bufPtr, len >>> 0) >>> 0;
+    } finally {
+      this.exports.ferrum_dealloc(bufPtr, bytes);
+    }
+  }
+
+  setAnimationClip(instId: number, clipId: number, resetTime = true): void {
+    this.assertAlive();
+    this.exports.anim_set_clip(this.animPtr, instId >>> 0, clipId >>> 0, resetTime ? 1 : 0);
+  }
+
+  setAnimationTime(instId: number, timeSec: number): void {
+    this.assertAlive();
+    this.exports.anim_set_time(this.animPtr, instId >>> 0, timeSec);
+  }
+
+  setAnimationSpeed(instId: number, speed: number): void {
+    this.assertAlive();
+    this.exports.anim_set_speed(this.animPtr, instId >>> 0, speed);
+  }
+
+  setAnimationPlaying(instId: number, playing: boolean): void {
+    this.assertAlive();
+    this.exports.anim_set_playing(this.animPtr, instId >>> 0, playing ? 1 : 0);
+  }
+
+  removeAnimationInstance(instId: number): void {
+    if (!this.disposed && this.animPtr !== 0) {
+      this.exports.anim_remove_instance(this.animPtr, instId >>> 0);
+    }
+  }
+
+  addSkinInstance(
+    defId: number,
+    meshEntityId: number,
+    jointEntityIds: Uint32Array | number[],
+  ): { skinInstId: number; gpuOffset: number } {
+    this.assertAlive();
+    const len = jointEntityIds.length;
+    const bytes = Math.max(4, len * 4);
+    const bufPtr = this.exports.ferrum_alloc(bytes);
+    try {
+      const dst = this.guard.sliceU32(bufPtr, len);
+      for (let i = 0; i < len; i++) dst[i] = jointEntityIds[i] >>> 0;
+      const skinInstId = this.exports.anim_add_skin_instance(
+        this.animPtr,
+        defId >>> 0,
+        meshEntityId >>> 0,
+        bufPtr,
+        len >>> 0,
+        this.scratchPtr,
+      ) >>> 0;
+      const gpuOffset = this.guard.sliceU32(this.scratchPtr, 1)[0] >>> 0;
+      return { skinInstId, gpuOffset };
+    } finally {
+      this.exports.ferrum_dealloc(bufPtr, bytes);
+    }
+  }
+
+  removeSkinInstance(skinInstId: number): void {
+    if (!this.disposed && this.animPtr !== 0) {
+      this.exports.anim_remove_skin_instance(this.animPtr, skinInstId >>> 0);
+    }
+  }
+
+  jointMatricesView(): Float32Array {
+    this.assertAlive();
+    const total = this.exports.anim_total_joints(this.animPtr) >>> 0;
+    if (total === 0) return new Float32Array(0);
+    const ptr = this.exports.anim_joint_matrices_ptr(this.animPtr) >>> 0;
+    return this.guard.sliceF32(ptr, total * 16);
   }
 
   stepOrbitalSwarm(startSlot: number, count: number, time: number, dt: number): void {
@@ -445,7 +571,7 @@ export class WasmWorld {
     };
   }
 
-  parseGLB(bytes: Uint8Array): ParsedGlbAsset {
+  parseGLB(bytes: Uint8Array, registerAnimationsAndSkins = true): ParsedGlbAsset {
     this.assertAlive();
     if (bytes.byteLength < 20) {
       throw new FerrumAssetError('GLB_PARSE_FAILED', 'GLB buffer is smaller than 20-byte header.');
@@ -464,23 +590,62 @@ export class WasmWorld {
     }
 
     try {
+      const decoder = new TextDecoder();
       const primCount = this.exports.glb_primitive_count(glbPtr) >>> 0;
       const primitives: ParsedGlbPrimitive[] = [];
-      for (let i = 0; i < primCount; i++) {
-        const vPtr = this.exports.glb_primitive_vertices_ptr(glbPtr, i) >>> 0;
-        const vLen = this.exports.glb_primitive_vertices_len(glbPtr, i) >>> 0;
-        const iPtr = this.exports.glb_primitive_indices_ptr(glbPtr, i) >>> 0;
-        const iLen = this.exports.glb_primitive_indices_len(glbPtr, i) >>> 0;
-        const bPtr = this.exports.glb_primitive_bounds_ptr(glbPtr, i) >>> 0;
-        const matIdx = this.exports.glb_primitive_material_index(glbPtr, i) | 0;
+      const attrScratch = this.scratchPtr;
 
-        const bView = this.guard.sliceF32(bPtr, 4);
-        primitives.push({
-          vertices: new Float32Array(this.guard.sliceF32(vPtr, vLen)),
-          indices: new Uint32Array(this.guard.sliceU32(iPtr, iLen)),
-          bounds: [bView[0], bView[1], bView[2], bView[3]],
-          materialIndex: matIdx,
-        });
+      for (let i = 0; i < primCount; i++) {
+        const matIdx = this.exports.glb_primitive_material_index(glbPtr, i) | 0;
+        const isDraco = this.exports.glb_primitive_is_draco(glbPtr, i) !== 0;
+
+        if (isDraco) {
+          const dPtr = this.exports.glb_primitive_draco_data_ptr(glbPtr, i) >>> 0;
+          const dLen = this.exports.glb_primitive_draco_data_len(glbPtr, i) >>> 0;
+          const copy = new Uint8Array(new ArrayBuffer(dLen));
+          copy.set(this.guard.u8.subarray(dPtr, dPtr + dLen));
+          this.exports.glb_primitive_draco_copy_attrs(glbPtr, i, attrScratch);
+          const a = this.guard.i32.subarray(attrScratch >>> 2, (attrScratch >>> 2) + 7);
+          primitives.push({
+            vertices: new Float32Array(0),
+            indices: new Uint32Array(0),
+            skinJoints: new Uint16Array(0),
+            skinWeights: new Float32Array(0),
+            bounds: [0, 0, 0, 1],
+            materialIndex: matIdx,
+            draco: {
+              compressedBytes: copy,
+              attrPosition: a[0],
+              attrNormal: a[1],
+              attrUv0: a[2],
+              attrUv1: a[3],
+              attrTangent: a[4],
+              attrJoints: a[5],
+              attrWeights: a[6],
+            },
+          });
+        } else {
+          const vPtr = this.exports.glb_primitive_vertices_ptr(glbPtr, i) >>> 0;
+          const vLen = this.exports.glb_primitive_vertices_len(glbPtr, i) >>> 0;
+          const iPtr = this.exports.glb_primitive_indices_ptr(glbPtr, i) >>> 0;
+          const iLen = this.exports.glb_primitive_indices_len(glbPtr, i) >>> 0;
+          const sjPtr = this.exports.glb_primitive_skin_joints_ptr(glbPtr, i) >>> 0;
+          const sjLen = this.exports.glb_primitive_skin_joints_len(glbPtr, i) >>> 0;
+          const swPtr = this.exports.glb_primitive_skin_weights_ptr(glbPtr, i) >>> 0;
+          const swLen = this.exports.glb_primitive_skin_weights_len(glbPtr, i) >>> 0;
+          const bPtr = this.exports.glb_primitive_bounds_ptr(glbPtr, i) >>> 0;
+          const bView = this.guard.sliceF32(bPtr, 4);
+
+          primitives.push({
+            vertices: new Float32Array(this.guard.sliceF32(vPtr, vLen)),
+            indices: new Uint32Array(this.guard.sliceU32(iPtr, iLen)),
+            skinJoints: sjLen > 0 ? new Uint16Array(this.guard.sliceU16(sjPtr, sjLen)) : new Uint16Array(0),
+            skinWeights: swLen > 0 ? new Float32Array(this.guard.sliceF32(swPtr, swLen)) : new Float32Array(0),
+            bounds: [bView[0], bView[1], bView[2], bView[3]],
+            materialIndex: matIdx,
+            draco: null,
+          });
+        }
       }
 
       const matCount = this.exports.glb_material_count(glbPtr) >>> 0;
@@ -489,23 +654,29 @@ export class WasmWorld {
       const i32Out = this.scratchPtr + 64;
       for (let i = 0; i < matCount; i++) {
         this.exports.glb_material_copy_f32(glbPtr, i, f32Out);
-        this.exports.glb_material_copy_images(glbPtr, i, i32Out);
-        const f = this.guard.sliceF32(f32Out, 9);
-        const im = this.guard.i32.subarray(i32Out >>> 2, (i32Out >>> 2) + 3);
+        this.exports.glb_material_copy_i32(glbPtr, i, i32Out);
+        const f = this.guard.sliceF32(f32Out, 12);
+        const im = this.guard.i32.subarray(i32Out >>> 2, (i32Out >>> 2) + 7);
         materials.push({
           baseColor: [f[0], f[1], f[2], f[3]],
           metallic: f[4],
           roughness: f[5],
           emissive: [f[6], f[7], f[8]],
+          alphaCutoff: f[9],
+          occlusionStrength: f[10],
+          doubleSided: f[11] > 0.5,
           baseColorImage: im[0],
           normalImage: im[1],
           metallicRoughnessImage: im[2],
+          occlusionImage: im[3],
+          emissiveImage: im[4],
+          alphaMode: im[5],
+          occlusionTexCoord: im[6],
         });
       }
 
       const imgCount = this.exports.glb_image_count(glbPtr) >>> 0;
       const images: ParsedGlbImage[] = [];
-      const decoder = new TextDecoder();
       for (let i = 0; i < imgCount; i++) {
         const dPtr = this.exports.glb_image_data_ptr(glbPtr, i) >>> 0;
         const dLen = this.exports.glb_image_data_len(glbPtr, i) >>> 0;
@@ -521,19 +692,67 @@ export class WasmWorld {
       const nodes: ParsedGlbNode[] = [];
       for (let i = 0; i < nodeCount; i++) {
         this.exports.glb_node_copy_meta(glbPtr, i, i32Out, f32Out);
-        const ni = this.guard.i32.subarray(i32Out >>> 2, (i32Out >>> 2) + 3);
+        const ni = this.guard.i32.subarray(i32Out >>> 2, (i32Out >>> 2) + 4);
         const nf = this.guard.sliceF32(f32Out, 10);
         nodes.push({
           parent: ni[0],
           primitiveStart: ni[1],
           primitiveCount: ni[2],
+          skinIndex: ni[3],
           translation: [nf[0], nf[1], nf[2]],
           rotation: [nf[3], nf[4], nf[5], nf[6]],
           scale: [nf[7], nf[8], nf[9]],
         });
       }
 
-      return { primitives, materials, images, nodes };
+      // Transfer animations directly into Rust AnimationSystem inside WASM
+      const animCount = this.exports.glb_animation_count(glbPtr) >>> 0;
+      const animations: ParsedGlbAnimation[] = [];
+      if (animCount > 0) {
+        const clipIds = new Uint32Array(animCount);
+        if (registerAnimationsAndSkins) {
+          const outPtr = this.exports.ferrum_alloc(animCount * 4);
+          try {
+            this.exports.glb_register_animations(glbPtr, this.animPtr, outPtr);
+            clipIds.set(this.guard.sliceU32(outPtr, animCount));
+          } finally {
+            this.exports.ferrum_dealloc(outPtr, animCount * 4);
+          }
+        }
+        for (let i = 0; i < animCount; i++) {
+          const nPtr = this.exports.glb_animation_name_ptr(glbPtr, i) >>> 0;
+          const nLen = this.exports.glb_animation_name_len(glbPtr, i) >>> 0;
+          const name = decoder.decode(this.guard.u8.subarray(nPtr, nPtr + nLen));
+          const duration = this.exports.glb_animation_duration(glbPtr, i);
+          animations.push({ clipId: clipIds[i], name, duration });
+        }
+      }
+
+      // Transfer skins (`inverseBindMatrices`) directly into Rust AnimationSystem inside WASM
+      const skinCount = this.exports.glb_skin_count(glbPtr) >>> 0;
+      const skins: ParsedGlbSkin[] = [];
+      if (skinCount > 0) {
+        const defIds = new Uint32Array(skinCount);
+        if (registerAnimationsAndSkins) {
+          const outPtr = this.exports.ferrum_alloc(skinCount * 4);
+          try {
+            this.exports.glb_register_skins(glbPtr, this.animPtr, outPtr);
+            defIds.set(this.guard.sliceU32(outPtr, skinCount));
+          } finally {
+            this.exports.ferrum_dealloc(outPtr, skinCount * 4);
+          }
+        }
+        for (let i = 0; i < skinCount; i++) {
+          const jPtr = this.exports.glb_skin_joints_ptr(glbPtr, i) >>> 0;
+          const jLen = this.exports.glb_skin_joints_len(glbPtr, i) >>> 0;
+          skins.push({
+            defId: defIds[i],
+            joints: new Uint32Array(this.guard.sliceU32(jPtr, jLen)),
+          });
+        }
+      }
+
+      return { primitives, materials, images, nodes, animations, skins };
     } finally {
       this.exports.glb_free(glbPtr);
     }
@@ -544,6 +763,10 @@ export class WasmWorld {
     this.disposed = true;
     if (this.scratchPtr !== 0) {
       this.exports.ferrum_dealloc(this.scratchPtr, this.scratchBytes);
+    }
+    if (this.animPtr !== 0) {
+      this.exports.anim_destroy(this.animPtr);
+      this.animPtr = 0;
     }
     if (this.ptr !== 0) {
       this.exports.world_destroy(this.ptr);

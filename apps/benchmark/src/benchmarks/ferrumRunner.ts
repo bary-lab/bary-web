@@ -20,7 +20,11 @@ export async function createFerrumBenchmarkRunner(
     canvas,
     antialias: true,
     shadows,
-    exposure: 1.08,
+    exposure: 1.02,
+    bloomEnabled: true,
+    bloomThreshold: 1.95,
+    bloomIntensity: 0.14,
+    ssaoEnabled: false,
     initialCapacity: Math.max(1024, entityCount + 64),
     camera: {
       fov: 50,
@@ -105,7 +109,7 @@ export async function createFerrumBenchmarkRunner(
   });
 
   return {
-    label: `Ferrum 1.0 (WebGPU + Rust)`,
+    label: `Ferrum 2.0 (WebGPU + Rust)`,
     isThree: false,
     getStats(): BenchmarkLiveStats {
       return {

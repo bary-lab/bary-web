@@ -1,0 +1,603 @@
+/**
+ * True Linear HDR (`rgba16float`) Post-Processing Pipeline:
+ * - Screen-Space Contact Ambient Occlusion (SSAO over MSAA or 1x depth + bilateral blur)
+ * - Dual-Filter Multi-Mip HDR Bloom (bright threshold -> 4-level downsample -> additive tent upsample)
+ * - ACES Filmic Tone Mapping + Exposure + Subtle Vignette + sRGB output
+ */
+
+const FULLSCREEN_VS = /* wgsl */ `
+struct VSOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_fs(@builtin(vertex_index) vid: u32) -> VSOut {
+  var p = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 3.0, -1.0),
+    vec2<f32>(-1.0,  3.0)
+  );
+  let pos = p[vid];
+  var out: VSOut;
+  out.pos = vec4<f32>(pos, 0.0, 1.0);
+  out.uv = vec2<f32>(pos.x * 0.5 + 0.5, 0.5 - pos.y * 0.5);
+  return out;
+}
+`;
+
+function makeSsaoWGSL(msaa: boolean): string {
+  const depthDecl = msaa
+    ? `@group(0) @binding(1) var depthTex: texture_depth_multisampled_2d;`
+    : `@group(0) @binding(1) var depthTex: texture_depth_2d;`;
+  const loadDepth = (coordExpr: string) =>
+    `textureLoad(depthTex, clamp(${coordExpr}, vec2<i32>(0), maxCoord), 0)`;
+
+  return /* wgsl */ `
+${FULLSCREEN_VS}
+
+struct SsaoUniforms {
+  params: vec4<f32>, // x: fullW, y: fullH, z: near, w: far
+  tuning: vec4<f32>, // x: radiusPx, y: intensity, z: bias, w: pad
+};
+
+@group(0) @binding(0) var<uniform> u: SsaoUniforms;
+${depthDecl}
+
+fn linearizeDepth(d: f32) -> f32 {
+  let near = u.params.z;
+  let far = u.params.w;
+  return (near * far) / max(far - d * (far - near), 1e-4);
+}
+
+@fragment
+fn fs_ssao(in: VSOut) -> @location(0) vec4<f32> {
+  let fullSize = vec2<i32>(i32(u.params.x), i32(u.params.y));
+  let maxCoord = fullSize - vec2<i32>(1);
+  let baseCoord = vec2<i32>(in.uv * u.params.xy);
+
+  let d0 = ${loadDepth('baseCoord')};
+  if (d0 >= 0.9998) {
+    return vec4<f32>(1.0, 1.0, 1.0, 1.0);
+  }
+  let z0 = linearizeDepth(d0);
+
+  // Interleaved gradient noise angle for spiral sampling (zero pattern banding)
+  let noise = fract(52.9829189 * fract(dot(in.pos.xy, vec2<f32>(0.06711056, 0.00583715))));
+  let baseAngle = noise * 6.2831853;
+  let radiusPx = clamp(u.tuning.x * (8.0 / max(z0, 1.5)), 4.0, 26.0);
+
+  var occ = 0.0;
+  const TAPS: i32 = 8;
+  for (var i = 0; i < TAPS; i = i + 1) {
+    let fi = (f32(i) + 0.5) / f32(TAPS);
+    let ang = baseAngle + fi * 15.07964; // ~2.4 turns
+    let r = radiusPx * sqrt(fi);
+    let off = vec2<i32>(i32(cos(ang) * r), i32(sin(ang) * r));
+    let coord = baseCoord + off;
+    let ds = ${loadDepth('coord')};
+    let zs = linearizeDepth(ds);
+    let dz = z0 - zs;
+    let rangeFade = smoothstep(0.0, 1.0, 1.0 - abs(dz) / max(z0 * 0.18, 0.45));
+    let occluded = step(u.tuning.z * max(z0 * 0.02, 0.01), dz);
+    occ = occ + occluded * rangeFade;
+  }
+
+  let ao = clamp(1.0 - (occ / f32(TAPS)) * u.tuning.y, 0.25, 1.0);
+  return vec4<f32>(ao, ao, ao, 1.0);
+}
+`;
+}
+
+const BLUR_WGSL = /* wgsl */ `
+${FULLSCREEN_VS}
+
+struct BlurParams {
+  texelSize: vec4<f32>, // x: 1/w, y: 1/h, z: threshold, w: knee
+};
+
+@group(0) @binding(0) var<uniform> u: BlurParams;
+@group(0) @binding(1) var srcTex: texture_2d<f32>;
+@group(0) @binding(2) var linSamp: sampler;
+
+@fragment
+fn fs_ssao_blur(in: VSOut) -> @location(0) vec4<f32> {
+  let t = u.texelSize.xy;
+  var sum = textureSample(srcTex, linSamp, in.uv).r * 0.25;
+  sum = sum + textureSample(srcTex, linSamp, in.uv + vec2<f32>( t.x,  t.y)).r * 0.1875;
+  sum = sum + textureSample(srcTex, linSamp, in.uv + vec2<f32>(-t.x,  t.y)).r * 0.1875;
+  sum = sum + textureSample(srcTex, linSamp, in.uv + vec2<f32>( t.x, -t.y)).r * 0.1875;
+  sum = sum + textureSample(srcTex, linSamp, in.uv + vec2<f32>(-t.x, -t.y)).r * 0.1875;
+  return vec4<f32>(sum, sum, sum, 1.0);
+}
+
+@fragment
+fn fs_bloom_prefilter(in: VSOut) -> @location(0) vec4<f32> {
+  let t = u.texelSize.xy;
+  let c0 = textureSample(srcTex, linSamp, in.uv + vec2<f32>(-t.x, -t.y)).rgb;
+  let c1 = textureSample(srcTex, linSamp, in.uv + vec2<f32>( t.x, -t.y)).rgb;
+  let c2 = textureSample(srcTex, linSamp, in.uv + vec2<f32>(-t.x,  t.y)).rgb;
+  let c3 = textureSample(srcTex, linSamp, in.uv + vec2<f32>( t.x,  t.y)).rgb;
+  let col = (c0 + c1 + c2 + c3) * 0.25;
+  let lum = max(col.r, max(col.g, col.b));
+  let thresh = u.texelSize.z;
+  let knee = max(u.texelSize.w, 0.001);
+  let soft = clamp(lum - thresh + knee, 0.0, 2.0 * knee);
+  let contrib = max(lum - thresh, (soft * soft) / (4.0 * knee)) / max(lum, 1e-4);
+  return vec4<f32>(col * max(contrib, 0.0), 1.0);
+}
+
+@fragment
+fn fs_bloom_down(in: VSOut) -> @location(0) vec4<f32> {
+  let t = u.texelSize.xy;
+  let c = textureSample(srcTex, linSamp, in.uv).rgb * 0.5;
+  let a = textureSample(srcTex, linSamp, in.uv + vec2<f32>(-t.x, -t.y)).rgb;
+  let b = textureSample(srcTex, linSamp, in.uv + vec2<f32>( t.x, -t.y)).rgb;
+  let d = textureSample(srcTex, linSamp, in.uv + vec2<f32>(-t.x,  t.y)).rgb;
+  let e = textureSample(srcTex, linSamp, in.uv + vec2<f32>( t.x,  t.y)).rgb;
+  return vec4<f32>(c + (a + b + d + e) * 0.125, 1.0);
+}
+
+@fragment
+fn fs_bloom_up(in: VSOut) -> @location(0) vec4<f32> {
+  let t = u.texelSize.xy * 1.35;
+  var col = textureSample(srcTex, linSamp, in.uv).rgb * 4.0;
+  col = col + (
+    textureSample(srcTex, linSamp, in.uv + vec2<f32>(-t.x,  0.0)).rgb +
+    textureSample(srcTex, linSamp, in.uv + vec2<f32>( t.x,  0.0)).rgb +
+    textureSample(srcTex, linSamp, in.uv + vec2<f32>( 0.0, -t.y)).rgb +
+    textureSample(srcTex, linSamp, in.uv + vec2<f32>( 0.0,  t.y)).rgb
+  ) * 2.0;
+  col = col + (
+    textureSample(srcTex, linSamp, in.uv + vec2<f32>(-t.x, -t.y)).rgb +
+    textureSample(srcTex, linSamp, in.uv + vec2<f32>( t.x, -t.y)).rgb +
+    textureSample(srcTex, linSamp, in.uv + vec2<f32>(-t.x,  t.y)).rgb +
+    textureSample(srcTex, linSamp, in.uv + vec2<f32>( t.x,  t.y)).rgb
+  );
+  return vec4<f32>(col / 16.0, 1.0);
+}
+`;
+
+const COMPOSITE_WGSL = /* wgsl */ `
+${FULLSCREEN_VS}
+
+struct CompositeParams {
+  settings: vec4<f32>, // x: exposure, y: bloomIntensity, z: ssaoStrength, w: vignette
+};
+
+@group(0) @binding(0) var<uniform> u: CompositeParams;
+@group(0) @binding(1) var hdrTex: texture_2d<f32>;
+@group(0) @binding(2) var bloomTex: texture_2d<f32>;
+@group(0) @binding(3) var aoTex: texture_2d<f32>;
+@group(0) @binding(4) var linSamp: sampler;
+
+fn acesFilmic(x: vec3<f32>) -> vec3<f32> {
+  let a = 2.51;
+  let b = 0.03;
+  let c = 2.43;
+  let d = 0.59;
+  let e = 0.14;
+  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+@fragment
+fn fs_composite(in: VSOut) -> @location(0) vec4<f32> {
+  let hdr = textureSample(hdrTex, linSamp, in.uv).rgb;
+  let bloom = textureSample(bloomTex, linSamp, in.uv).rgb;
+  let ao = textureSample(aoTex, linSamp, in.uv).r;
+
+  var col = hdr * mix(1.0, ao, u.settings.z) + bloom * u.settings.y;
+
+  // Subtle optical vignette
+  let d = in.uv - vec2<f32>(0.5);
+  let vig = 1.0 - dot(d, d) * u.settings.w;
+  col = col * max(vig, 0.72);
+
+  let mapped = acesFilmic(col * u.settings.x);
+  return vec4<f32>(pow(mapped, vec3<f32>(1.0 / 2.2)), 1.0);
+}
+`;
+
+export interface PostProcessConfig {
+  exposure: number;
+  bloomEnabled: boolean;
+  bloomThreshold: number;
+  bloomIntensity: number;
+  ssaoEnabled: boolean;
+  ssaoIntensity: number;
+  vignette: number;
+}
+
+export class PostProcessor {
+  hdrMsaaTex: GPUTexture | null = null;
+  hdrColorTex: GPUTexture | null = null;
+  depthTex: GPUTexture | null = null;
+
+  private ssaoTex: GPUTexture | null = null;
+  private ssaoBlurTex: GPUTexture | null = null;
+  private bloomMips: GPUTexture[] = [];
+  private width = 0;
+  private height = 0;
+
+  private readonly sampler: GPUSampler;
+  private readonly ssaoUniformBuf: GPUBuffer;
+  private readonly blurUniformBuf: GPUBuffer; // 8 slots x 256B dynamic offset
+  private readonly compositeUniformBuf: GPUBuffer;
+  private readonly ssaoData = new Float32Array(8);
+  private readonly blurData = new Float32Array(8 * 64);
+  private readonly compositeData = new Float32Array(4);
+
+  private readonly ssaoLayout: GPUBindGroupLayout;
+  private readonly blurLayout: GPUBindGroupLayout;
+  private readonly compositeLayout: GPUBindGroupLayout;
+
+  private readonly ssaoPipe: GPURenderPipeline;
+  private readonly ssaoBlurPipe: GPURenderPipeline;
+  private readonly bloomPrefilterPipe: GPURenderPipeline;
+  private readonly bloomDownPipe: GPURenderPipeline;
+  private readonly bloomUpPipe: GPURenderPipeline;
+  private readonly compositePipe: GPURenderPipeline;
+
+  private ssaoBG!: GPUBindGroup;
+  private ssaoBlurBG!: GPUBindGroup;
+  private bloomPrefilterBG!: GPUBindGroup;
+  private bloomDownBGs: GPUBindGroup[] = [];
+  private bloomUpBGs: GPUBindGroup[] = [];
+  private compositeBG!: GPUBindGroup;
+
+  constructor(
+    private readonly device: GPUDevice,
+    private readonly swapFormat: GPUTextureFormat,
+    private readonly sampleCount: number,
+  ) {
+    this.sampler = device.createSampler({
+      magFilter: 'linear',
+      minFilter: 'linear',
+      addressModeU: 'clamp-to-edge',
+      addressModeV: 'clamp-to-edge',
+    });
+
+    this.ssaoUniformBuf = device.createBuffer({
+      size: 32,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.blurUniformBuf = device.createBuffer({
+      size: 8 * 256,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.compositeUniformBuf = device.createBuffer({
+      size: 16,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+
+    const isMsaa = sampleCount > 1;
+    this.ssaoLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        {
+          binding: 1,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'depth', multisampled: isMsaa },
+        },
+      ],
+    });
+
+    this.blurLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+      ],
+    });
+
+    this.compositeLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+      ],
+    });
+
+    const ssaoMod = device.createShaderModule({ code: makeSsaoWGSL(isMsaa) });
+    this.ssaoPipe = device.createRenderPipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.ssaoLayout] }),
+      vertex: { module: ssaoMod, entryPoint: 'vs_fs' },
+      fragment: { module: ssaoMod, entryPoint: 'fs_ssao', targets: [{ format: 'rgba8unorm' }] },
+      primitive: { topology: 'triangle-list' },
+    });
+
+    const blurMod = device.createShaderModule({ code: BLUR_WGSL });
+    const blurPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [this.blurLayout] });
+
+    this.ssaoBlurPipe = device.createRenderPipeline({
+      layout: blurPipeLayout,
+      vertex: { module: blurMod, entryPoint: 'vs_fs' },
+      fragment: { module: blurMod, entryPoint: 'fs_ssao_blur', targets: [{ format: 'rgba8unorm' }] },
+      primitive: { topology: 'triangle-list' },
+    });
+
+    this.bloomPrefilterPipe = device.createRenderPipeline({
+      layout: blurPipeLayout,
+      vertex: { module: blurMod, entryPoint: 'vs_fs' },
+      fragment: { module: blurMod, entryPoint: 'fs_bloom_prefilter', targets: [{ format: 'rgba16float' }] },
+      primitive: { topology: 'triangle-list' },
+    });
+
+    this.bloomDownPipe = device.createRenderPipeline({
+      layout: blurPipeLayout,
+      vertex: { module: blurMod, entryPoint: 'vs_fs' },
+      fragment: { module: blurMod, entryPoint: 'fs_bloom_down', targets: [{ format: 'rgba16float' }] },
+      primitive: { topology: 'triangle-list' },
+    });
+
+    this.bloomUpPipe = device.createRenderPipeline({
+      layout: blurPipeLayout,
+      vertex: { module: blurMod, entryPoint: 'vs_fs' },
+      fragment: {
+        module: blurMod,
+        entryPoint: 'fs_bloom_up',
+        targets: [
+          {
+            format: 'rgba16float',
+            blend: {
+              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+              alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+            },
+          },
+        ],
+      },
+      primitive: { topology: 'triangle-list' },
+    });
+
+    const compMod = device.createShaderModule({ code: COMPOSITE_WGSL });
+    this.compositePipe = device.createRenderPipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.compositeLayout] }),
+      vertex: { module: compMod, entryPoint: 'vs_fs' },
+      fragment: { module: compMod, entryPoint: 'fs_composite', targets: [{ format: this.swapFormat }] },
+      primitive: { topology: 'triangle-list' },
+    });
+  }
+
+  ensureSize(width: number, height: number): void {
+    const w = Math.max(2, Math.floor(width));
+    const h = Math.max(2, Math.floor(height));
+    if (w === this.width && h === this.height && this.hdrColorTex) return;
+    this.width = w;
+    this.height = h;
+
+    this.destroyTargets();
+
+    if (this.sampleCount > 1) {
+      this.hdrMsaaTex = this.device.createTexture({
+        size: [w, h, 1],
+        sampleCount: this.sampleCount,
+        format: 'rgba16float',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+    } else {
+      this.hdrMsaaTex = null;
+    }
+
+    this.hdrColorTex = this.device.createTexture({
+      size: [w, h, 1],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+
+    this.depthTex = this.device.createTexture({
+      size: [w, h, 1],
+      sampleCount: this.sampleCount,
+      format: 'depth24plus',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+
+    const hw = Math.max(1, w >> 1);
+    const hh = Math.max(1, h >> 1);
+    this.ssaoTex = this.device.createTexture({
+      size: [hw, hh, 1],
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this.ssaoBlurTex = this.device.createTexture({
+      size: [hw, hh, 1],
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+
+    this.bloomMips = [];
+    let bw = hw;
+    let bh = hh;
+    for (let i = 0; i < 4; i++) {
+      this.bloomMips.push(
+        this.device.createTexture({
+          size: [Math.max(1, bw), Math.max(1, bh), 1],
+          format: 'rgba16float',
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        }),
+      );
+      bw = Math.max(1, bw >> 1);
+      bh = Math.max(1, bh >> 1);
+    }
+
+    this.ssaoBG = this.device.createBindGroup({
+      layout: this.ssaoLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.ssaoUniformBuf } },
+        { binding: 1, resource: this.depthTex.createView() },
+      ],
+    });
+    this.ssaoBlurBG = this.device.createBindGroup({
+      layout: this.blurLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.blurUniformBuf, offset: 0, size: 16 } },
+        { binding: 1, resource: this.ssaoTex.createView() },
+        { binding: 2, resource: this.sampler },
+      ],
+    });
+    this.bloomPrefilterBG = this.device.createBindGroup({
+      layout: this.blurLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.blurUniformBuf, offset: 0, size: 16 } },
+        { binding: 1, resource: this.hdrColorTex.createView() },
+        { binding: 2, resource: this.sampler },
+      ],
+    });
+    this.bloomDownBGs = [0, 1, 2].map((i) =>
+      this.device.createBindGroup({
+        layout: this.blurLayout,
+        entries: [
+          { binding: 0, resource: { buffer: this.blurUniformBuf, offset: 0, size: 16 } },
+          { binding: 1, resource: this.bloomMips[i].createView() },
+          { binding: 2, resource: this.sampler },
+        ],
+      }),
+    );
+    this.bloomUpBGs = [3, 2, 1].map((i) =>
+      this.device.createBindGroup({
+        layout: this.blurLayout,
+        entries: [
+          { binding: 0, resource: { buffer: this.blurUniformBuf, offset: 0, size: 16 } },
+          { binding: 1, resource: this.bloomMips[i].createView() },
+          { binding: 2, resource: this.sampler },
+        ],
+      }),
+    );
+    this.compositeBG = this.device.createBindGroup({
+      layout: this.compositeLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.compositeUniformBuf } },
+        { binding: 1, resource: this.hdrColorTex.createView() },
+        { binding: 2, resource: this.bloomMips[0].createView() },
+        { binding: 3, resource: this.ssaoBlurTex.createView() },
+        { binding: 4, resource: this.sampler },
+      ],
+    });
+  }
+
+  encodePostProcess(
+    encoder: GPUCommandEncoder,
+    swapView: GPUTextureView,
+    near: number,
+    far: number,
+    cfg: PostProcessConfig,
+  ): void {
+    const hw = Math.max(1, this.width >> 1);
+    const hh = Math.max(1, this.height >> 1);
+
+    // Update blur dynamic slots:
+    // 0: ssao blur, 1: bloom prefilter, 2..4: bloom down 0..2, 5..7: bloom up 3->2, 2->1, 1->0
+    const setSlot = (slot: number, x: number, y: number, z = 0, w = 0) => {
+      const o = slot * 64;
+      this.blurData[o] = x;
+      this.blurData[o + 1] = y;
+      this.blurData[o + 2] = z;
+      this.blurData[o + 3] = w;
+    };
+    setSlot(0, 1 / hw, 1 / hh);
+    setSlot(1, 1 / this.width, 1 / this.height, cfg.bloomThreshold, 0.35);
+    setSlot(2, 1 / hw, 1 / hh);
+    setSlot(3, 1 / Math.max(1, hw >> 1), 1 / Math.max(1, hh >> 1));
+    setSlot(4, 1 / Math.max(1, hw >> 2), 1 / Math.max(1, hh >> 2));
+    setSlot(5, 1 / Math.max(1, hw >> 3), 1 / Math.max(1, hh >> 3));
+    setSlot(6, 1 / Math.max(1, hw >> 2), 1 / Math.max(1, hh >> 2));
+    setSlot(7, 1 / Math.max(1, hw >> 1), 1 / Math.max(1, hh >> 1));
+    this.device.queue.writeBuffer(this.blurUniformBuf, 0, this.blurData);
+
+    // 1. SSAO pass + blur
+    if (cfg.ssaoEnabled) {
+      this.ssaoData[0] = this.width;
+      this.ssaoData[1] = this.height;
+      this.ssaoData[2] = near;
+      this.ssaoData[3] = far;
+      this.ssaoData[4] = 14.0;
+      this.ssaoData[5] = cfg.ssaoIntensity;
+      this.ssaoData[6] = 0.08;
+      this.ssaoData[7] = 0;
+      this.device.queue.writeBuffer(this.ssaoUniformBuf, 0, this.ssaoData);
+
+      const pSsao = encoder.beginRenderPass({
+        colorAttachments: [{ view: this.ssaoTex!.createView(), loadOp: 'clear', storeOp: 'store' }],
+      });
+      pSsao.setPipeline(this.ssaoPipe);
+      pSsao.setBindGroup(0, this.ssaoBG);
+      pSsao.draw(3);
+      pSsao.end();
+
+      const pBlur = encoder.beginRenderPass({
+        colorAttachments: [{ view: this.ssaoBlurTex!.createView(), loadOp: 'clear', storeOp: 'store' }],
+      });
+      pBlur.setPipeline(this.ssaoBlurPipe);
+      pBlur.setBindGroup(0, this.ssaoBlurBG, [0]);
+      pBlur.draw(3);
+      pBlur.end();
+    }
+
+    // 2. Multi-Mip Dual-Filter HDR Bloom
+    if (cfg.bloomEnabled) {
+      const pPre = encoder.beginRenderPass({
+        colorAttachments: [{ view: this.bloomMips[0].createView(), loadOp: 'clear', storeOp: 'store' }],
+      });
+      pPre.setPipeline(this.bloomPrefilterPipe);
+      pPre.setBindGroup(0, this.bloomPrefilterBG, [256]);
+      pPre.draw(3);
+      pPre.end();
+
+      for (let i = 0; i < 3; i++) {
+        const pDown = encoder.beginRenderPass({
+          colorAttachments: [{ view: this.bloomMips[i + 1].createView(), loadOp: 'clear', storeOp: 'store' }],
+        });
+        pDown.setPipeline(this.bloomDownPipe);
+        pDown.setBindGroup(0, this.bloomDownBGs[i], [(2 + i) * 256]);
+        pDown.draw(3);
+        pDown.end();
+      }
+
+      const upTargets = [2, 1, 0];
+      for (let i = 0; i < 3; i++) {
+        const pUp = encoder.beginRenderPass({
+          colorAttachments: [
+            { view: this.bloomMips[upTargets[i]].createView(), loadOp: 'load', storeOp: 'store' },
+          ],
+        });
+        pUp.setPipeline(this.bloomUpPipe);
+        pUp.setBindGroup(0, this.bloomUpBGs[i], [(5 + i) * 256]);
+        pUp.draw(3);
+        pUp.end();
+      }
+    }
+
+    // 3. Final ACES Filmic Tone Mapping Composite to Swapchain
+    this.compositeData[0] = cfg.exposure;
+    this.compositeData[1] = cfg.bloomEnabled ? cfg.bloomIntensity : 0.0;
+    this.compositeData[2] = cfg.ssaoEnabled ? 1.0 : 0.0;
+    this.compositeData[3] = cfg.vignette;
+    this.device.queue.writeBuffer(this.compositeUniformBuf, 0, this.compositeData);
+
+    const pComp = encoder.beginRenderPass({
+      colorAttachments: [{ view: swapView, loadOp: 'clear', storeOp: 'store' }],
+    });
+    pComp.setPipeline(this.compositePipe);
+    pComp.setBindGroup(0, this.compositeBG);
+    pComp.draw(3);
+    pComp.end();
+  }
+
+  private destroyTargets(): void {
+    this.hdrMsaaTex?.destroy();
+    this.hdrColorTex?.destroy();
+    this.depthTex?.destroy();
+    this.ssaoTex?.destroy();
+    this.ssaoBlurTex?.destroy();
+    for (const m of this.bloomMips) m.destroy();
+    this.bloomMips = [];
+  }
+
+  dispose(): void {
+    this.destroyTargets();
+    this.ssaoUniformBuf.destroy();
+    this.blurUniformBuf.destroy();
+    this.compositeUniformBuf.destroy();
+  }
+}

@@ -1,37 +1,320 @@
 import { FerrumAssetError } from '../errors.js';
-import type { GeometryData } from '../geometry/primitives.js';
-import type { Vec3Tuple } from '../math/types.js';
+import { VERTEX_FLOATS, type GeometryData } from '../geometry/primitives.js';
+import type { QuatTuple, Vec3Tuple } from '../math/types.js';
+import type { ParsedGlbAnimation, ParsedGlbAsset } from '../wasm/kernel.js';
+import { decodeDracoPrimitive } from './draco.js';
+import type { EntityHandle } from './entity.js';
 import {
   MAT_TEX_BASE_COLOR,
+  MAT_TEX_EMISSIVE,
   MAT_TEX_METALLIC_ROUGHNESS,
   MAT_TEX_NORMAL,
+  MAT_TEX_OCCLUSION,
 } from './material.js';
-import type { EntityHandle } from './entity.js';
 import type { Scene } from './scene.js';
 
-export interface LoadedGLBResult {
-  root: EntityHandle;
-  entities: EntityHandle[];
-  meshCount: number;
-  materialCount: number;
-  textureCount: number;
-  parseTimeMs: number;
-  gpuUploadTimeMs: number;
+export interface InstantiateGLBOptions {
+  position?: Vec3Tuple;
+  rotation?: QuatTuple;
+  euler?: Vec3Tuple;
+  scale?: Vec3Tuple | number;
+  parent?: EntityHandle;
+  /** Default `true` (auto-plays clip 0 if present). Pass `false` to pause, or a clip index. */
+  autoPlayAnimation?: boolean | number;
+  /** Optional starting animation time offset in seconds (great for staggered crowds/city blocks). */
+  animationTimeOffset?: number;
+  castShadow?: boolean;
 }
 
-export interface LoadGLBOptions {
-  position?: Vec3Tuple;
-  scale?: Vec3Tuple | number;
+export type LoadGLBOptions = InstantiateGLBOptions;
+
+export interface GLBInstance {
+  readonly root: EntityHandle;
+  readonly entities: EntityHandle[];
+  readonly animations: readonly ParsedGlbAnimation[];
+  readonly currentClipIndex: number;
+  setClip(indexOrName: number | string, resetTime?: boolean): void;
+  setTime(timeSec: number): void;
+  setSpeed(speed: number): void;
+  setPlaying(playing: boolean): void;
+  dispose(): void;
+}
+
+export interface LoadedGLBResult extends GLBInstance {
+  readonly asset: GLBAsset;
+  readonly meshCount: number;
+  readonly materialCount: number;
+  readonly textureCount: number;
+  readonly dracoPrimitiveCount: number;
+  readonly animationCount: number;
+  readonly skinCount: number;
+  readonly parseTimeMs: number;
+  readonly gpuUploadTimeMs: number;
 }
 
 /**
- * Loads and spawns a binary glTF 2.0 (`.glb`) asset using Ferrum's zero-copy Rust WASM parser.
+ * Reusable GPU-resident glTF 2.0 (`.glb`) asset template.
+ * Geometry, Draco-decoded buffers, deduplicated sRGB/linear textures, PBR materials,
+ * Rust animation clips, and inverse bind matrices are uploaded ONCE and shared across
+ * any number of `instantiate()` calls (true GPU-driven batching across clones!).
  */
-export async function loadGLBIntoScene(
+export class GLBAsset {
+  readonly meshCount: number;
+  readonly materialCount: number;
+  readonly textureCount: number;
+  readonly dracoPrimitiveCount: number;
+  readonly animationCount: number;
+  readonly skinCount: number;
+  readonly parseTimeMs: number;
+  readonly gpuUploadTimeMs: number;
+  readonly animations: readonly ParsedGlbAnimation[];
+
+  constructor(
+    private readonly scene: Scene,
+    private readonly parsed: ParsedGlbAsset,
+    private readonly primMeshIds: number[],
+    private readonly primMatIds: number[],
+    private readonly primHasSkinData: boolean[],
+    stats: {
+      textureCount: number;
+      dracoPrimitiveCount: number;
+      parseTimeMs: number;
+      gpuUploadTimeMs: number;
+    },
+  ) {
+    this.meshCount = primMeshIds.length;
+    this.materialCount = parsed.materials.length;
+    this.textureCount = stats.textureCount;
+    this.dracoPrimitiveCount = stats.dracoPrimitiveCount;
+    this.animationCount = parsed.animations.length;
+    this.skinCount = parsed.skins.length;
+    this.parseTimeMs = stats.parseTimeMs;
+    this.gpuUploadTimeMs = stats.gpuUploadTimeMs;
+    this.animations = parsed.animations;
+  }
+
+  /**
+   * Spawns a new live instance sharing all GPU geometry, textures, materials, and animation clips.
+   * Each instance gets its own ECS hierarchy, optional Rust skeletal skin instance, and animation player.
+   */
+  instantiate(options: InstantiateGLBOptions = {}): GLBInstance {
+    const scene = this.scene;
+    const parsed = this.parsed;
+    const castShadow = options.castShadow !== false;
+
+    const root = scene.spawnGroup({
+      position: options.position ?? [0, 0, 0],
+      rotation: options.rotation,
+      euler: options.euler,
+      scale:
+        typeof options.scale === 'number'
+          ? [options.scale, options.scale, options.scale]
+          : options.scale ?? [1, 1, 1],
+      parent: options.parent,
+    });
+
+    const entities: EntityHandle[] = [root];
+    const nodeHandles: EntityHandle[] = [];
+    const nodeEntityIds = new Uint32Array(parsed.nodes.length);
+    const skinnedNodeTargets: { nodeIndex: number; skinIndex: number; meshEntityIds: number[] }[] = [];
+
+    if (parsed.nodes.length === 0) {
+      for (let i = 0; i < this.primMeshIds.length; i++) {
+        const handle = scene.spawn({
+          meshId: this.primMeshIds[i],
+          materialId: this.primMatIds[i],
+          parent: root,
+          castShadow,
+        });
+        entities.push(handle);
+      }
+    } else {
+      for (let i = 0; i < parsed.nodes.length; i++) {
+        const n = parsed.nodes[i];
+        const hasValidSkin = n.skinIndex >= 0 && n.skinIndex < parsed.skins.length;
+
+        if (n.primitiveCount === 1) {
+          const pi = n.primitiveStart;
+          const isSkinned = hasValidSkin && this.primHasSkinData[pi];
+          const handle = scene.spawn({
+            meshId: this.primMeshIds[pi],
+            materialId: this.primMatIds[pi],
+            position: n.translation,
+            rotation: n.rotation,
+            scale: n.scale,
+            castShadow,
+            skinned: isSkinned,
+          });
+          nodeHandles.push(handle);
+          nodeEntityIds[i] = handle.id;
+          entities.push(handle);
+          if (isSkinned) {
+            skinnedNodeTargets.push({
+              nodeIndex: i,
+              skinIndex: n.skinIndex,
+              meshEntityIds: [handle.id],
+            });
+          }
+        } else {
+          const group = scene.spawnGroup({
+            position: n.translation,
+            rotation: n.rotation,
+            scale: n.scale,
+          });
+          nodeHandles.push(group);
+          nodeEntityIds[i] = group.id;
+          entities.push(group);
+
+          const skinnedChildren: number[] = [];
+          for (let k = 0; k < n.primitiveCount; k++) {
+            const pi = n.primitiveStart + k;
+            const isSkinned = hasValidSkin && this.primHasSkinData[pi];
+            const child = scene.spawn({
+              meshId: this.primMeshIds[pi],
+              materialId: this.primMatIds[pi],
+              parent: group,
+              castShadow,
+              skinned: isSkinned,
+            });
+            entities.push(child);
+            if (isSkinned) {
+              skinnedChildren.push(child.id);
+            }
+          }
+          if (skinnedChildren.length > 0) {
+            skinnedNodeTargets.push({
+              nodeIndex: i,
+              skinIndex: n.skinIndex,
+              meshEntityIds: skinnedChildren,
+            });
+          }
+        }
+      }
+
+      // Wire parent-child node hierarchy
+      for (let i = 0; i < parsed.nodes.length; i++) {
+        const pIdx = parsed.nodes[i].parent;
+        if (pIdx >= 0 && pIdx < nodeHandles.length) {
+          nodeHandles[i].setParent(nodeHandles[pIdx]);
+        } else {
+          nodeHandles[i].setParent(root);
+        }
+      }
+    }
+
+    // Bind skeletal skin instances inside Rust AnimationSystem
+    const skinInstIds: number[] = [];
+    for (const target of skinnedNodeTargets) {
+      const skinDef = parsed.skins[target.skinIndex];
+      const jointIds = new Uint32Array(skinDef.joints.length);
+      for (let j = 0; j < skinDef.joints.length; j++) {
+        const jNode = skinDef.joints[j];
+        jointIds[j] = jNode < nodeEntityIds.length ? nodeEntityIds[jNode] : root.id;
+      }
+      const { skinInstId, gpuOffset } = scene.world.addSkinInstance(
+        skinDef.defId,
+        nodeEntityIds[target.nodeIndex],
+        jointIds,
+      );
+      skinInstIds.push(skinInstId);
+      for (const meshEntId of target.meshEntityIds) {
+        scene.world.setSkinOffset(meshEntId, gpuOffset);
+        // Disable static sphere culling for dynamically skinned meshes
+        scene.world.setLocalBounds(meshEntId, 0, 0, 0, -1.0);
+      }
+    }
+
+    // Bind keyframe animation player inside Rust AnimationSystem
+    let animInstId: number | null = null;
+    let currentClipIndex = -1;
+    if (parsed.animations.length > 0) {
+      const auto = options.autoPlayAnimation ?? true;
+      const initialIdx = typeof auto === 'number'
+        ? Math.max(0, Math.min(auto, parsed.animations.length - 1))
+        : 0;
+      currentClipIndex = initialIdx;
+      animInstId = scene.world.addAnimationInstance(parsed.animations[initialIdx].clipId, nodeEntityIds);
+      if (auto === false) {
+        scene.world.setAnimationPlaying(animInstId, false);
+      }
+      if (options.animationTimeOffset) {
+        scene.world.setAnimationTime(animInstId, options.animationTimeOffset);
+      }
+    }
+
+    let instanceDisposed = false;
+
+    const resetRestPose = () => {
+      for (let i = 0; i < parsed.nodes.length; i++) {
+        const n = parsed.nodes[i];
+        const h = nodeHandles[i];
+        if (!h || !h.alive) continue;
+        h.setPosition(n.translation[0], n.translation[1], n.translation[2]);
+        h.setRotation(n.rotation[0], n.rotation[1], n.rotation[2], n.rotation[3]);
+        h.setScale(n.scale[0], n.scale[1], n.scale[2]);
+      }
+    };
+
+    const instance: GLBInstance = {
+      root,
+      entities,
+      animations: parsed.animations,
+      get currentClipIndex() {
+        return currentClipIndex;
+      },
+      setClip(indexOrName: number | string, resetTime = true) {
+        if (instanceDisposed || animInstId === null || parsed.animations.length === 0) return;
+        let idx = -1;
+        if (typeof indexOrName === 'number') {
+          idx = indexOrName;
+        } else {
+          const lower = indexOrName.toLowerCase();
+          idx = parsed.animations.findIndex((a) => a.name.toLowerCase() === lower);
+        }
+        if (idx < 0 || idx >= parsed.animations.length) return;
+        resetRestPose();
+        currentClipIndex = idx;
+        scene.world.setAnimationClip(animInstId, parsed.animations[idx].clipId, resetTime);
+        scene.world.setAnimationPlaying(animInstId, true);
+      },
+      setTime(timeSec: number) {
+        if (instanceDisposed || animInstId === null) return;
+        scene.world.setAnimationTime(animInstId, timeSec);
+      },
+      setSpeed(speed: number) {
+        if (instanceDisposed || animInstId === null) return;
+        scene.world.setAnimationSpeed(animInstId, speed);
+      },
+      setPlaying(playing: boolean) {
+        if (instanceDisposed || animInstId === null) return;
+        scene.world.setAnimationPlaying(animInstId, playing);
+      },
+      dispose() {
+        if (instanceDisposed) return;
+        instanceDisposed = true;
+        if (animInstId !== null) {
+          scene.world.removeAnimationInstance(animInstId);
+        }
+        for (const sid of skinInstIds) {
+          scene.world.removeSkinInstance(sid);
+        }
+        for (let i = entities.length - 1; i >= 0; i--) {
+          entities[i].destroy();
+        }
+      },
+    };
+
+    return instance;
+  }
+}
+
+/**
+ * Loads, Draco-decodes, uploads textures/geometry/animations/skins of a `.glb` once into a reusable `GLBAsset`.
+ */
+export async function loadGLBAssetIntoScene(
   scene: Scene,
   source: string | URL | ArrayBuffer | Uint8Array,
-  options: LoadGLBOptions = {},
-): Promise<LoadedGLBResult> {
+): Promise<GLBAsset> {
   let bytes: Uint8Array;
   if (source instanceof Uint8Array) {
     bytes = source;
@@ -46,36 +329,57 @@ export async function loadGLBIntoScene(
   }
 
   const parseStart = performance.now();
-  const parsed = scene.world.parseGLB(bytes);
+  const parsed = scene.world.parseGLB(bytes, true);
   const parseTimeMs = performance.now() - parseStart;
 
   const gpuStart = performance.now();
 
-  // 1. Decode embedded PNG/JPEG/WebP textures in parallel via browser createImageBitmap
-  const gpuTextures: (GPUTexture | undefined)[] = await Promise.all(
-    parsed.images.map(async (img) => {
-      if (img.data.byteLength === 0) return undefined;
-      return scene.renderer.textures.createTextureFromBytes(img.data, img.mimeType);
+  // 1. Deduplicate embedded images by (imageIndex, srgb) and upload with full GPU mipmaps
+  const neededTextures = new Map<string, { index: number; srgb: boolean }>();
+  const markImg = (idx: number, srgb: boolean) => {
+    if (idx >= 0 && idx < parsed.images.length && parsed.images[idx].data.byteLength > 0) {
+      const k = `${idx}:${srgb ? 1 : 0}`;
+      if (!neededTextures.has(k)) neededTextures.set(k, { index: idx, srgb });
+    }
+  };
+  for (const m of parsed.materials) {
+    markImg(m.baseColorImage, true);
+    markImg(m.emissiveImage, true);
+    markImg(m.normalImage, false);
+    markImg(m.metallicRoughnessImage, false);
+    markImg(m.occlusionImage, false);
+  }
+
+  const gpuTextureMap = new Map<string, GPUTexture>();
+  await Promise.all(
+    Array.from(neededTextures.entries()).map(async ([key, req]) => {
+      const img = parsed.images[req.index];
+      const tex = await scene.renderer.textures.createTextureFromBytes(img.data, img.mimeType, req.srgb);
+      gpuTextureMap.set(key, tex);
     }),
   );
 
-  // 2. Register PBR materials & texture groups
+  // 2. Register full glTF 2.0 PBR materials & deduplicated 5-texture bind groups
   const materialIds: number[] = [];
   const texGroupCache = new Map<string, number>();
 
   for (const m of parsed.materials) {
     let texFlags = 0;
-    const baseTex = m.baseColorImage >= 0 ? gpuTextures[m.baseColorImage] : undefined;
-    const normTex = m.normalImage >= 0 ? gpuTextures[m.normalImage] : undefined;
-    const mrTex = m.metallicRoughnessImage >= 0 ? gpuTextures[m.metallicRoughnessImage] : undefined;
+    const baseTex = m.baseColorImage >= 0 ? gpuTextureMap.get(`${m.baseColorImage}:1`) : undefined;
+    const normTex = m.normalImage >= 0 ? gpuTextureMap.get(`${m.normalImage}:0`) : undefined;
+    const mrTex = m.metallicRoughnessImage >= 0 ? gpuTextureMap.get(`${m.metallicRoughnessImage}:0`) : undefined;
+    const occTex = m.occlusionImage >= 0 ? gpuTextureMap.get(`${m.occlusionImage}:0`) : undefined;
+    const emTex = m.emissiveImage >= 0 ? gpuTextureMap.get(`${m.emissiveImage}:1`) : undefined;
 
     if (baseTex) texFlags |= MAT_TEX_BASE_COLOR;
     if (normTex) texFlags |= MAT_TEX_NORMAL;
     if (mrTex) texFlags |= MAT_TEX_METALLIC_ROUGHNESS;
+    if (occTex) texFlags |= MAT_TEX_OCCLUSION;
+    if (emTex) texFlags |= MAT_TEX_EMISSIVE;
 
     let textureGroupId = 0;
     if (texFlags !== 0) {
-      const key = `${m.baseColorImage}:${m.normalImage}:${m.metallicRoughnessImage}`;
+      const key = `${m.baseColorImage}:${m.normalImage}:${m.metallicRoughnessImage}:${m.occlusionImage}:${m.emissiveImage}`;
       const cached = texGroupCache.get(key);
       if (cached !== undefined) {
         textureGroupId = cached;
@@ -84,6 +388,8 @@ export async function loadGLBIntoScene(
           baseColor: baseTex,
           normal: normTex,
           metallicRoughness: mrTex,
+          occlusion: occTex,
+          emissive: emTex,
         });
         texGroupCache.set(key, textureGroupId);
       }
@@ -94,107 +400,87 @@ export async function loadGLBIntoScene(
       metallic: m.metallic,
       roughness: m.roughness,
       emissive: m.emissive,
+      aoStrength: m.occlusionStrength,
+      alphaMode: m.alphaMode,
+      alphaCutoff: m.alphaCutoff,
+      doubleSided: m.doubleSided,
+      occlusionTexCoord: m.occlusionTexCoord,
       texFlags,
       textureGroupId,
     });
     materialIds.push(matId);
   }
 
-  // 3. Upload parsed GPU-aligned 48-byte primitives into Mega-Buffer
+  // 3. Upload 56-byte GPU primitives (and lazily decode KHR_draco_mesh_compression if present)
   const primMeshIds: number[] = [];
   const primMatIds: number[] = [];
-  const primBounds: [number, number, number, number][] = [];
+  const primHasSkinData: boolean[] = [];
+  let dracoPrimitiveCount = 0;
 
   for (const p of parsed.primitives) {
-    const geo: GeometryData = {
-      vertices: p.vertices,
-      indices: p.indices,
-      bounds: p.bounds,
-      vertexCount: p.vertices.length / 12,
-      indexCount: p.indices.length,
-    };
+    let geo: GeometryData;
+    if (p.draco) {
+      dracoPrimitiveCount++;
+      geo = await decodeDracoPrimitive(p.draco);
+    } else {
+      const hasSkin = p.skinJoints.length > 0 && p.skinWeights.length > 0;
+      geo = {
+        vertices: p.vertices,
+        indices: p.indices,
+        bounds: p.bounds,
+        vertexCount: p.vertices.length / VERTEX_FLOATS,
+        indexCount: p.indices.length,
+        skinJoints: hasSkin ? p.skinJoints : undefined,
+        skinWeights: hasSkin ? p.skinWeights : undefined,
+      };
+    }
     const meshId = scene.registerGeometry(geo);
     const matId = p.materialIndex >= 0 && p.materialIndex < materialIds.length ? materialIds[p.materialIndex] : 0;
     primMeshIds.push(meshId);
     primMatIds.push(matId);
-    primBounds.push(p.bounds);
-  }
-
-  // 4. Spawn node hierarchy under a root container entity
-  const root = scene.spawnGroup({
-    position: options.position ?? [0, 0, 0],
-    scale:
-      typeof options.scale === 'number'
-        ? [options.scale, options.scale, options.scale]
-        : options.scale ?? [1, 1, 1],
-  });
-
-  const entities: EntityHandle[] = [root];
-  const nodeHandles: EntityHandle[] = [];
-
-  if (parsed.nodes.length === 0) {
-    // Fallback if GLB has primitives but no nodes array
-    for (let i = 0; i < primMeshIds.length; i++) {
-      const handle = scene.spawn({
-        meshId: primMeshIds[i],
-        materialId: primMatIds[i],
-        parent: root,
-      });
-      entities.push(handle);
-    }
-  } else {
-    for (let i = 0; i < parsed.nodes.length; i++) {
-      const n = parsed.nodes[i];
-      if (n.primitiveCount === 1) {
-        const pi = n.primitiveStart;
-        const handle = scene.spawn({
-          meshId: primMeshIds[pi],
-          materialId: primMatIds[pi],
-          position: n.translation,
-          rotation: n.rotation,
-          scale: n.scale,
-        });
-        nodeHandles.push(handle);
-        entities.push(handle);
-      } else {
-        const group = scene.spawnGroup({
-          position: n.translation,
-          rotation: n.rotation,
-          scale: n.scale,
-        });
-        nodeHandles.push(group);
-        entities.push(group);
-        for (let k = 0; k < n.primitiveCount; k++) {
-          const pi = n.primitiveStart + k;
-          const child = scene.spawn({
-            meshId: primMeshIds[pi],
-            materialId: primMatIds[pi],
-            parent: group,
-          });
-          entities.push(child);
-        }
-      }
-    }
-
-    // Wire parent-child node hierarchy
-    for (let i = 0; i < parsed.nodes.length; i++) {
-      const pIdx = parsed.nodes[i].parent;
-      if (pIdx >= 0 && pIdx < nodeHandles.length) {
-        nodeHandles[i].setParent(nodeHandles[pIdx]);
-      } else {
-        nodeHandles[i].setParent(root);
-      }
-    }
+    primHasSkinData.push(Boolean(geo.skinJoints && geo.skinWeights));
   }
 
   const gpuUploadTimeMs = performance.now() - gpuStart;
-  return {
-    root,
-    entities,
-    meshCount: primMeshIds.length,
-    materialCount: materialIds.length,
-    textureCount: gpuTextures.filter(Boolean).length,
+
+  return new GLBAsset(scene, parsed, primMeshIds, primMatIds, primHasSkinData, {
+    textureCount: gpuTextureMap.size,
+    dracoPrimitiveCount,
     parseTimeMs,
     gpuUploadTimeMs,
+  });
+}
+
+/**
+ * Convenience helper: loads a binary glTF 2.0 (`.glb`) asset and spawns 1 instance immediately.
+ */
+export async function loadGLBIntoScene(
+  scene: Scene,
+  source: string | URL | ArrayBuffer | Uint8Array,
+  options: LoadGLBOptions = {},
+): Promise<LoadedGLBResult> {
+  const asset = await loadGLBAssetIntoScene(scene, source);
+  const inst = asset.instantiate(options);
+  return {
+    root: inst.root,
+    entities: inst.entities,
+    animations: inst.animations,
+    get currentClipIndex() {
+      return inst.currentClipIndex;
+    },
+    setClip: inst.setClip,
+    setTime: inst.setTime,
+    setSpeed: inst.setSpeed,
+    setPlaying: inst.setPlaying,
+    dispose: inst.dispose,
+    asset,
+    meshCount: asset.meshCount,
+    materialCount: asset.materialCount,
+    textureCount: asset.textureCount,
+    dracoPrimitiveCount: asset.dracoPrimitiveCount,
+    animationCount: asset.animationCount,
+    skinCount: asset.skinCount,
+    parseTimeMs: asset.parseTimeMs,
+    gpuUploadTimeMs: asset.gpuUploadTimeMs,
   };
 }

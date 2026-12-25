@@ -1,13 +1,14 @@
 import type { BoundingSphereTuple } from '../math/types.js';
 
 /**
- * Interleaved 48-byte GPU vertex layout:
+ * Unified 56-byte GPU vertex layout (14 floats):
  * - position: vec3f (offset 0)
  * - normal:   vec3f (offset 12)
- * - uv:       vec2f (offset 24)
- * - tangent:  vec4f (offset 32)
+ * - uv0:      vec2f (offset 24)
+ * - uv1:      vec2f (offset 32)  // baked lightmap / occlusion TEXCOORD_1
+ * - tangent:  vec4f (offset 40)
  */
-export const VERTEX_FLOATS = 12;
+export const VERTEX_FLOATS = 14;
 export const VERTEX_STRIDE_BYTES = VERTEX_FLOATS * 4;
 
 export interface GeometryData {
@@ -16,6 +17,10 @@ export interface GeometryData {
   bounds: BoundingSphereTuple;
   vertexCount: number;
   indexCount: number;
+  /** Optional skeletal skinning joint indices (4 x u16 per vertex). */
+  skinJoints?: Uint16Array;
+  /** Optional skeletal skinning weights (4 x f32 per vertex). */
+  skinWeights?: Float32Array;
 }
 
 export function computeBoundingSphereFromVertices(vertices: Float32Array): BoundingSphereTuple {
@@ -64,7 +69,8 @@ function pushVertex(
   u: number, v: number,
   tx: number, ty: number, tz: number, tw = 1,
 ): void {
-  out.push(px, py, pz, nx, ny, nz, u, v, tx, ty, tz, tw);
+  // uv1 mirrors uv0 for procedural primitives
+  out.push(px, py, pz, nx, ny, nz, u, v, u, v, tx, ty, tz, tw);
 }
 
 export const Geometries = {
@@ -89,17 +95,11 @@ export const Geometries = {
       indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
     };
 
-    // +Z front
     addFace([[-hx, -hy, hz], [hx, -hy, hz], [hx, hy, hz], [-hx, hy, hz]], [0, 0, 1], [1, 0, 0]);
-    // -Z back
     addFace([[hx, -hy, -hz], [-hx, -hy, -hz], [-hx, hy, -hz], [hx, hy, -hz]], [0, 0, -1], [-1, 0, 0]);
-    // +X right
     addFace([[hx, -hy, hz], [hx, -hy, -hz], [hx, hy, -hz], [hx, hy, hz]], [1, 0, 0], [0, 0, -1]);
-    // -X left
     addFace([[-hx, -hy, -hz], [-hx, -hy, hz], [-hx, hy, hz], [-hx, hy, -hz]], [-1, 0, 0], [0, 0, 1]);
-    // +Y top
     addFace([[-hx, hy, hz], [hx, hy, hz], [hx, hy, -hz], [-hx, hy, -hz]], [0, 1, 0], [1, 0, 0]);
-    // -Y bottom
     addFace([[-hx, -hy, -hz], [hx, -hy, -hz], [hx, -hy, hz], [-hx, -hy, hz]], [0, -1, 0], [1, 0, 0]);
 
     return finalizeGeometry(verts, indices);
@@ -135,9 +135,7 @@ export const Geometries = {
         const nx = -cosP * sinT;
         const ny = cosT;
         const nz = sinP * sinT;
-        const tx = sinP;
-        const tz = cosP;
-        pushVertex(verts, nx * radius, ny * radius, nz * radius, nx, ny, nz, u, v, tx, 0, tz, 1);
+        pushVertex(verts, nx * radius, ny * radius, nz * radius, nx, ny, nz, u, v, sinP, 0, cosP, 1);
       }
     }
 
@@ -162,7 +160,6 @@ export const Geometries = {
     const indices: number[] = [];
     const slope = (radiusBottom - radiusTop) / Math.max(height, 1e-5);
 
-    // Side
     for (let y = 0; y <= 1; y++) {
       const r = y === 0 ? radiusTop : radiusBottom;
       const py = y === 0 ? halfH : -halfH;
@@ -190,7 +187,6 @@ export const Geometries = {
       indices.push(a, b, d, b, c, d);
     }
 
-    // Caps
     const addCap = (top: boolean, radius: number) => {
       if (radius <= 1e-6) return;
       const centerIdx = verts.length / VERTEX_FLOATS;
@@ -205,11 +201,8 @@ export const Geometries = {
         pushVertex(verts, radius * sinT, py, radius * cosT, 0, ny, 0, sinT * 0.5 + 0.5, cosT * 0.5 + 0.5, 1, 0, 0, 1);
       }
       for (let x = 0; x < segs; x++) {
-        if (top) {
-          indices.push(centerIdx, ringStart + x, ringStart + x + 1);
-        } else {
-          indices.push(centerIdx, ringStart + x + 1, ringStart + x);
-        }
+        if (top) indices.push(centerIdx, ringStart + x, ringStart + x + 1);
+        else indices.push(centerIdx, ringStart + x + 1, ringStart + x);
       }
     };
     addCap(true, radiusTop);
@@ -295,7 +288,6 @@ export const Geometries = {
       tris = next;
     }
 
-    // Flat-shaded faceted icosahedron when detail === 0 (crisp studio look!), smooth when detail > 0
     const verts: number[] = [];
     const indices: number[] = [];
     if (detail === 0) {

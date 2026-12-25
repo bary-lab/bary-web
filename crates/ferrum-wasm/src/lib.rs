@@ -1,12 +1,13 @@
-//! Zero-overhead C-ABI WebAssembly export layer for Ferrum 1.0.
+//! Zero-overhead C-ABI WebAssembly export layer for Ferrum 2.0.
 //! Compiles directly to `wasm32-unknown-unknown` with zero `wasm-bindgen` glue overhead.
 
 use std::alloc::{alloc, dealloc, Layout};
 
+use ferrum_core::animation::AnimationSystem;
 use ferrum_core::gltf::{parse_glb, ParsedGlb};
 use ferrum_core::handle::EntityId;
 use ferrum_core::kernels::{step_orbital_swarm, step_wave_grid};
-use ferrum_core::math::{Ray, Vec3};
+use ferrum_core::math::{Mat4, Ray, Vec3};
 use ferrum_core::raycast::raycast_nearest;
 use ferrum_core::world::World;
 
@@ -154,6 +155,12 @@ pub extern "C" fn world_set_visible(ptr: *mut World, entity_id: u32, visible: u3
 pub extern "C" fn world_set_cast_shadow(ptr: *mut World, entity_id: u32, cast: u32) -> u32 {
     if ptr.is_null() { return 0; }
     unsafe { u32::from((&mut *ptr).set_cast_shadow(EntityId(entity_id), cast != 0)) }
+}
+
+#[no_mangle]
+pub extern "C" fn world_set_skin_offset(ptr: *mut World, entity_id: u32, skin_offset: u32) -> u32 {
+    if ptr.is_null() { return 0; }
+    unsafe { u32::from((&mut *ptr).set_skin_offset(EntityId(entity_id), skin_offset)) }
 }
 
 #[no_mangle]
@@ -308,7 +315,6 @@ pub extern "C" fn world_batch_counts_ptr(ptr: *const World) -> *const u32 {
 // Spatial Raycasting
 // ============================================================================
 
-/// Returns hit `EntityId` (or `u32::MAX` on miss). When hit, writes `[distance, hx, hy, hz]` into `out_f32_ptr`.
 #[no_mangle]
 pub extern "C" fn world_raycast(
     ptr: *const World,
@@ -340,6 +346,130 @@ pub extern "C" fn world_raycast(
 }
 
 // ============================================================================
+// Keyframe Animation & Skeletal Skinning System (Zero-GC in WASM)
+// ============================================================================
+
+#[no_mangle]
+pub extern "C" fn anim_create() -> *mut AnimationSystem {
+    Box::into_raw(Box::new(AnimationSystem::new()))
+}
+
+#[no_mangle]
+pub extern "C" fn anim_destroy(ptr: *mut AnimationSystem) {
+    if !ptr.is_null() {
+        unsafe { drop(Box::from_raw(ptr)) };
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn anim_add_instance(
+    anim_ptr: *mut AnimationSystem,
+    clip_id: u32,
+    node_entities_ptr: *const u32,
+    node_count: u32,
+) -> u32 {
+    if anim_ptr.is_null() || node_entities_ptr.is_null() {
+        return u32::MAX;
+    }
+    unsafe {
+        let slice = core::slice::from_raw_parts(node_entities_ptr, node_count as usize);
+        let entities: Vec<EntityId> = slice.iter().map(|&id| EntityId(id)).collect();
+        (&mut *anim_ptr).add_instance(clip_id, entities)
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn anim_set_clip(anim_ptr: *mut AnimationSystem, inst_id: u32, clip_id: u32, reset_time: u32) {
+    if !anim_ptr.is_null() {
+        unsafe { (&mut *anim_ptr).set_instance_clip(inst_id, clip_id, reset_time != 0) };
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn anim_set_time(anim_ptr: *mut AnimationSystem, inst_id: u32, time: f32) {
+    if !anim_ptr.is_null() {
+        unsafe { (&mut *anim_ptr).set_instance_time(inst_id, time) };
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn anim_set_speed(anim_ptr: *mut AnimationSystem, inst_id: u32, speed: f32) {
+    if !anim_ptr.is_null() {
+        unsafe { (&mut *anim_ptr).set_instance_speed(inst_id, speed) };
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn anim_set_playing(anim_ptr: *mut AnimationSystem, inst_id: u32, playing: u32) {
+    if !anim_ptr.is_null() {
+        unsafe { (&mut *anim_ptr).set_instance_playing(inst_id, playing != 0) };
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn anim_remove_instance(anim_ptr: *mut AnimationSystem, inst_id: u32) {
+    if !anim_ptr.is_null() {
+        unsafe { (&mut *anim_ptr).remove_instance(inst_id) };
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn anim_add_skin_instance(
+    anim_ptr: *mut AnimationSystem,
+    def_id: u32,
+    mesh_entity: u32,
+    joint_entities_ptr: *const u32,
+    joint_count: u32,
+    out_gpu_offset_ptr: *mut u32,
+) -> u32 {
+    if anim_ptr.is_null() || joint_entities_ptr.is_null() {
+        return u32::MAX;
+    }
+    unsafe {
+        let slice = core::slice::from_raw_parts(joint_entities_ptr, joint_count as usize);
+        let joints: Vec<EntityId> = slice.iter().map(|&id| EntityId(id)).collect();
+        let (id, gpu_offset) = (&mut *anim_ptr).add_skin_instance(def_id, EntityId(mesh_entity), joints);
+        if !out_gpu_offset_ptr.is_null() {
+            *out_gpu_offset_ptr = gpu_offset;
+        }
+        id
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn anim_remove_skin_instance(anim_ptr: *mut AnimationSystem, skin_inst_id: u32) {
+    if !anim_ptr.is_null() {
+        unsafe { (&mut *anim_ptr).remove_skin_instance(skin_inst_id) };
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn anim_step_animations(anim_ptr: *mut AnimationSystem, world_ptr: *mut World, dt: f32) {
+    if !anim_ptr.is_null() && !world_ptr.is_null() {
+        unsafe { (&mut *anim_ptr).step_animations(&mut *world_ptr, dt) };
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn anim_step_skins(anim_ptr: *mut AnimationSystem, world_ptr: *const World) {
+    if !anim_ptr.is_null() && !world_ptr.is_null() {
+        unsafe { (&mut *anim_ptr).step_skins(&*world_ptr) };
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn anim_joint_matrices_ptr(anim_ptr: *const AnimationSystem) -> *const f32 {
+    if anim_ptr.is_null() { return core::ptr::null(); }
+    unsafe { (&*anim_ptr).joint_matrices.as_ptr() }
+}
+
+#[no_mangle]
+pub extern "C" fn anim_total_joints(anim_ptr: *const AnimationSystem) -> u32 {
+    if anim_ptr.is_null() { return 0; }
+    unsafe { (&*anim_ptr).total_joints }
+}
+
+// ============================================================================
 // Zero-Copy Binary GLB / glTF 2.0 Parser
 // ============================================================================
 
@@ -362,6 +492,60 @@ pub extern "C" fn glb_free(ptr: *mut ParsedGlb) {
     }
 }
 
+/// Transfers all parsed AnimationClips directly from ParsedGlb into AnimationSystem inside WASM (zero JS copies).
+#[no_mangle]
+pub extern "C" fn glb_register_animations(
+    glb_ptr: *mut ParsedGlb,
+    anim_ptr: *mut AnimationSystem,
+    out_clip_ids_ptr: *mut u32,
+) -> u32 {
+    if glb_ptr.is_null() || anim_ptr.is_null() {
+        return 0;
+    }
+    unsafe {
+        let glb = &*glb_ptr;
+        let anim = &mut *anim_ptr;
+        let count = glb.animations.len();
+        if !out_clip_ids_ptr.is_null() && count > 0 {
+            let out = core::slice::from_raw_parts_mut(out_clip_ids_ptr, count);
+            for (i, clip) in glb.animations.iter().enumerate() {
+                out[i] = anim.add_clip(clip.clone());
+            }
+        }
+        count as u32
+    }
+}
+
+/// Transfers all parsed SkinDefs (`inverseBindMatrices`) directly into AnimationSystem inside WASM.
+#[no_mangle]
+pub extern "C" fn glb_register_skins(
+    glb_ptr: *const ParsedGlb,
+    anim_ptr: *mut AnimationSystem,
+    out_def_ids_ptr: *mut u32,
+) -> u32 {
+    if glb_ptr.is_null() || anim_ptr.is_null() {
+        return 0;
+    }
+    unsafe {
+        let glb = &*glb_ptr;
+        let anim = &mut *anim_ptr;
+        let count = glb.skins.len();
+        if !out_def_ids_ptr.is_null() && count > 0 {
+            let out = core::slice::from_raw_parts_mut(out_def_ids_ptr, count);
+            for (i, sk) in glb.skins.iter().enumerate() {
+                let mut ibms = Vec::with_capacity(sk.joints.len());
+                for chunk in sk.inverse_bind_matrices.chunks_exact(16) {
+                    let mut m = [0.0f32; 16];
+                    m.copy_from_slice(chunk);
+                    ibms.push(Mat4(m));
+                }
+                out[i] = anim.add_skin_def(ibms);
+            }
+        }
+        count as u32
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn glb_primitive_count(ptr: *const ParsedGlb) -> u32 {
     if ptr.is_null() { return 0; }
@@ -371,49 +555,108 @@ pub extern "C" fn glb_primitive_count(ptr: *const ParsedGlb) -> u32 {
 #[no_mangle]
 pub extern "C" fn glb_primitive_vertices_ptr(ptr: *const ParsedGlb, idx: u32) -> *const f32 {
     if ptr.is_null() { return core::ptr::null(); }
-    unsafe {
-        (&*ptr).primitives.get(idx as usize).map_or(core::ptr::null(), |p| p.vertices.as_ptr())
-    }
+    unsafe { (&*ptr).primitives.get(idx as usize).map_or(core::ptr::null(), |p| p.vertices.as_ptr()) }
 }
 
 #[no_mangle]
 pub extern "C" fn glb_primitive_vertices_len(ptr: *const ParsedGlb, idx: u32) -> u32 {
     if ptr.is_null() { return 0; }
-    unsafe {
-        (&*ptr).primitives.get(idx as usize).map_or(0, |p| p.vertices.len() as u32)
-    }
+    unsafe { (&*ptr).primitives.get(idx as usize).map_or(0, |p| p.vertices.len() as u32) }
 }
 
 #[no_mangle]
 pub extern "C" fn glb_primitive_indices_ptr(ptr: *const ParsedGlb, idx: u32) -> *const u32 {
     if ptr.is_null() { return core::ptr::null(); }
-    unsafe {
-        (&*ptr).primitives.get(idx as usize).map_or(core::ptr::null(), |p| p.indices.as_ptr())
-    }
+    unsafe { (&*ptr).primitives.get(idx as usize).map_or(core::ptr::null(), |p| p.indices.as_ptr()) }
 }
 
 #[no_mangle]
 pub extern "C" fn glb_primitive_indices_len(ptr: *const ParsedGlb, idx: u32) -> u32 {
     if ptr.is_null() { return 0; }
+    unsafe { (&*ptr).primitives.get(idx as usize).map_or(0, |p| p.indices.len() as u32) }
+}
+
+#[no_mangle]
+pub extern "C" fn glb_primitive_skin_joints_ptr(ptr: *const ParsedGlb, idx: u32) -> *const u16 {
+    if ptr.is_null() { return core::ptr::null(); }
+    unsafe { (&*ptr).primitives.get(idx as usize).map_or(core::ptr::null(), |p| p.skin_joints.as_ptr()) }
+}
+
+#[no_mangle]
+pub extern "C" fn glb_primitive_skin_joints_len(ptr: *const ParsedGlb, idx: u32) -> u32 {
+    if ptr.is_null() { return 0; }
+    unsafe { (&*ptr).primitives.get(idx as usize).map_or(0, |p| p.skin_joints.len() as u32) }
+}
+
+#[no_mangle]
+pub extern "C" fn glb_primitive_skin_weights_ptr(ptr: *const ParsedGlb, idx: u32) -> *const f32 {
+    if ptr.is_null() { return core::ptr::null(); }
+    unsafe { (&*ptr).primitives.get(idx as usize).map_or(core::ptr::null(), |p| p.skin_weights.as_ptr()) }
+}
+
+#[no_mangle]
+pub extern "C" fn glb_primitive_skin_weights_len(ptr: *const ParsedGlb, idx: u32) -> u32 {
+    if ptr.is_null() { return 0; }
+    unsafe { (&*ptr).primitives.get(idx as usize).map_or(0, |p| p.skin_weights.len() as u32) }
+}
+
+#[no_mangle]
+pub extern "C" fn glb_primitive_is_draco(ptr: *const ParsedGlb, idx: u32) -> u32 {
+    if ptr.is_null() { return 0; }
+    unsafe { (&*ptr).primitives.get(idx as usize).map_or(0, |p| u32::from(p.draco.is_some())) }
+}
+
+#[no_mangle]
+pub extern "C" fn glb_primitive_draco_data_ptr(ptr: *const ParsedGlb, idx: u32) -> *const u8 {
+    if ptr.is_null() { return core::ptr::null(); }
     unsafe {
-        (&*ptr).primitives.get(idx as usize).map_or(0, |p| p.indices.len() as u32)
+        (&*ptr)
+            .primitives
+            .get(idx as usize)
+            .and_then(|p| p.draco.as_ref())
+            .map_or(core::ptr::null(), |d| d.compressed_bytes.as_ptr())
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn glb_primitive_draco_data_len(ptr: *const ParsedGlb, idx: u32) -> u32 {
+    if ptr.is_null() { return 0; }
+    unsafe {
+        (&*ptr)
+            .primitives
+            .get(idx as usize)
+            .and_then(|p| p.draco.as_ref())
+            .map_or(0, |d| d.compressed_bytes.len() as u32)
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn glb_primitive_draco_copy_attrs(ptr: *const ParsedGlb, idx: u32, out_i32_ptr: *mut i32) {
+    if ptr.is_null() || out_i32_ptr.is_null() { return; }
+    unsafe {
+        if let Some(d) = (&*ptr).primitives.get(idx as usize).and_then(|p| p.draco.as_ref()) {
+            let out = core::slice::from_raw_parts_mut(out_i32_ptr, 7);
+            out[0] = d.attr_position;
+            out[1] = d.attr_normal;
+            out[2] = d.attr_uv0;
+            out[3] = d.attr_uv1;
+            out[4] = d.attr_tangent;
+            out[5] = d.attr_joints;
+            out[6] = d.attr_weights;
+        }
     }
 }
 
 #[no_mangle]
 pub extern "C" fn glb_primitive_bounds_ptr(ptr: *const ParsedGlb, idx: u32) -> *const f32 {
     if ptr.is_null() { return core::ptr::null(); }
-    unsafe {
-        (&*ptr).primitives.get(idx as usize).map_or(core::ptr::null(), |p| p.bounds.as_ptr())
-    }
+    unsafe { (&*ptr).primitives.get(idx as usize).map_or(core::ptr::null(), |p| p.bounds.as_ptr()) }
 }
 
 #[no_mangle]
 pub extern "C" fn glb_primitive_material_index(ptr: *const ParsedGlb, idx: u32) -> i32 {
     if ptr.is_null() { return -1; }
-    unsafe {
-        (&*ptr).primitives.get(idx as usize).map_or(-1, |p| p.material_index)
-    }
+    unsafe { (&*ptr).primitives.get(idx as usize).map_or(-1, |p| p.material_index) }
 }
 
 #[no_mangle]
@@ -427,7 +670,7 @@ pub extern "C" fn glb_material_copy_f32(ptr: *const ParsedGlb, idx: u32, out_ptr
     if ptr.is_null() || out_ptr.is_null() { return; }
     unsafe {
         if let Some(m) = (&*ptr).materials.get(idx as usize) {
-            let out = core::slice::from_raw_parts_mut(out_ptr, 9);
+            let out = core::slice::from_raw_parts_mut(out_ptr, 12);
             out[0] = m.base_color[0];
             out[1] = m.base_color[1];
             out[2] = m.base_color[2];
@@ -437,19 +680,26 @@ pub extern "C" fn glb_material_copy_f32(ptr: *const ParsedGlb, idx: u32, out_ptr
             out[6] = m.emissive[0];
             out[7] = m.emissive[1];
             out[8] = m.emissive[2];
+            out[9] = m.alpha_cutoff;
+            out[10] = m.occlusion_strength;
+            out[11] = if m.double_sided { 1.0 } else { 0.0 };
         }
     }
 }
 
 #[no_mangle]
-pub extern "C" fn glb_material_copy_images(ptr: *const ParsedGlb, idx: u32, out_ptr: *mut i32) {
+pub extern "C" fn glb_material_copy_i32(ptr: *const ParsedGlb, idx: u32, out_ptr: *mut i32) {
     if ptr.is_null() || out_ptr.is_null() { return; }
     unsafe {
         if let Some(m) = (&*ptr).materials.get(idx as usize) {
-            let out = core::slice::from_raw_parts_mut(out_ptr, 3);
+            let out = core::slice::from_raw_parts_mut(out_ptr, 7);
             out[0] = m.base_color_image;
             out[1] = m.normal_image;
             out[2] = m.metallic_roughness_image;
+            out[3] = m.occlusion_image;
+            out[4] = m.emissive_image;
+            out[5] = m.alpha_mode as i32;
+            out[6] = m.occlusion_tex_coord as i32;
         }
     }
 }
@@ -463,33 +713,25 @@ pub extern "C" fn glb_image_count(ptr: *const ParsedGlb) -> u32 {
 #[no_mangle]
 pub extern "C" fn glb_image_data_ptr(ptr: *const ParsedGlb, idx: u32) -> *const u8 {
     if ptr.is_null() { return core::ptr::null(); }
-    unsafe {
-        (&*ptr).images.get(idx as usize).map_or(core::ptr::null(), |im| im.data.as_ptr())
-    }
+    unsafe { (&*ptr).images.get(idx as usize).map_or(core::ptr::null(), |im| im.data.as_ptr()) }
 }
 
 #[no_mangle]
 pub extern "C" fn glb_image_data_len(ptr: *const ParsedGlb, idx: u32) -> u32 {
     if ptr.is_null() { return 0; }
-    unsafe {
-        (&*ptr).images.get(idx as usize).map_or(0, |im| im.data.len() as u32)
-    }
+    unsafe { (&*ptr).images.get(idx as usize).map_or(0, |im| im.data.len() as u32) }
 }
 
 #[no_mangle]
 pub extern "C" fn glb_image_mime_ptr(ptr: *const ParsedGlb, idx: u32) -> *const u8 {
     if ptr.is_null() { return core::ptr::null(); }
-    unsafe {
-        (&*ptr).images.get(idx as usize).map_or(core::ptr::null(), |im| im.mime_type.as_ptr())
-    }
+    unsafe { (&*ptr).images.get(idx as usize).map_or(core::ptr::null(), |im| im.mime_type.as_ptr()) }
 }
 
 #[no_mangle]
 pub extern "C" fn glb_image_mime_len(ptr: *const ParsedGlb, idx: u32) -> u32 {
     if ptr.is_null() { return 0; }
-    unsafe {
-        (&*ptr).images.get(idx as usize).map_or(0, |im| im.mime_type.len() as u32)
-    }
+    unsafe { (&*ptr).images.get(idx as usize).map_or(0, |im| im.mime_type.len() as u32) }
 }
 
 #[no_mangle]
@@ -508,10 +750,11 @@ pub extern "C" fn glb_node_copy_meta(
     if ptr.is_null() || out_i32_ptr.is_null() || out_f32_ptr.is_null() { return; }
     unsafe {
         if let Some(n) = (&*ptr).nodes.get(idx as usize) {
-            let oi = core::slice::from_raw_parts_mut(out_i32_ptr, 3);
+            let oi = core::slice::from_raw_parts_mut(out_i32_ptr, 4);
             oi[0] = n.parent;
             oi[1] = n.primitive_start as i32;
             oi[2] = n.primitive_count as i32;
+            oi[3] = n.skin_index;
 
             let of = core::slice::from_raw_parts_mut(out_f32_ptr, 10);
             of[0] = n.translation[0];
@@ -526,4 +769,46 @@ pub extern "C" fn glb_node_copy_meta(
             of[9] = n.scale[2];
         }
     }
+}
+
+#[no_mangle]
+pub extern "C" fn glb_animation_count(ptr: *const ParsedGlb) -> u32 {
+    if ptr.is_null() { return 0; }
+    unsafe { (&*ptr).animations.len() as u32 }
+}
+
+#[no_mangle]
+pub extern "C" fn glb_animation_name_ptr(ptr: *const ParsedGlb, idx: u32) -> *const u8 {
+    if ptr.is_null() { return core::ptr::null(); }
+    unsafe { (&*ptr).animations.get(idx as usize).map_or(core::ptr::null(), |a| a.name.as_ptr()) }
+}
+
+#[no_mangle]
+pub extern "C" fn glb_animation_name_len(ptr: *const ParsedGlb, idx: u32) -> u32 {
+    if ptr.is_null() { return 0; }
+    unsafe { (&*ptr).animations.get(idx as usize).map_or(0, |a| a.name.len() as u32) }
+}
+
+#[no_mangle]
+pub extern "C" fn glb_animation_duration(ptr: *const ParsedGlb, idx: u32) -> f32 {
+    if ptr.is_null() { return 0.0; }
+    unsafe { (&*ptr).animations.get(idx as usize).map_or(0.0, |a| a.duration) }
+}
+
+#[no_mangle]
+pub extern "C" fn glb_skin_count(ptr: *const ParsedGlb) -> u32 {
+    if ptr.is_null() { return 0; }
+    unsafe { (&*ptr).skins.len() as u32 }
+}
+
+#[no_mangle]
+pub extern "C" fn glb_skin_joints_ptr(ptr: *const ParsedGlb, idx: u32) -> *const u32 {
+    if ptr.is_null() { return core::ptr::null(); }
+    unsafe { (&*ptr).skins.get(idx as usize).map_or(core::ptr::null(), |s| s.joints.as_ptr()) }
+}
+
+#[no_mangle]
+pub extern "C" fn glb_skin_joints_len(ptr: *const ParsedGlb, idx: u32) -> u32 {
+    if ptr.is_null() { return 0; }
+    unsafe { (&*ptr).skins.get(idx as usize).map_or(0, |s| s.joints.len() as u32) }
 }

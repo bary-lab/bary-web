@@ -1,3 +1,4 @@
+pub mod animation;
 pub mod gltf;
 pub mod handle;
 pub mod kernels;

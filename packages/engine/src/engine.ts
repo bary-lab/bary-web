@@ -12,8 +12,16 @@ export interface EngineOptions extends WasmLoadOptions {
   antialias?: boolean;
   shadows?: boolean;
   exposure?: number;
+  iblIntensity?: number;
+  bloomEnabled?: boolean;
+  bloomThreshold?: number;
+  bloomIntensity?: number;
+  ssaoEnabled?: boolean;
+  ssaoIntensity?: number;
+  vignette?: number;
   skyHorizon?: ColorRGB;
   skyZenith?: ColorRGB;
+  backdropMode?: 'sky' | 'studio';
   powerPreference?: GPUPowerPreference;
   maxPixelRatio?: number;
   initialCapacity?: number;
@@ -104,13 +112,21 @@ export class FerrumEngine {
     return new OrbitControls(this.scene.camera, this.canvas, options);
   }
 
-  /** Renders a single frame immediately (runs WASM world step + WebGPU compute cull + shadows + PBR). */
+  /**
+   * Renders a single frame immediately:
+   * 1. Rust keyframe animation evaluation -> local TRS
+   * 2. Rust hierarchy world matrix & bounds propagation
+   * 3. Rust skeletal skin joint matrix computation
+   * 4. WebGPU compute cull -> shadow map -> HDR PBR + PMREM IBL -> SSAO + Bloom + ACES composite
+   */
   render(dtSec = 0): void {
     if (this.disposed) return;
     this.elapsedSec += dtSec;
 
     const stepStart = performance.now();
+    this.world.stepAnimations(dtSec);
     this.world.step();
+    this.world.stepSkins();
     const cpuStepMs = performance.now() - stepStart;
 
     const telemetry = this.renderer.renderFrame(
@@ -195,7 +211,7 @@ export async function createEngine(options: EngineOptions): Promise<FerrumEngine
   if (typeof navigator === 'undefined' || !navigator.gpu) {
     throw new FerrumWebGPUError(
       'WEBGPU_UNSUPPORTED',
-      'WebGPU is not available in this browser/environment. Ferrum 1.0 requires a WebGPU-capable browser (Chrome 113+, Edge 113+, Safari 18+, Firefox 141+).',
+      'WebGPU is not available in this browser/environment. Ferrum 2.0 requires a WebGPU-capable browser (Chrome 113+, Edge 113+, Safari 18+, Firefox 141+).',
     );
   }
 
@@ -237,8 +253,16 @@ export async function createEngine(options: EngineOptions): Promise<FerrumEngine
     antialias: options.antialias,
     shadows: options.shadows,
     exposure: options.exposure,
+    iblIntensity: options.iblIntensity,
+    bloomEnabled: options.bloomEnabled,
+    bloomThreshold: options.bloomThreshold,
+    bloomIntensity: options.bloomIntensity,
+    ssaoEnabled: options.ssaoEnabled,
+    ssaoIntensity: options.ssaoIntensity,
+    vignette: options.vignette,
     skyHorizon: options.skyHorizon,
     skyZenith: options.skyZenith,
+    backdropMode: options.backdropMode,
   });
 
   const world = new WasmWorld(wasmModule, options.initialCapacity ?? 1024);

@@ -1,7 +1,7 @@
 {
   "name": "@ferrum/engine",
-  "version": "1.0.0",
-  "description": "Ultra-fast WebGPU-first 3D engine powered by a zero-dependency Rust WebAssembly SoA kernel.",
+  "version": "2.0.0",
+  "description": "Photorealistic WebGPU-first HDR 3D engine powered by a zero-dependency Rust WebAssembly SoA, animation, skinning & glTF 2.0 kernel.",
   "type": "module",
   "license": "MIT",
   "sideEffects": false,

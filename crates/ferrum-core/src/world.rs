@@ -6,6 +6,7 @@ use crate::math::{Mat4, Quat, Vec3};
 
 pub const CHUNK_SIZE: usize = 256;
 pub const BATCH_NONE: u32 = u32::MAX;
+pub const SKIN_NONE: u32 = u32::MAX;
 
 /// Entity flags packed into `instance_meta[slot * 4 + 2]`.
 pub const FLAG_ALIVE: u32 = 1 << 0;
@@ -38,7 +39,7 @@ pub struct World {
     // GPU-ready output buffers
     pub world_matrices: Vec<f32>, // stride 16 f32
     pub world_bounds: Vec<f32>,   // stride 4 f32
-    pub instance_meta: Vec<u32>,  // stride 4 u32: [batch_id, material_id, flags, entity_id_raw]
+    pub instance_meta: Vec<u32>,  // stride 4 u32: [batch_id, material_id, flags, skin_offset]
 
     // Hierarchy
     pub parents: Vec<u32>,
@@ -228,7 +229,7 @@ impl World {
         self.instance_meta[p4] = batch_id;
         self.instance_meta[p4 + 1] = material_id;
         self.instance_meta[p4 + 2] = flags;
-        self.instance_meta[p4 + 3] = id.0;
+        self.instance_meta[p4 + 3] = SKIN_NONE;
 
         self.parents[s] = u32::MAX;
         self.child_counts[s] = 0;
@@ -305,6 +306,7 @@ impl World {
         self.generations[s] = EntityId::next_generation(self.generations[s]);
         self.instance_meta[p4] = BATCH_NONE;
         self.instance_meta[p4 + 2] = 0; // clear FLAG_ALIVE & FLAG_VISIBLE for GPU cull
+        self.instance_meta[p4 + 3] = SKIN_NONE;
         self.parents[s] = u32::MAX;
         self.child_counts[s] = 0;
         self.depths[s] = 0;
@@ -433,6 +435,14 @@ impl World {
         } else {
             self.instance_meta[flags_idx] &= !FLAG_CAST_SHADOW;
         }
+        self.meta_dirty = 1;
+        self.mark_chunk_dirty_for_slot(s);
+        true
+    }
+
+    pub fn set_skin_offset(&mut self, id: EntityId, skin_offset: u32) -> bool {
+        let Some(s) = self.resolve_alive_slot(id) else { return false };
+        self.instance_meta[s * 4 + 3] = skin_offset;
         self.meta_dirty = 1;
         self.mark_chunk_dirty_for_slot(s);
         true

@@ -1,17 +1,27 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { loadFerrumWasm } from './wasm/loader.js';
-import { WasmWorld } from './wasm/kernel.js';
-import { Geometries } from './geometry/primitives.js';
-import { PerspectiveCamera } from './scene/camera.js';
-import { MaterialTable } from './scene/material.js';
-import { LightRig } from './scene/lights.js';
 import { FerrumWebGPUError } from './errors.js';
+import { Geometries, VERTEX_FLOATS } from './geometry/primitives.js';
 import { createEngine, FERRUM_VERSION } from './index.js';
-import { CULL_WGSL, PBR_UNTEXTURED_WGSL, PBR_WGSL, SHADOW_WGSL, SKY_WGSL } from './renderer/shaders.js';
+import {
+  CULL_WGSL,
+  PBR_SKINNED_WGSL,
+  PBR_UNTEXTURED_WGSL,
+  PBR_WGSL,
+  SHADOW_SKINNED_WGSL,
+  SHADOW_STATIC_WGSL,
+  SKY_WGSL,
+} from './renderer/shaders.js';
+import { PerspectiveCamera } from './scene/camera.js';
+import { LightRig } from './scene/lights.js';
+import { MATERIAL_FLOATS, MaterialTable } from './scene/material.js';
+import { ALPHA_BLEND, ALPHA_MASK, WasmWorld } from './wasm/kernel.js';
+import { loadFerrumWasm } from './wasm/loader.js';
 
 function buildMinimalTestGlb(): Uint8Array {
   const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
-  const indices = new Uint16Array([0, 1, 2, 0]); // padded to 8 bytes
+  const indices = new Uint16Array([0, 1, 2, 0]);
   const bin = new Uint8Array(positions.byteLength + indices.byteLength);
   bin.set(new Uint8Array(positions.buffer), 0);
   bin.set(new Uint8Array(indices.buffer), positions.byteLength);
@@ -21,6 +31,9 @@ function buildMinimalTestGlb(): Uint8Array {
     nodes: [{ mesh: 0, translation: [2, 3, 4] }],
     materials: [
       {
+        alphaMode: 'MASK',
+        alphaCutoff: 0.35,
+        doubleSided: true,
         pbrMetallicRoughness: {
           baseColorFactor: [0.2, 0.7, 0.9, 1.0],
           metallicFactor: 0.75,
@@ -69,7 +82,9 @@ function buildMinimalTestGlb(): Uint8Array {
   return glb;
 }
 
-describe('@ferrum/engine core + real WASM integration', () => {
+const MODELS_DIR = path.resolve(import.meta.dirname, '../../../apps/benchmark/public/models');
+
+describe('@ferrum/engine 2.0 core + real WASM integration', () => {
   it('loads compiled ferrum.wasm and survives memory.grow across 60,000 entities via WasmMemoryGuard', async () => {
     const module = await loadFerrumWasm();
     const world = new WasmWorld(module, 256);
@@ -78,7 +93,6 @@ describe('@ferrum/engine core + real WASM integration', () => {
     expect(ids.length).toBe(60_000);
     expect(world.activeCount).toBe(60_000);
 
-    // Views must remain valid after large WASM linear memory growth
     world.stepOrbitalSwarm(0, 60_000, 1.25, 0.016);
     const matrices = world.matricesView();
     expect(matrices.length).toBeGreaterThanOrEqual(60_000 * 16);
@@ -90,18 +104,92 @@ describe('@ferrum/engine core + real WASM integration', () => {
     world.dispose();
   });
 
-  it('parses binary GLB via Rust WASM and returns aligned 48-byte GPU vertices and hierarchy', async () => {
+  it('parses binary GLB via Rust WASM into 56-byte GPU vertices and extended PBR materials', async () => {
     const module = await loadFerrumWasm();
     const world = new WasmWorld(module, 64);
 
     const parsed = world.parseGLB(buildMinimalTestGlb());
     expect(parsed.primitives.length).toBe(1);
-    expect(parsed.primitives[0].vertices.length).toBe(3 * 12);
+    expect(parsed.primitives[0].vertices.length).toBe(3 * VERTEX_FLOATS);
     expect(Array.from(parsed.primitives[0].indices)).toEqual([0, 1, 2]);
     expect(parsed.materials.length).toBe(1);
     expect(parsed.materials[0].metallic).toBeCloseTo(0.75, 4);
+    expect(parsed.materials[0].alphaMode).toBe(ALPHA_MASK);
+    expect(parsed.materials[0].alphaCutoff).toBeCloseTo(0.35, 4);
+    expect(parsed.materials[0].doubleSided).toBe(true);
     expect(parsed.nodes.length).toBe(1);
     expect(parsed.nodes[0].translation).toEqual([2, 3, 4]);
+
+    world.dispose();
+  });
+
+  it('parses official Three.js LittlestTokyo, DamagedHelmet, and RobotExpressive GLBs & steps animations/skins in WASM', async () => {
+    const module = await loadFerrumWasm();
+    const world = new WasmWorld(module, 1024);
+
+    // 1. LittlestTokyo.glb (Draco + 214 nodes + 1 animation + 32-joint skin)
+    const tokyoPath = path.join(MODELS_DIR, 'LittlestTokyo.glb');
+    if (fs.existsSync(tokyoPath)) {
+      const tokyo = world.parseGLB(fs.readFileSync(tokyoPath), true);
+      expect(tokyo.nodes.length).toBe(214);
+      expect(tokyo.primitives.length).toBe(71);
+      expect(tokyo.primitives.every((p) => p.draco !== null)).toBe(true);
+      expect(tokyo.materials.length).toBe(15);
+      expect(tokyo.animations.length).toBe(1);
+      expect(tokyo.animations[0].duration).toBeGreaterThan(5);
+      expect(tokyo.skins.length).toBe(1);
+      expect(tokyo.skins[0].joints.length).toBe(32);
+
+      // Instantiate node entities and step animation + skeletal skin matrices in Rust
+      const nodeIds = new Uint32Array(tokyo.nodes.length);
+      for (let i = 0; i < tokyo.nodes.length; i++) {
+        nodeIds[i] = world.spawn(0, 0, 1.0);
+        const n = tokyo.nodes[i];
+        world.setPosition(nodeIds[i], n.translation[0], n.translation[1], n.translation[2]);
+        world.setRotation(nodeIds[i], n.rotation[0], n.rotation[1], n.rotation[2], n.rotation[3]);
+        world.setScale(nodeIds[i], n.scale[0], n.scale[1], n.scale[2]);
+      }
+      for (let i = 0; i < tokyo.nodes.length; i++) {
+        if (tokyo.nodes[i].parent >= 0) {
+          world.setParent(nodeIds[i], nodeIds[tokyo.nodes[i].parent]);
+        }
+      }
+
+      const animId = world.addAnimationInstance(tokyo.animations[0].clipId, nodeIds);
+      const jointIds = Array.from(tokyo.skins[0].joints, (idx) => nodeIds[idx]);
+      const { gpuOffset } = world.addSkinInstance(tokyo.skins[0].defId, nodeIds[0], jointIds);
+      expect(gpuOffset).toBe(0);
+
+      world.stepAnimations(1.25);
+      world.step();
+      world.stepSkins();
+      const jm = world.jointMatricesView();
+      expect(jm.length).toBe(32 * 16);
+      expect(Number.isFinite(jm[0])).toBe(true);
+      expect(Number.isFinite(jm[31 * 16 + 12])).toBe(true);
+      world.removeAnimationInstance(animId);
+    }
+
+    // 2. DamagedHelmet.glb (5-texture PBR)
+    const helmetPath = path.join(MODELS_DIR, 'DamagedHelmet.glb');
+    if (fs.existsSync(helmetPath)) {
+      const helmet = world.parseGLB(fs.readFileSync(helmetPath), true);
+      expect(helmet.primitives.length).toBe(1);
+      expect(helmet.materials[0].baseColorImage).toBeGreaterThanOrEqual(0);
+      expect(helmet.materials[0].normalImage).toBeGreaterThanOrEqual(0);
+      expect(helmet.materials[0].metallicRoughnessImage).toBeGreaterThanOrEqual(0);
+      expect(helmet.materials[0].occlusionImage).toBeGreaterThanOrEqual(0);
+      expect(helmet.materials[0].emissiveImage).toBeGreaterThanOrEqual(0);
+    }
+
+    // 3. RobotExpressive.glb (14 animation clips + 2 skins)
+    const robotPath = path.join(MODELS_DIR, 'RobotExpressive.glb');
+    if (fs.existsSync(robotPath)) {
+      const robot = world.parseGLB(fs.readFileSync(robotPath), true);
+      expect(robot.animations.length).toBe(14);
+      expect(robot.skins.length).toBe(2);
+      expect(robot.animations.some((a) => a.name === 'Dance')).toBe(true);
+    }
 
     world.dispose();
   });
@@ -119,7 +207,7 @@ describe('@ferrum/engine core + real WASM integration', () => {
     cam.lookAt(0, 0, 0);
     cam.updateMatrices();
 
-    const ray = cam.screenPointToRay(0, 0); // screen center
+    const ray = cam.screenPointToRay(0, 0);
     const hit = world.raycast(ray.origin, ray.direction);
     expect(hit).not.toBeNull();
     expect(hit!.entityId).toBe(target);
@@ -128,7 +216,7 @@ describe('@ferrum/engine core + real WASM integration', () => {
     world.dispose();
   });
 
-  it('generates valid 48-byte GPU primitives with unit normals and accurate bounds', () => {
+  it('generates valid 56-byte GPU primitives with unit normals and accurate bounds', () => {
     const all = [
       Geometries.box(2, 2, 2),
       Geometries.sphere(1.5, 16, 12),
@@ -138,37 +226,42 @@ describe('@ferrum/engine core + real WASM integration', () => {
       Geometries.icosahedron(1.0, 1),
     ];
     for (const geo of all) {
-      expect(geo.vertices.length).toBe(geo.vertexCount * 12);
+      expect(geo.vertices.length).toBe(geo.vertexCount * VERTEX_FLOATS);
       expect(geo.indices.length).toBe(geo.indexCount);
       expect(geo.bounds[3]).toBeGreaterThan(0);
-      // Every normal has unit length ~1
       for (let v = 0; v < geo.vertexCount; v++) {
-        const nx = geo.vertices[v * 12 + 3];
-        const ny = geo.vertices[v * 12 + 4];
-        const nz = geo.vertices[v * 12 + 5];
-        const len = Math.hypot(nx, ny, nz);
-        expect(len).toBeCloseTo(1.0, 2);
+        const nx = geo.vertices[v * VERTEX_FLOATS + 3];
+        const ny = geo.vertices[v * VERTEX_FLOATS + 4];
+        const nz = geo.vertices[v * VERTEX_FLOATS + 5];
+        expect(Math.hypot(nx, ny, nz)).toBeCloseTo(1.0, 2);
       }
-      // Every index is in bounds
       for (let i = 0; i < geo.indexCount; i++) {
         expect(geo.indices[i]).toBeLessThan(geo.vertexCount);
       }
     }
   });
 
-  it('packs PBR material table and LightRig GPU buffers cleanly', () => {
+  it('packs 64-byte PBR material table and LightRig GPU buffers cleanly', () => {
     const table = new MaterialTable();
     const id = table.register({
-      baseColor: [0.9, 0.2, 0.1, 1],
+      baseColor: [0.9, 0.2, 0.1, 0.6],
       metallic: 0.8,
       roughness: 0.25,
       emissive: [0.1, 0.05, 0],
+      alphaMode: ALPHA_BLEND,
+      doubleSided: true,
+      occlusionTexCoord: 1,
     });
     expect(id).toBeGreaterThanOrEqual(1);
+    expect(table.alphaModeOf(id)).toBe(ALPHA_BLEND);
+    expect(table.isDoubleSided(id)).toBe(true);
     const data = table.dataView();
-    expect(data[id * 12 + 0]).toBeCloseTo(0.9, 4);
-    expect(data[id * 12 + 4]).toBeCloseTo(0.8, 4);
-    expect(data[id * 12 + 5]).toBeCloseTo(0.25, 4);
+    expect(data[id * MATERIAL_FLOATS + 0]).toBeCloseTo(0.9, 4);
+    expect(data[id * MATERIAL_FLOATS + 4]).toBeCloseTo(0.8, 4);
+    expect(data[id * MATERIAL_FLOATS + 5]).toBeCloseTo(0.25, 4);
+    expect(data[id * MATERIAL_FLOATS + 13]).toBeCloseTo(1.0, 4);
+    expect(data[id * MATERIAL_FLOATS + 14]).toBeCloseTo(1.0, 4);
+    expect(data[id * MATERIAL_FLOATS + 15]).toBeCloseTo(ALPHA_BLEND, 4);
 
     const rig = new LightRig();
     rig.addPointLight({ position: [3, 4, 5], color: [1, 0.8, 0.6], intensity: 12, range: 20 });
@@ -180,11 +273,9 @@ describe('@ferrum/engine core + real WASM integration', () => {
     expect(err.code).toBe('WEBGPU_UNSUPPORTED');
   });
 
-  it('exposes 1.0.0 version and throws typed FerrumWebGPUError when WebGPU is unavailable', async () => {
-    expect(FERRUM_VERSION).toBe('1.0.0');
-    await expect(
-      createEngine({ canvas: {} as HTMLCanvasElement }),
-    ).rejects.toMatchObject({
+  it('exposes 2.0.0 version and throws typed FerrumWebGPUError when WebGPU is unavailable', async () => {
+    expect(FERRUM_VERSION).toBe('2.0.0');
+    await expect(createEngine({ canvas: {} as HTMLCanvasElement })).rejects.toMatchObject({
       name: 'FerrumWebGPUError',
       code: 'WEBGPU_UNSUPPORTED',
     });
@@ -192,7 +283,15 @@ describe('@ferrum/engine core + real WASM integration', () => {
 
   it('uses no WGSL reserved keywords as identifiers across all shaders', () => {
     const reserved = /\b(let|var)\s+(meta|self|super|type|ref|mod|match|trait|union|yield|async|await)\b/;
-    for (const src of [CULL_WGSL, SHADOW_WGSL, SKY_WGSL, PBR_UNTEXTURED_WGSL, PBR_WGSL]) {
+    for (const src of [
+      CULL_WGSL,
+      SHADOW_STATIC_WGSL,
+      SHADOW_SKINNED_WGSL,
+      SKY_WGSL,
+      PBR_UNTEXTURED_WGSL,
+      PBR_WGSL,
+      PBR_SKINNED_WGSL,
+    ]) {
       expect(src).not.toMatch(reserved);
     }
   });

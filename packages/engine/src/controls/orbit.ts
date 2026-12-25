@@ -88,6 +88,22 @@ export class OrbitControls {
     this.applyToCamera();
   }
 
+  /** Re-reads the camera's current `position` and `target` into spherical orbit coordinates. */
+  syncFromCamera(): void {
+    this.target[0] = this.camera.target[0];
+    this.target[1] = this.camera.target[1];
+    this.target[2] = this.camera.target[2];
+    const dx = this.camera.position[0] - this.target[0];
+    const dy = this.camera.position[1] - this.target[1];
+    const dz = this.camera.position[2] - this.target[2];
+    this.radius = Math.max(this.minDistance, Math.min(this.maxDistance, Math.hypot(dx, dy, dz)));
+    this.theta = Math.atan2(dx, dz);
+    this.phi = Math.acos(Math.max(-0.999, Math.min(0.999, dy / Math.max(this.radius, 1e-5))));
+    this.targetRadius = this.radius;
+    this.targetTheta = this.theta;
+    this.targetPhi = this.phi;
+  }
+
   update(dt: number): void {
     if (this.disposed) return;
     if (this.autoRotate && !this.dragging) {

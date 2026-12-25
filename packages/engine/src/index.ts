@@ -1,4 +1,4 @@
-export const FERRUM_VERSION = '1.0.0';
+export const FERRUM_VERSION = '2.0.0';
 
 export { createEngine, FerrumEngine, type EngineOptions, type EngineStats } from './engine.js';
 export {
@@ -32,6 +32,8 @@ export {
   MAT_TEX_BASE_COLOR,
   MAT_TEX_NORMAL,
   MAT_TEX_METALLIC_ROUGHNESS,
+  MAT_TEX_OCCLUSION,
+  MAT_TEX_EMISSIVE,
   type PBRMaterialDescriptor,
 } from './scene/material.js';
 export {
@@ -40,7 +42,18 @@ export {
   type SpawnGroupOptions,
   type SceneRaycastHit,
 } from './scene/scene.js';
-export type { LoadedGLBResult, LoadGLBOptions } from './scene/gltf.js';
+export {
+  GLBAsset,
+  type GLBInstance,
+  type InstantiateGLBOptions,
+  type LoadedGLBResult,
+  type LoadGLBOptions,
+} from './scene/gltf.js';
+export {
+  configureDracoDecoder,
+  decodeDracoPrimitive,
+  type DracoDecoderOptions,
+} from './scene/draco.js';
 export {
   loadFerrumWasm,
   FERRUM_WASM_META,
@@ -51,6 +64,10 @@ export {
   WasmMemoryGuard,
   ENTITY_NONE,
   BATCH_NONE,
+  SKIN_NONE,
+  ALPHA_OPAQUE,
+  ALPHA_MASK,
+  ALPHA_BLEND,
   CHUNK_SIZE,
   type WorldZeroCopyViews,
   type RaycastResult,
@@ -59,6 +76,9 @@ export {
   type ParsedGlbMaterial,
   type ParsedGlbImage,
   type ParsedGlbNode,
+  type ParsedGlbAnimation,
+  type ParsedGlbSkin,
+  type ParsedDracoInfo,
 } from './wasm/kernel.js';
 export {
   normalize3,
