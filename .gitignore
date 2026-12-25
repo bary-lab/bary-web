@@ -1,0 +1,7 @@
+node_modules/
+target/
+dist/
+*.tgz
+.DS_Store
+*.log
+packages/engine/src/wasm/embedded.ts

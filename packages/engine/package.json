@@ -1,0 +1,45 @@
+{
+  "name": "@ferrum/engine",
+  "version": "1.0.0",
+  "description": "Ultra-fast WebGPU-first 3D engine powered by a zero-dependency Rust WebAssembly SoA kernel.",
+  "type": "module",
+  "license": "MIT",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./ferrum.wasm": "./dist/ferrum.wasm"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "webgpu",
+    "3d",
+    "engine",
+    "rust",
+    "wasm",
+    "threejs",
+    "pbr",
+    "gltf",
+    "glb",
+    "graphics",
+    "game-engine"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "build:wasm": "node scripts/build-wasm.mjs",
+    "build:ts": "tsc -p tsconfig.json",
+    "build": "npm run build:wasm && npm run build:ts",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  }
+}

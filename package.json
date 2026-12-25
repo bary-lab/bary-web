@@ -1,0 +1,28 @@
+{
+  "name": "ferrum-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build:wasm": "npm run build:wasm -w @ferrum/engine",
+    "build:engine": "npm run build -w @ferrum/engine",
+    "build:benchmark": "npm run build -w @ferrum/benchmark",
+    "build": "npm run build:engine && npm run build:benchmark",
+    "test:rust": "cargo test --workspace",
+    "test:engine": "npm test -w @ferrum/engine",
+    "test": "npm run test:rust && npm run test:engine",
+    "dev": "npm run dev -w @ferrum/benchmark",
+    "preview": "npm run preview -w @ferrum/benchmark"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@webgpu/types": "^0.1.74",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0",
+    "vitest": "^3.0.5"
+  }
+}
