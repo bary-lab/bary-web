@@ -1,0 +1,337 @@
+import type { BoundingSphereTuple } from '../math/types.js';
+
+/**
+ * Interleaved 48-byte GPU vertex layout:
+ * - position: vec3f (offset 0)
+ * - normal:   vec3f (offset 12)
+ * - uv:       vec2f (offset 24)
+ * - tangent:  vec4f (offset 32)
+ */
+export const VERTEX_FLOATS = 12;
+export const VERTEX_STRIDE_BYTES = VERTEX_FLOATS * 4;
+
+export interface GeometryData {
+  vertices: Float32Array;
+  indices: Uint32Array;
+  bounds: BoundingSphereTuple;
+  vertexCount: number;
+  indexCount: number;
+}
+
+export function computeBoundingSphereFromVertices(vertices: Float32Array): BoundingSphereTuple {
+  const vCount = Math.floor(vertices.length / VERTEX_FLOATS);
+  if (vCount === 0) return [0, 0, 0, 0];
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let i = 0; i < vCount; i++) {
+    const o = i * VERTEX_FLOATS;
+    const x = vertices[o], y = vertices[o + 1], z = vertices[o + 2];
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+  }
+  const cx = (minX + maxX) * 0.5;
+  const cy = (minY + maxY) * 0.5;
+  const cz = (minZ + maxZ) * 0.5;
+  let maxR2 = 0;
+  for (let i = 0; i < vCount; i++) {
+    const o = i * VERTEX_FLOATS;
+    const dx = vertices[o] - cx;
+    const dy = vertices[o + 1] - cy;
+    const dz = vertices[o + 2] - cz;
+    const r2 = dx * dx + dy * dy + dz * dz;
+    if (r2 > maxR2) maxR2 = r2;
+  }
+  return [cx, cy, cz, Math.sqrt(maxR2)];
+}
+
+function finalizeGeometry(verts: number[], indices: number[]): GeometryData {
+  const vertices = new Float32Array(verts);
+  const idx = new Uint32Array(indices);
+  return {
+    vertices,
+    indices: idx,
+    bounds: computeBoundingSphereFromVertices(vertices),
+    vertexCount: vertices.length / VERTEX_FLOATS,
+    indexCount: idx.length,
+  };
+}
+
+function pushVertex(
+  out: number[],
+  px: number, py: number, pz: number,
+  nx: number, ny: number, nz: number,
+  u: number, v: number,
+  tx: number, ty: number, tz: number, tw = 1,
+): void {
+  out.push(px, py, pz, nx, ny, nz, u, v, tx, ty, tz, tw);
+}
+
+export const Geometries = {
+  box(width = 1, height = 1, depth = 1): GeometryData {
+    const hx = width * 0.5;
+    const hy = height * 0.5;
+    const hz = depth * 0.5;
+    const verts: number[] = [];
+    const indices: number[] = [];
+
+    const addFace = (
+      corners: [number, number, number][],
+      n: [number, number, number],
+      t: [number, number, number],
+    ) => {
+      const base = verts.length / VERTEX_FLOATS;
+      const uvs: [number, number][] = [[0, 1], [1, 1], [1, 0], [0, 0]];
+      for (let i = 0; i < 4; i++) {
+        const c = corners[i];
+        pushVertex(verts, c[0], c[1], c[2], n[0], n[1], n[2], uvs[i][0], uvs[i][1], t[0], t[1], t[2], 1);
+      }
+      indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    };
+
+    // +Z front
+    addFace([[-hx, -hy, hz], [hx, -hy, hz], [hx, hy, hz], [-hx, hy, hz]], [0, 0, 1], [1, 0, 0]);
+    // -Z back
+    addFace([[hx, -hy, -hz], [-hx, -hy, -hz], [-hx, hy, -hz], [hx, hy, -hz]], [0, 0, -1], [-1, 0, 0]);
+    // +X right
+    addFace([[hx, -hy, hz], [hx, -hy, -hz], [hx, hy, -hz], [hx, hy, hz]], [1, 0, 0], [0, 0, -1]);
+    // -X left
+    addFace([[-hx, -hy, -hz], [-hx, -hy, hz], [-hx, hy, hz], [-hx, hy, -hz]], [-1, 0, 0], [0, 0, 1]);
+    // +Y top
+    addFace([[-hx, hy, hz], [hx, hy, hz], [hx, hy, -hz], [-hx, hy, -hz]], [0, 1, 0], [1, 0, 0]);
+    // -Y bottom
+    addFace([[-hx, -hy, -hz], [hx, -hy, -hz], [hx, -hy, hz], [-hx, -hy, hz]], [0, -1, 0], [1, 0, 0]);
+
+    return finalizeGeometry(verts, indices);
+  },
+
+  plane(width = 10, depth = 10): GeometryData {
+    const hx = width * 0.5;
+    const hz = depth * 0.5;
+    const verts: number[] = [];
+    pushVertex(verts, -hx, 0, hz, 0, 1, 0, 0, 1, 1, 0, 0, 1);
+    pushVertex(verts, hx, 0, hz, 0, 1, 0, 1, 1, 1, 0, 0, 1);
+    pushVertex(verts, hx, 0, -hz, 0, 1, 0, 1, 0, 1, 0, 0, 1);
+    pushVertex(verts, -hx, 0, -hz, 0, 1, 0, 0, 0, 1, 0, 0, 1);
+    return finalizeGeometry(verts, [0, 1, 2, 0, 2, 3]);
+  },
+
+  sphere(radius = 0.5, widthSegments = 24, heightSegments = 16): GeometryData {
+    const ws = Math.max(3, Math.floor(widthSegments));
+    const hs = Math.max(2, Math.floor(heightSegments));
+    const verts: number[] = [];
+    const indices: number[] = [];
+
+    for (let y = 0; y <= hs; y++) {
+      const v = y / hs;
+      const theta = v * Math.PI;
+      const sinT = Math.sin(theta);
+      const cosT = Math.cos(theta);
+      for (let x = 0; x <= ws; x++) {
+        const u = x / ws;
+        const phi = u * Math.PI * 2;
+        const sinP = Math.sin(phi);
+        const cosP = Math.cos(phi);
+        const nx = -cosP * sinT;
+        const ny = cosT;
+        const nz = sinP * sinT;
+        const tx = sinP;
+        const tz = cosP;
+        pushVertex(verts, nx * radius, ny * radius, nz * radius, nx, ny, nz, u, v, tx, 0, tz, 1);
+      }
+    }
+
+    const row = ws + 1;
+    for (let y = 0; y < hs; y++) {
+      for (let x = 0; x < ws; x++) {
+        const a = y * row + x;
+        const b = a + 1;
+        const c = a + row;
+        const d = c + 1;
+        if (y !== 0) indices.push(a, c, b);
+        if (y !== hs - 1) indices.push(b, c, d);
+      }
+    }
+    return finalizeGeometry(verts, indices);
+  },
+
+  cylinder(radiusTop = 0.5, radiusBottom = 0.5, height = 1, radialSegments = 24): GeometryData {
+    const segs = Math.max(3, Math.floor(radialSegments));
+    const halfH = height * 0.5;
+    const verts: number[] = [];
+    const indices: number[] = [];
+    const slope = (radiusBottom - radiusTop) / Math.max(height, 1e-5);
+
+    // Side
+    for (let y = 0; y <= 1; y++) {
+      const r = y === 0 ? radiusTop : radiusBottom;
+      const py = y === 0 ? halfH : -halfH;
+      for (let x = 0; x <= segs; x++) {
+        const u = x / segs;
+        const theta = u * Math.PI * 2;
+        const sinT = Math.sin(theta);
+        const cosT = Math.cos(theta);
+        const nLen = Math.hypot(sinT, slope, cosT);
+        pushVertex(
+          verts,
+          r * sinT, py, r * cosT,
+          sinT / nLen, slope / nLen, cosT / nLen,
+          u, y,
+          cosT, 0, -sinT, 1,
+        );
+      }
+    }
+    const stride = segs + 1;
+    for (let x = 0; x < segs; x++) {
+      const a = x;
+      const b = x + stride;
+      const c = b + 1;
+      const d = a + 1;
+      indices.push(a, b, d, b, c, d);
+    }
+
+    // Caps
+    const addCap = (top: boolean, radius: number) => {
+      if (radius <= 1e-6) return;
+      const centerIdx = verts.length / VERTEX_FLOATS;
+      const py = top ? halfH : -halfH;
+      const ny = top ? 1 : -1;
+      pushVertex(verts, 0, py, 0, 0, ny, 0, 0.5, 0.5, 1, 0, 0, 1);
+      const ringStart = centerIdx + 1;
+      for (let x = 0; x <= segs; x++) {
+        const theta = (x / segs) * Math.PI * 2;
+        const sinT = Math.sin(theta);
+        const cosT = Math.cos(theta);
+        pushVertex(verts, radius * sinT, py, radius * cosT, 0, ny, 0, sinT * 0.5 + 0.5, cosT * 0.5 + 0.5, 1, 0, 0, 1);
+      }
+      for (let x = 0; x < segs; x++) {
+        if (top) {
+          indices.push(centerIdx, ringStart + x, ringStart + x + 1);
+        } else {
+          indices.push(centerIdx, ringStart + x + 1, ringStart + x);
+        }
+      }
+    };
+    addCap(true, radiusTop);
+    addCap(false, radiusBottom);
+    return finalizeGeometry(verts, indices);
+  },
+
+  torus(radius = 0.7, tube = 0.24, radialSegments = 16, tubularSegments = 32): GeometryData {
+    const rs = Math.max(3, Math.floor(radialSegments));
+    const ts = Math.max(3, Math.floor(tubularSegments));
+    const verts: number[] = [];
+    const indices: number[] = [];
+
+    for (let j = 0; j <= rs; j++) {
+      const v = (j / rs) * Math.PI * 2;
+      const cosV = Math.cos(v);
+      const sinV = Math.sin(v);
+      for (let i = 0; i <= ts; i++) {
+        const u = (i / ts) * Math.PI * 2;
+        const cosU = Math.cos(u);
+        const sinU = Math.sin(u);
+        const px = (radius + tube * cosV) * cosU;
+        const py = tube * sinV;
+        const pz = (radius + tube * cosV) * sinU;
+        const nx = cosV * cosU;
+        const ny = sinV;
+        const nz = cosV * sinU;
+        pushVertex(verts, px, py, pz, nx, ny, nz, i / ts, j / rs, -sinU, 0, cosU, 1);
+      }
+    }
+    const row = ts + 1;
+    for (let j = 0; j < rs; j++) {
+      for (let i = 0; i < ts; i++) {
+        const a = j * row + i;
+        const b = a + row;
+        const c = b + 1;
+        const d = a + 1;
+        indices.push(a, d, b, b, d, c);
+      }
+    }
+    return finalizeGeometry(verts, indices);
+  },
+
+  icosahedron(radius = 0.6, detail = 0): GeometryData {
+    const t = (1 + Math.sqrt(5)) * 0.5;
+    const baseVerts: [number, number, number][] = [
+      [-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0],
+      [0, -1, t], [0, 1, t], [0, -1, -t], [0, 1, -t],
+      [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1],
+    ];
+    let tris: [number, number, number][] = [
+      [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
+      [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+      [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
+      [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+    ];
+
+    const normPt = (p: [number, number, number]): [number, number, number] => {
+      const l = Math.hypot(p[0], p[1], p[2]);
+      return [p[0] / l, p[1] / l, p[2] / l];
+    };
+    const pts = baseVerts.map(normPt);
+
+    for (let d = 0; d < Math.min(detail, 3); d++) {
+      const next: [number, number, number][] = [];
+      const midCache = new Map<string, number>();
+      const mid = (a: number, b: number) => {
+        const key = a < b ? `${a}_${b}` : `${b}_${a}`;
+        const hit = midCache.get(key);
+        if (hit !== undefined) return hit;
+        const pa = pts[a], pb = pts[b];
+        const idx = pts.length;
+        pts.push(normPt([(pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5, (pa[2] + pb[2]) * 0.5]));
+        midCache.set(key, idx);
+        return idx;
+      };
+      for (const [a, b, c] of tris) {
+        const ab = mid(a, b);
+        const bc = mid(b, c);
+        const ca = mid(c, a);
+        next.push([a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]);
+      }
+      tris = next;
+    }
+
+    // Flat-shaded faceted icosahedron when detail === 0 (crisp studio look!), smooth when detail > 0
+    const verts: number[] = [];
+    const indices: number[] = [];
+    if (detail === 0) {
+      for (const [ia, ib, ic] of tris) {
+        const a = pts[ia], b = pts[ib], c = pts[ic];
+        const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+        const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+        const fn = normPt([uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx]);
+        const helper: [number, number, number] = Math.abs(fn[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+        const tn = normPt([
+          helper[1] * fn[2] - helper[2] * fn[1],
+          helper[2] * fn[0] - helper[0] * fn[2],
+          helper[0] * fn[1] - helper[1] * fn[0],
+        ]);
+        const base = verts.length / VERTEX_FLOATS;
+        pushVertex(verts, a[0] * radius, a[1] * radius, a[2] * radius, fn[0], fn[1], fn[2], 0, 0, tn[0], tn[1], tn[2], 1);
+        pushVertex(verts, b[0] * radius, b[1] * radius, b[2] * radius, fn[0], fn[1], fn[2], 1, 0, tn[0], tn[1], tn[2], 1);
+        pushVertex(verts, c[0] * radius, c[1] * radius, c[2] * radius, fn[0], fn[1], fn[2], 0.5, 1, tn[0], tn[1], tn[2], 1);
+        indices.push(base, base + 1, base + 2);
+      }
+    } else {
+      for (const p of pts) {
+        const u = Math.atan2(p[2], p[0]) / (Math.PI * 2) + 0.5;
+        const v = Math.acos(Math.max(-1, Math.min(1, p[1]))) / Math.PI;
+        const helper: [number, number, number] = Math.abs(p[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+        const tn = normPt([
+          helper[1] * p[2] - helper[2] * p[1],
+          helper[2] * p[0] - helper[0] * p[2],
+          helper[0] * p[1] - helper[1] * p[0],
+        ]);
+        pushVertex(verts, p[0] * radius, p[1] * radius, p[2] * radius, p[0], p[1], p[2], u, v, tn[0], tn[1], tn[2], 1);
+      }
+      for (const [a, b, c] of tris) {
+        indices.push(a, b, c);
+      }
+    }
+    return finalizeGeometry(verts, indices);
+  },
+};
