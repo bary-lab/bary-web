@@ -2,6 +2,36 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.2.0] - 2026-12-25
+
+AI-Native 3D Architecture release — introducing the bi-directional `bary.scene.v1` Scene IR, deterministic `verify-3d` geometric audit & auto-fix engine, built-in zero-dependency `bary-mcp` server, zero-CDN single-file interactive HTML exporter, and Three-Layer Open-Core governance.
+
+### Added
+- **Bi-Directional `BarySceneIR v1` (`bary/ir`, `packages/engine/src/ir/`)**:
+  - Full TypeScript contract matching `bary-studio` (`schema: "bary.scene.v1"`, `version: "1.0.0"`), canonical key-sorted deterministic JSON serializer (`serializeSceneIR`) for clean Git diffs, and strict validator/parser (`validateSceneIR`, `safeParseSceneIR`, `parseSceneIR`) catching missing refs, duplicate IDs, `NaN`/`Infinity`, invalid camera planes, and hierarchy cycles.
+  - Lossless bidirectional `importSceneIR` / `exportSceneIR` bridge with live Bary `Scene`, `LightRig`, `PerspectiveCamera`, and WASM SoA transforms.
+  - Minimal ID-addressed semantic diff & immutable patch engine (`diffSceneIR`, `applySceneIRPatch`, `schema: "bary.scene.patch.v1"`).
+- **Deterministic 3D Verification & Auto-Fix Engine (`bary/verify`, `packages/engine/src/verify/`)**:
+  - Pure deterministic `verifySceneIR(ir, options?)` returning `{ passed, score, issues[], stats, suggestedPatches[] }` covering:
+    - Exact 15-axis SAT OBB-vs-OBB & sphere **penetration detection** (`PENETRATION`) with MTV & overlap volume;
+    - Support-surface **floating / ungrounded detection** (`FLOATING`);
+    - **Hierarchy cycle & dangling parent/material detection** (`HIERARCHY_CYCLE`, `DANGLING_PARENT`, `DANGLING_MATERIAL`);
+    - **Non-finite & degenerate transform guards** (`NON_FINITE`, `DEGENERATE_TRANSFORM`, `UNNORMALIZED_QUATERNION`, `NEGATIVE_DETERMINANT`);
+    - **WebGPU camera frustum & near-plane clip auditing** (`OUT_OF_FRUSTUM`, `NEAR_PLANE_CLIP`, `NO_ACTIVE_CAMERA`);
+    - **Lighting & exposure sanity checks** (`DARK_SCENE`, `OVEREXPOSED_SCENE`).
+  - Iterative minimal-patch **`autoFixSceneIR`** that deterministically grounds floating objects bottom-up, separates penetrating bodies along MTV, normalizes quaternions, breaks hierarchy cycles, fixes lighting/exposure, and frames the active camera to `passed: true` (`100/100`).
+  - Flagship 30-second Killer Demo generator **`generateDemoSceneIR('clean' | 'broken')`** (Industrial Robotic Pedestal).
+- **Built-In Zero-Dependency MCP Server & CLI (`bary/mcp`, `packages/engine/src/mcp/`, `bin/bary-mcp.mjs`)**:
+  - Transport-agnostic JSON-RPC 2.0 MCP server + executable `bary-mcp` CLI supporting both NDJSON and `Content-Length` stdio framing.
+  - Exposes 7 deterministic tools: `bary_validate_ir`, `bary_verify_scene`, `bary_autofix_scene`, `bary_diff_ir`, `bary_patch_ir`, `bary_export_html`, and `bary_generate_demo_scene`.
+- **Single-File Lightweight Interactive HTML Exporter (`bary/export`, `packages/engine/src/export/htmlExporter.ts`)**:
+  - Compiles any `BarySceneIR` into a zero-CDN, XSS-safe, offline-ready `< 40 KB` single `.html` file featuring real WebGPU Cook-Torrance PBR rendering + Canvas3D software fallback, interactive orbit/zoom/pan controls, live FPS & `verify-3d` score badge, and collapsible canonical IR code drawer.
+- **Open-Core Governance & Subpath Packaging**:
+  - Added [`ARCHITECTURE.md`](./ARCHITECTURE.md), [`CONTRIBUTING.md`](./CONTRIBUTING.md), and [`SECURITY.md`](./SECURITY.md).
+  - Exposed subpath exports `bary/ir`, `bary/verify`, `bary/mcp`, `bary/export`, and CLI bin `"bary-mcp"` in `packages/engine/package.json`.
+
+---
+
 ## [2.1.0] - 2026-12-25
 
 Major next-generation realism, GPU performance, built-in 3D physics, 500k GPU Compute particles, and drop-in Three.js compatibility release.

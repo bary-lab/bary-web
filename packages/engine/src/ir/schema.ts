@@ -1,0 +1,755 @@
+import { BaryError } from '../errors.js';
+import type { ColorRGB, ColorRGBA, QuatTuple, Vec3Tuple } from '../math/types.js';
+
+export const BARY_SCENE_IR_SCHEMA = 'bary.scene.v1' as const;
+export const BARY_SCENE_IR_VERSION = '1.0.0' as const;
+
+export type IRGenerator = 'bary' | 'bary-studio';
+export type IRHdriPreset = 'studio' | 'sunset' | 'night' | 'neutral';
+export type IRLightKind = 'directional' | 'point' | 'spot';
+export type IRAlphaMode = 'opaque' | 'mask' | 'blend';
+export type IRGeometryKind =
+  | 'box'
+  | 'sphere'
+  | 'cylinder'
+  | 'plane'
+  | 'torus'
+  | 'gltfRef'
+  | 'meshInline';
+export type IRPhysicsBodyType = 'static' | 'dynamic' | 'kinematic';
+
+export interface IRMeta {
+  name: string;
+  generator: IRGenerator;
+  upAxis: 'Y';
+  units: 'meters';
+  createdAt?: string;
+}
+
+export interface IREnvironment {
+  background: ColorRGB;
+  ambientIntensity: number;
+  exposure: number;
+  hdriPreset?: IRHdriPreset;
+}
+
+export interface IRCamera {
+  id: string;
+  name: string;
+  position: Vec3Tuple;
+  target: Vec3Tuple;
+  up: Vec3Tuple;
+  fovDeg: number;
+  near: number;
+  far: number;
+  active: boolean;
+}
+
+export interface IRLight {
+  id: string;
+  name: string;
+  kind: IRLightKind;
+  color: ColorRGB;
+  intensity: number;
+  position?: Vec3Tuple;
+  direction?: Vec3Tuple;
+  range?: number;
+  innerConeDeg?: number;
+  outerConeDeg?: number;
+  castShadow?: boolean;
+}
+
+export interface IRMaterial {
+  id: string;
+  name: string;
+  baseColor: ColorRGBA;
+  metallic: number;
+  roughness: number;
+  emissive?: ColorRGB;
+  emissiveStrength?: number;
+  ior?: number;
+  transmission?: number;
+  alphaMode?: IRAlphaMode;
+  alphaCutoff?: number;
+  doubleSided?: boolean;
+}
+
+export interface IRGeometry {
+  kind: IRGeometryKind;
+  params?: Record<string, number>;
+  uri?: string;
+  boundsMin?: Vec3Tuple;
+  boundsMax?: Vec3Tuple;
+}
+
+export interface IRPhysics {
+  bodyType: IRPhysicsBodyType;
+  mass: number;
+}
+
+export interface IRNode {
+  id: string;
+  name: string;
+  parentId: string | null;
+  position: Vec3Tuple;
+  rotationQuat: QuatTuple;
+  scale: Vec3Tuple;
+  visible: boolean;
+  grounded?: boolean;
+  materialId?: string | null;
+  geometry?: IRGeometry;
+  physics?: IRPhysics;
+  tags?: string[];
+}
+
+export interface BarySceneIR {
+  schema: typeof BARY_SCENE_IR_SCHEMA;
+  version: string;
+  meta: IRMeta;
+  environment: IREnvironment;
+  cameras: IRCamera[];
+  lights: IRLight[];
+  materials: IRMaterial[];
+  nodes: IRNode[];
+}
+
+export interface IRValidationIssue {
+  path: string;
+  code: string;
+  message: string;
+  severity: 'error' | 'warning';
+}
+
+export interface IRParseResult {
+  ok: boolean;
+  value?: BarySceneIR;
+  errors: IRValidationIssue[];
+  warnings: IRValidationIssue[];
+}
+
+export interface SerializeSceneIROptions {
+  /** Number of spaces for indentation (default: 2). */
+  indent?: number;
+  /** Sort `cameras`, `lights`, `materials`, and `nodes` arrays by `id` for canonical Git diffs (default: false). */
+  sortCollectionsById?: boolean;
+}
+
+const VALID_GENERATORS = new Set<string>(['bary', 'bary-studio']);
+const VALID_HDRI_PRESETS = new Set<string>(['studio', 'sunset', 'night', 'neutral']);
+const VALID_LIGHT_KINDS = new Set<string>(['directional', 'point', 'spot']);
+const VALID_ALPHA_MODES = new Set<string>(['opaque', 'mask', 'blend']);
+const VALID_GEOMETRY_KINDS = new Set<string>([
+  'box',
+  'sphere',
+  'cylinder',
+  'plane',
+  'torus',
+  'gltfRef',
+  'meshInline',
+]);
+const VALID_BODY_TYPES = new Set<string>(['static', 'dynamic', 'kinematic']);
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function isFiniteNumber(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v);
+}
+
+function checkTuple(
+  v: unknown,
+  len: number,
+  path: string,
+  errors: IRValidationIssue[],
+): v is number[] {
+  if (!Array.isArray(v) || v.length !== len) {
+    errors.push({
+      path,
+      code: 'INVALID_TUPLE',
+      message: `Expected tuple of ${len} finite numbers.`,
+      severity: 'error',
+    });
+    return false;
+  }
+  let ok = true;
+  for (let i = 0; i < len; i++) {
+    if (!isFiniteNumber(v[i])) {
+      errors.push({
+        path: `${path}[${i}]`,
+        code: 'NON_FINITE',
+        message: `Expected finite number, got ${String(v[i])}.`,
+        severity: 'error',
+      });
+      ok = false;
+    }
+  }
+  return ok;
+}
+
+/**
+ * Computes deterministic local-space AABB bounds for any `IRGeometry`.
+ */
+export function computeGeometryLocalBounds(geometry: IRGeometry): { min: Vec3Tuple; max: Vec3Tuple } {
+  if (
+    geometry.boundsMin &&
+    geometry.boundsMax &&
+    geometry.boundsMin.every(Number.isFinite) &&
+    geometry.boundsMax.every(Number.isFinite)
+  ) {
+    return {
+      min: [geometry.boundsMin[0], geometry.boundsMin[1], geometry.boundsMin[2]],
+      max: [geometry.boundsMax[0], geometry.boundsMax[1], geometry.boundsMax[2]],
+    };
+  }
+
+  const p = geometry.params ?? {};
+  switch (geometry.kind) {
+    case 'box': {
+      const hx = (isFiniteNumber(p.width) ? Math.abs(p.width) : 1) * 0.5;
+      const hy = (isFiniteNumber(p.height) ? Math.abs(p.height) : 1) * 0.5;
+      const hz = (isFiniteNumber(p.depth) ? Math.abs(p.depth) : 1) * 0.5;
+      return { min: [-hx, -hy, -hz], max: [hx, hy, hz] };
+    }
+    case 'sphere': {
+      const r = isFiniteNumber(p.radius) ? Math.abs(p.radius) : 0.5;
+      return { min: [-r, -r, -r], max: [r, r, r] };
+    }
+    case 'cylinder': {
+      const rFallback = isFiniteNumber(p.radius) ? Math.abs(p.radius) : 0.5;
+      const rTop = isFiniteNumber(p.radiusTop) ? Math.abs(p.radiusTop) : rFallback;
+      const rBot = isFiniteNumber(p.radiusBottom) ? Math.abs(p.radiusBottom) : rFallback;
+      const r = Math.max(rTop, rBot);
+      const hy = (isFiniteNumber(p.height) ? Math.abs(p.height) : 1) * 0.5;
+      return { min: [-r, -hy, -r], max: [r, hy, r] };
+    }
+    case 'plane': {
+      const hx = (isFiniteNumber(p.width) ? Math.abs(p.width) : 10) * 0.5;
+      const hz = (isFiniteNumber(p.depth) ? Math.abs(p.depth) : isFiniteNumber(p.height) ? Math.abs(p.height) : 10) * 0.5;
+      return { min: [-hx, 0, -hz], max: [hx, 0, hz] };
+    }
+    case 'torus': {
+      const radius = isFiniteNumber(p.radius) ? Math.abs(p.radius) : 0.7;
+      const tube = isFiniteNumber(p.tube) ? Math.abs(p.tube) : 0.24;
+      const outer = radius + tube;
+      return { min: [-outer, -tube, -outer], max: [outer, tube, outer] };
+    }
+    case 'gltfRef':
+    case 'meshInline':
+    default:
+      return { min: [-0.5, -0.5, -0.5], max: [0.5, 0.5, 0.5] };
+  }
+}
+
+/**
+ * Strictly validates an unknown input against the `bary.scene.v1` contract.
+ * Catches missing references, duplicate IDs, NaN/Inf values, invalid camera near/far planes,
+ * and hierarchy cycles.
+ */
+export function validateSceneIR(input: unknown): IRParseResult {
+  const errors: IRValidationIssue[] = [];
+  const warnings: IRValidationIssue[] = [];
+
+  if (!isPlainObject(input)) {
+    errors.push({
+      path: '$',
+      code: 'INVALID_ROOT',
+      message: 'Scene IR root must be a JSON object.',
+      severity: 'error',
+    });
+    return { ok: false, errors, warnings };
+  }
+
+  if (input.schema !== BARY_SCENE_IR_SCHEMA) {
+    errors.push({
+      path: '$.schema',
+      code: 'INVALID_SCHEMA',
+      message: `Expected schema "${BARY_SCENE_IR_SCHEMA}", got ${JSON.stringify(input.schema)}.`,
+      severity: 'error',
+    });
+  }
+
+  if (typeof input.version !== 'string' || !/^\d+\.\d+\.\d+(-[\w.]+)?$/.test(input.version)) {
+    errors.push({
+      path: '$.version',
+      code: 'INVALID_VERSION',
+      message: `Expected semver string (e.g. "1.0.0"), got ${JSON.stringify(input.version)}.`,
+      severity: 'error',
+    });
+  }
+
+  // meta
+  if (!isPlainObject(input.meta)) {
+    errors.push({ path: '$.meta', code: 'MISSING_META', message: 'Missing meta object.', severity: 'error' });
+  } else {
+    const m = input.meta;
+    if (typeof m.name !== 'string' || m.name.trim().length === 0) {
+      errors.push({ path: '$.meta.name', code: 'INVALID_META_NAME', message: 'meta.name must be a non-empty string.', severity: 'error' });
+    }
+    if (typeof m.generator !== 'string' || !VALID_GENERATORS.has(m.generator)) {
+      errors.push({
+        path: '$.meta.generator',
+        code: 'INVALID_GENERATOR',
+        message: `meta.generator must be "bary" or "bary-studio", got ${JSON.stringify(m.generator)}.`,
+        severity: 'error',
+      });
+    }
+    if (m.upAxis !== 'Y') {
+      errors.push({ path: '$.meta.upAxis', code: 'INVALID_UP_AXIS', message: 'meta.upAxis must be "Y".', severity: 'error' });
+    }
+    if (m.units !== 'meters') {
+      errors.push({ path: '$.meta.units', code: 'INVALID_UNITS', message: 'meta.units must be "meters".', severity: 'error' });
+    }
+    if (m.createdAt !== undefined && typeof m.createdAt !== 'string') {
+      errors.push({ path: '$.meta.createdAt', code: 'INVALID_CREATED_AT', message: 'meta.createdAt must be an ISO-8601 string.', severity: 'error' });
+    }
+  }
+
+  // environment
+  if (!isPlainObject(input.environment)) {
+    errors.push({ path: '$.environment', code: 'MISSING_ENVIRONMENT', message: 'Missing environment object.', severity: 'error' });
+  } else {
+    const env = input.environment;
+    checkTuple(env.background, 3, '$.environment.background', errors);
+    if (!isFiniteNumber(env.ambientIntensity) || env.ambientIntensity < 0) {
+      errors.push({
+        path: '$.environment.ambientIntensity',
+        code: 'INVALID_AMBIENT',
+        message: 'environment.ambientIntensity must be a finite number >= 0.',
+        severity: 'error',
+      });
+    }
+    if (!isFiniteNumber(env.exposure) || env.exposure <= 0) {
+      errors.push({
+        path: '$.environment.exposure',
+        code: 'INVALID_EXPOSURE',
+        message: 'environment.exposure must be a finite number > 0.',
+        severity: 'error',
+      });
+    }
+    if (env.hdriPreset !== undefined && (typeof env.hdriPreset !== 'string' || !VALID_HDRI_PRESETS.has(env.hdriPreset))) {
+      errors.push({
+        path: '$.environment.hdriPreset',
+        code: 'INVALID_HDRI_PRESET',
+        message: `environment.hdriPreset must be one of studio|sunset|night|neutral.`,
+        severity: 'error',
+      });
+    }
+  }
+
+  // cameras
+  const cameraIds = new Set<string>();
+  if (!Array.isArray(input.cameras)) {
+    errors.push({ path: '$.cameras', code: 'INVALID_CAMERAS', message: 'cameras must be an array.', severity: 'error' });
+  } else {
+    let activeCount = 0;
+    for (let i = 0; i < input.cameras.length; i++) {
+      const c = input.cameras[i];
+      const base = `$.cameras[${i}]`;
+      if (!isPlainObject(c)) {
+        errors.push({ path: base, code: 'INVALID_CAMERA', message: 'Camera entry must be an object.', severity: 'error' });
+        continue;
+      }
+      if (typeof c.id !== 'string' || c.id.length === 0) {
+        errors.push({ path: `${base}.id`, code: 'INVALID_ID', message: 'Camera id must be a non-empty string.', severity: 'error' });
+      } else if (cameraIds.has(c.id)) {
+        errors.push({ path: `${base}.id`, code: 'DUPLICATE_ID', message: `Duplicate camera id "${c.id}".`, severity: 'error' });
+      } else {
+        cameraIds.add(c.id);
+      }
+      if (typeof c.name !== 'string') {
+        errors.push({ path: `${base}.name`, code: 'INVALID_NAME', message: 'Camera name must be a string.', severity: 'error' });
+      }
+      checkTuple(c.position, 3, `${base}.position`, errors);
+      checkTuple(c.target, 3, `${base}.target`, errors);
+      if (checkTuple(c.up, 3, `${base}.up`, errors)) {
+        const len = Math.hypot(c.up[0], c.up[1], c.up[2]);
+        if (len < 1e-6) {
+          errors.push({ path: `${base}.up`, code: 'DEGENERATE_UP', message: 'Camera up vector cannot be zero.', severity: 'error' });
+        }
+      }
+      if (!isFiniteNumber(c.fovDeg) || c.fovDeg <= 0 || c.fovDeg >= 180) {
+        errors.push({ path: `${base}.fovDeg`, code: 'INVALID_FOV', message: 'Camera fovDeg must be in (0, 180).', severity: 'error' });
+      }
+      if (!isFiniteNumber(c.near) || c.near <= 0) {
+        errors.push({ path: `${base}.near`, code: 'INVALID_NEAR', message: 'Camera near plane must be > 0.', severity: 'error' });
+      }
+      if (!isFiniteNumber(c.far) || (isFiniteNumber(c.near) && c.far <= c.near)) {
+        errors.push({ path: `${base}.far`, code: 'INVALID_FAR', message: 'Camera far plane must be finite and > near.', severity: 'error' });
+      }
+      if (typeof c.active !== 'boolean') {
+        errors.push({ path: `${base}.active`, code: 'INVALID_ACTIVE', message: 'Camera active must be boolean.', severity: 'error' });
+      } else if (c.active) {
+        activeCount++;
+      }
+    }
+    if (input.cameras.length > 0 && activeCount === 0) {
+      warnings.push({ path: '$.cameras', code: 'NO_ACTIVE_CAMERA', message: 'No camera is marked active.', severity: 'warning' });
+    } else if (activeCount > 1) {
+      warnings.push({ path: '$.cameras', code: 'MULTIPLE_ACTIVE_CAMERAS', message: `${activeCount} cameras are marked active.`, severity: 'warning' });
+    }
+  }
+
+  // lights
+  const lightIds = new Set<string>();
+  if (!Array.isArray(input.lights)) {
+    errors.push({ path: '$.lights', code: 'INVALID_LIGHTS', message: 'lights must be an array.', severity: 'error' });
+  } else {
+    for (let i = 0; i < input.lights.length; i++) {
+      const l = input.lights[i];
+      const base = `$.lights[${i}]`;
+      if (!isPlainObject(l)) {
+        errors.push({ path: base, code: 'INVALID_LIGHT', message: 'Light entry must be an object.', severity: 'error' });
+        continue;
+      }
+      if (typeof l.id !== 'string' || l.id.length === 0) {
+        errors.push({ path: `${base}.id`, code: 'INVALID_ID', message: 'Light id must be a non-empty string.', severity: 'error' });
+      } else if (lightIds.has(l.id)) {
+        errors.push({ path: `${base}.id`, code: 'DUPLICATE_ID', message: `Duplicate light id "${l.id}".`, severity: 'error' });
+      } else {
+        lightIds.add(l.id);
+      }
+      if (typeof l.name !== 'string') {
+        errors.push({ path: `${base}.name`, code: 'INVALID_NAME', message: 'Light name must be a string.', severity: 'error' });
+      }
+      if (typeof l.kind !== 'string' || !VALID_LIGHT_KINDS.has(l.kind)) {
+        errors.push({ path: `${base}.kind`, code: 'INVALID_LIGHT_KIND', message: 'Light kind must be directional|point|spot.', severity: 'error' });
+      }
+      if (checkTuple(l.color, 3, `${base}.color`, errors)) {
+        if (l.color[0] < 0 || l.color[1] < 0 || l.color[2] < 0) {
+          errors.push({ path: `${base}.color`, code: 'NEGATIVE_COLOR', message: 'Light color channels must be >= 0.', severity: 'error' });
+        }
+      }
+      if (!isFiniteNumber(l.intensity) || l.intensity < 0) {
+        errors.push({ path: `${base}.intensity`, code: 'INVALID_INTENSITY', message: 'Light intensity must be a finite number >= 0.', severity: 'error' });
+      }
+      if (l.position !== undefined) checkTuple(l.position, 3, `${base}.position`, errors);
+      if (l.direction !== undefined) checkTuple(l.direction, 3, `${base}.direction`, errors);
+      if (l.range !== undefined && (!isFiniteNumber(l.range) || l.range <= 0)) {
+        errors.push({ path: `${base}.range`, code: 'INVALID_RANGE', message: 'Light range must be > 0.', severity: 'error' });
+      }
+      if (l.innerConeDeg !== undefined && (!isFiniteNumber(l.innerConeDeg) || l.innerConeDeg < 0 || l.innerConeDeg >= 90)) {
+        errors.push({ path: `${base}.innerConeDeg`, code: 'INVALID_CONE', message: 'Light innerConeDeg must be in [0, 90).', severity: 'error' });
+      }
+      if (l.outerConeDeg !== undefined && (!isFiniteNumber(l.outerConeDeg) || l.outerConeDeg <= 0 || l.outerConeDeg > 90)) {
+        errors.push({ path: `${base}.outerConeDeg`, code: 'INVALID_CONE', message: 'Light outerConeDeg must be in (0, 90].', severity: 'error' });
+      }
+      if (
+        isFiniteNumber(l.innerConeDeg) &&
+        isFiniteNumber(l.outerConeDeg) &&
+        l.innerConeDeg > l.outerConeDeg
+      ) {
+        errors.push({ path: `${base}.innerConeDeg`, code: 'INVALID_CONE_ORDER', message: 'innerConeDeg must be <= outerConeDeg.', severity: 'error' });
+      }
+      if (l.castShadow !== undefined && typeof l.castShadow !== 'boolean') {
+        errors.push({ path: `${base}.castShadow`, code: 'INVALID_CAST_SHADOW', message: 'castShadow must be boolean.', severity: 'error' });
+      }
+    }
+  }
+
+  // materials
+  const materialIds = new Set<string>();
+  if (!Array.isArray(input.materials)) {
+    errors.push({ path: '$.materials', code: 'INVALID_MATERIALS', message: 'materials must be an array.', severity: 'error' });
+  } else {
+    for (let i = 0; i < input.materials.length; i++) {
+      const mat = input.materials[i];
+      const base = `$.materials[${i}]`;
+      if (!isPlainObject(mat)) {
+        errors.push({ path: base, code: 'INVALID_MATERIAL', message: 'Material entry must be an object.', severity: 'error' });
+        continue;
+      }
+      if (typeof mat.id !== 'string' || mat.id.length === 0) {
+        errors.push({ path: `${base}.id`, code: 'INVALID_ID', message: 'Material id must be a non-empty string.', severity: 'error' });
+      } else if (materialIds.has(mat.id)) {
+        errors.push({ path: `${base}.id`, code: 'DUPLICATE_ID', message: `Duplicate material id "${mat.id}".`, severity: 'error' });
+      } else {
+        materialIds.add(mat.id);
+      }
+      if (typeof mat.name !== 'string') {
+        errors.push({ path: `${base}.name`, code: 'INVALID_NAME', message: 'Material name must be a string.', severity: 'error' });
+      }
+      checkTuple(mat.baseColor, 4, `${base}.baseColor`, errors);
+      if (!isFiniteNumber(mat.metallic) || mat.metallic < 0 || mat.metallic > 1) {
+        errors.push({ path: `${base}.metallic`, code: 'INVALID_METALLIC', message: 'Material metallic must be in [0, 1].', severity: 'error' });
+      }
+      if (!isFiniteNumber(mat.roughness) || mat.roughness < 0 || mat.roughness > 1) {
+        errors.push({ path: `${base}.roughness`, code: 'INVALID_ROUGHNESS', message: 'Material roughness must be in [0, 1].', severity: 'error' });
+      }
+      if (mat.emissive !== undefined) checkTuple(mat.emissive, 3, `${base}.emissive`, errors);
+      if (mat.emissiveStrength !== undefined && (!isFiniteNumber(mat.emissiveStrength) || mat.emissiveStrength < 0)) {
+        errors.push({ path: `${base}.emissiveStrength`, code: 'INVALID_EMISSIVE_STRENGTH', message: 'emissiveStrength must be >= 0.', severity: 'error' });
+      }
+      if (mat.ior !== undefined && (!isFiniteNumber(mat.ior) || mat.ior < 1)) {
+        errors.push({ path: `${base}.ior`, code: 'INVALID_IOR', message: 'Material ior must be >= 1.0.', severity: 'error' });
+      }
+      if (mat.transmission !== undefined && (!isFiniteNumber(mat.transmission) || mat.transmission < 0 || mat.transmission > 1)) {
+        errors.push({ path: `${base}.transmission`, code: 'INVALID_TRANSMISSION', message: 'Material transmission must be in [0, 1].', severity: 'error' });
+      }
+      if (mat.alphaMode !== undefined && (typeof mat.alphaMode !== 'string' || !VALID_ALPHA_MODES.has(mat.alphaMode))) {
+        errors.push({ path: `${base}.alphaMode`, code: 'INVALID_ALPHA_MODE', message: 'alphaMode must be opaque|mask|blend.', severity: 'error' });
+      }
+      if (mat.alphaCutoff !== undefined && (!isFiniteNumber(mat.alphaCutoff) || mat.alphaCutoff < 0 || mat.alphaCutoff > 1)) {
+        errors.push({ path: `${base}.alphaCutoff`, code: 'INVALID_ALPHA_CUTOFF', message: 'alphaCutoff must be in [0, 1].', severity: 'error' });
+      }
+      if (mat.doubleSided !== undefined && typeof mat.doubleSided !== 'boolean') {
+        errors.push({ path: `${base}.doubleSided`, code: 'INVALID_DOUBLE_SIDED', message: 'doubleSided must be boolean.', severity: 'error' });
+      }
+    }
+  }
+
+  // nodes
+  const nodeIds = new Set<string>();
+  const parentMap = new Map<string, string | null>();
+  if (!Array.isArray(input.nodes)) {
+    errors.push({ path: '$.nodes', code: 'INVALID_NODES', message: 'nodes must be an array.', severity: 'error' });
+  } else {
+    for (let i = 0; i < input.nodes.length; i++) {
+      const n = input.nodes[i];
+      const base = `$.nodes[${i}]`;
+      if (!isPlainObject(n)) {
+        errors.push({ path: base, code: 'INVALID_NODE', message: 'Node entry must be an object.', severity: 'error' });
+        continue;
+      }
+      if (typeof n.id !== 'string' || n.id.length === 0) {
+        errors.push({ path: `${base}.id`, code: 'INVALID_ID', message: 'Node id must be a non-empty string.', severity: 'error' });
+      } else if (nodeIds.has(n.id)) {
+        errors.push({ path: `${base}.id`, code: 'DUPLICATE_ID', message: `Duplicate node id "${n.id}".`, severity: 'error' });
+      } else {
+        nodeIds.add(n.id);
+        parentMap.set(n.id, typeof n.parentId === 'string' ? n.parentId : null);
+      }
+      if (typeof n.name !== 'string') {
+        errors.push({ path: `${base}.name`, code: 'INVALID_NAME', message: 'Node name must be a string.', severity: 'error' });
+      }
+      if (n.parentId !== null && typeof n.parentId !== 'string') {
+        errors.push({ path: `${base}.parentId`, code: 'INVALID_PARENT_ID', message: 'Node parentId must be a string or null.', severity: 'error' });
+      }
+      checkTuple(n.position, 3, `${base}.position`, errors);
+      if (checkTuple(n.rotationQuat, 4, `${base}.rotationQuat`, errors)) {
+        const qLen = Math.hypot(n.rotationQuat[0], n.rotationQuat[1], n.rotationQuat[2], n.rotationQuat[3]);
+        if (qLen < 1e-6) {
+          errors.push({ path: `${base}.rotationQuat`, code: 'ZERO_QUATERNION', message: 'rotationQuat norm cannot be zero.', severity: 'error' });
+        } else if (Math.abs(qLen - 1) > 1e-2) {
+          warnings.push({ path: `${base}.rotationQuat`, code: 'UNNORMALIZED_QUATERNION', message: `rotationQuat norm is ${qLen.toFixed(4)} (expected 1.0).`, severity: 'warning' });
+        }
+      }
+      checkTuple(n.scale, 3, `${base}.scale`, errors);
+      if (typeof n.visible !== 'boolean') {
+        errors.push({ path: `${base}.visible`, code: 'INVALID_VISIBLE', message: 'Node visible must be boolean.', severity: 'error' });
+      }
+      if (n.grounded !== undefined && typeof n.grounded !== 'boolean') {
+        errors.push({ path: `${base}.grounded`, code: 'INVALID_GROUNDED', message: 'Node grounded must be boolean.', severity: 'error' });
+      }
+      if (n.materialId !== undefined && n.materialId !== null) {
+        if (typeof n.materialId !== 'string') {
+          errors.push({ path: `${base}.materialId`, code: 'INVALID_MATERIAL_REF', message: 'Node materialId must be string or null.', severity: 'error' });
+        } else if (!materialIds.has(n.materialId)) {
+          errors.push({ path: `${base}.materialId`, code: 'MISSING_MATERIAL_REF', message: `Node references missing material "${n.materialId}".`, severity: 'error' });
+        }
+      }
+      if (n.geometry !== undefined) {
+        if (!isPlainObject(n.geometry)) {
+          errors.push({ path: `${base}.geometry`, code: 'INVALID_GEOMETRY', message: 'Node geometry must be an object.', severity: 'error' });
+        } else {
+          const g = n.geometry;
+          if (typeof g.kind !== 'string' || !VALID_GEOMETRY_KINDS.has(g.kind)) {
+            errors.push({ path: `${base}.geometry.kind`, code: 'INVALID_GEOMETRY_KIND', message: `Invalid geometry kind ${JSON.stringify(g.kind)}.`, severity: 'error' });
+          }
+          if (g.params !== undefined) {
+            if (!isPlainObject(g.params)) {
+              errors.push({ path: `${base}.geometry.params`, code: 'INVALID_GEOMETRY_PARAMS', message: 'geometry.params must be an object of finite numbers.', severity: 'error' });
+            } else {
+              for (const [k, v] of Object.entries(g.params)) {
+                if (!isFiniteNumber(v)) {
+                  errors.push({ path: `${base}.geometry.params.${k}`, code: 'NON_FINITE', message: `geometry.params.${k} must be a finite number.`, severity: 'error' });
+                }
+              }
+            }
+          }
+          if (g.uri !== undefined && typeof g.uri !== 'string') {
+            errors.push({ path: `${base}.geometry.uri`, code: 'INVALID_URI', message: 'geometry.uri must be a string.', severity: 'error' });
+          }
+          const minOk = g.boundsMin !== undefined ? checkTuple(g.boundsMin, 3, `${base}.geometry.boundsMin`, errors) : false;
+          const maxOk = g.boundsMax !== undefined ? checkTuple(g.boundsMax, 3, `${base}.geometry.boundsMax`, errors) : false;
+          if (minOk && maxOk) {
+            const bMin = g.boundsMin as number[];
+            const bMax = g.boundsMax as number[];
+            if (bMin[0] > bMax[0] || bMin[1] > bMax[1] || bMin[2] > bMax[2]) {
+              errors.push({ path: `${base}.geometry.boundsMin`, code: 'INVERTED_BOUNDS', message: 'geometry.boundsMin must be <= geometry.boundsMax on all axes.', severity: 'error' });
+            }
+          }
+        }
+      }
+      if (n.physics !== undefined) {
+        if (!isPlainObject(n.physics)) {
+          errors.push({ path: `${base}.physics`, code: 'INVALID_PHYSICS', message: 'Node physics must be an object.', severity: 'error' });
+        } else {
+          if (typeof n.physics.bodyType !== 'string' || !VALID_BODY_TYPES.has(n.physics.bodyType)) {
+            errors.push({ path: `${base}.physics.bodyType`, code: 'INVALID_BODY_TYPE', message: 'physics.bodyType must be static|dynamic|kinematic.', severity: 'error' });
+          }
+          if (!isFiniteNumber(n.physics.mass) || n.physics.mass < 0) {
+            errors.push({ path: `${base}.physics.mass`, code: 'INVALID_MASS', message: 'physics.mass must be a finite number >= 0.', severity: 'error' });
+          }
+        }
+      }
+      if (n.tags !== undefined) {
+        if (!Array.isArray(n.tags) || !n.tags.every((t) => typeof t === 'string')) {
+          errors.push({ path: `${base}.tags`, code: 'INVALID_TAGS', message: 'Node tags must be an array of strings.', severity: 'error' });
+        }
+      }
+    }
+
+    // Validate parentId references and detect hierarchy cycles
+    for (let i = 0; i < input.nodes.length; i++) {
+      const n = input.nodes[i];
+      if (!isPlainObject(n) || typeof n.id !== 'string') continue;
+      if (typeof n.parentId === 'string') {
+        if (n.parentId === n.id) {
+          errors.push({
+            path: `$.nodes[${i}].parentId`,
+            code: 'HIERARCHY_CYCLE',
+            message: `Node "${n.id}" cannot be its own parent.`,
+            severity: 'error',
+          });
+        } else if (!nodeIds.has(n.parentId)) {
+          errors.push({
+            path: `$.nodes[${i}].parentId`,
+            code: 'MISSING_PARENT_REF',
+            message: `Node "${n.id}" references missing parent "${n.parentId}".`,
+            severity: 'error',
+          });
+        }
+      }
+    }
+
+    // DFS cycle check across parent pointers
+    const visitState = new Map<string, 1 | 2>(); // 1 = visiting, 2 = visited
+    const reportedCycleNodes = new Set<string>();
+    for (const id of parentMap.keys()) {
+      if (visitState.get(id) === 2) continue;
+      const chain: string[] = [];
+      let curr: string | null = id;
+      while (curr !== null && parentMap.has(curr)) {
+        const state = visitState.get(curr);
+        if (state === 1) {
+          const cycleStart = chain.indexOf(curr);
+          const cycle = chain.slice(cycleStart);
+          const key = [...cycle].sort().join('->');
+          if (!reportedCycleNodes.has(key)) {
+            reportedCycleNodes.add(key);
+            errors.push({
+              path: '$.nodes',
+              code: 'HIERARCHY_CYCLE',
+              message: `Hierarchy cycle detected: ${cycle.join(' -> ')} -> ${curr}.`,
+              severity: 'error',
+            });
+          }
+          break;
+        }
+        if (state === 2) break;
+        visitState.set(curr, 1);
+        chain.push(curr);
+        curr = parentMap.get(curr) ?? null;
+      }
+      for (const visited of chain) {
+        visitState.set(visited, 2);
+      }
+    }
+  }
+
+  if (errors.length > 0) {
+    return { ok: false, errors, warnings };
+  }
+
+  return {
+    ok: true,
+    value: cloneCanonicalIR(input as unknown as BarySceneIR, false),
+    errors,
+    warnings,
+  };
+}
+
+/**
+ * Non-throwing parser for JSON strings or plain JS objects into `BarySceneIR`.
+ */
+export function safeParseSceneIR(input: string | unknown): IRParseResult {
+  let parsed: unknown = input;
+  if (typeof input === 'string') {
+    try {
+      parsed = JSON.parse(input);
+    } catch (err) {
+      return {
+        ok: false,
+        errors: [
+          {
+            path: '$',
+            code: 'JSON_PARSE_ERROR',
+            message: err instanceof Error ? err.message : 'Invalid JSON input.',
+            severity: 'error',
+          },
+        ],
+        warnings: [],
+      };
+    }
+  }
+  return validateSceneIR(parsed);
+}
+
+/**
+ * Strictly parses and validates a `bary.scene.v1` JSON string or object.
+ * Throws `BaryError('INVALID_STATE', ...)` on validation failure.
+ */
+export function parseSceneIR(input: string | unknown): BarySceneIR {
+  const result = safeParseSceneIR(input);
+  if (!result.ok || !result.value) {
+    const summary = result.errors.map((e) => `${e.path} [${e.code}]: ${e.message}`).join('; ');
+    throw new BaryError('INVALID_STATE', `Invalid BarySceneIR: ${summary}`);
+  }
+  return result.value;
+}
+
+function canonicalizeValue(value: unknown): unknown {
+  if (typeof value === 'number') {
+    return Object.is(value, -0) ? 0 : value;
+  }
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeValue);
+  }
+  if (isPlainObject(value)) {
+    const out: Record<string, unknown> = {};
+    const keys = Object.keys(value).sort();
+    for (const key of keys) {
+      const v = value[key];
+      if (v !== undefined) {
+        out[key] = canonicalizeValue(v);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Produces a deep-cloned, key-sorted canonical copy of a `BarySceneIR`.
+ */
+export function cloneCanonicalIR(ir: BarySceneIR, sortCollectionsById = false): BarySceneIR {
+  const cloned = canonicalizeValue(ir) as BarySceneIR;
+  if (sortCollectionsById) {
+    cloned.cameras = [...cloned.cameras].sort((a, b) => a.id.localeCompare(b.id));
+    cloned.lights = [...cloned.lights].sort((a, b) => a.id.localeCompare(b.id));
+    cloned.materials = [...cloned.materials].sort((a, b) => a.id.localeCompare(b.id));
+    cloned.nodes = [...cloned.nodes].sort((a, b) => a.id.localeCompare(b.id));
+  }
+  return cloned;
+}
+
+/**
+ * Deterministic canonical JSON serializer designed for clean Git diffs across `bary` and `bary-studio`.
+ * Recursively sorts all object keys lexicographically, normalizes `-0` to `0`, and omits `undefined` keys.
+ */
+export function serializeSceneIR(ir: BarySceneIR, options: SerializeSceneIROptions = {}): string {
+  const indent = options.indent ?? 2;
+  const canonical = cloneCanonicalIR(ir, options.sortCollectionsById ?? false);
+  return JSON.stringify(canonical, null, indent);
+}

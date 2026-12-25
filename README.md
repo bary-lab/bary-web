@@ -1,8 +1,33 @@
-# Bary `v2.1.0`
+# Bary `v2.2.0`
 
-**Next-generation WebGPU-first 3D engine backed by a 67.7 KB gzipped zero-dependency Rust WebAssembly kernel (SoA ECS + 3D Rigid-Body Physics + Keyframe Animation + Skeletal Skinning + glTF 2.0/Draco) + Dual-Path WebGPU Renderer + Drop-In Three.js Compatibility (`bary/three`).**
+**AI-native WebGPU-first 3D engine backed by a 67.7 KB gzipped zero-dependency Rust WebAssembly kernel (SoA ECS + 3D Rigid-Body Physics + Keyframe Animation + Skeletal Skinning + glTF 2.0/Draco) + Bi-Directional `bary.scene.v1` IR + Deterministic `verify-3d` & Auto-Fix + Built-In `bary-mcp` Server + `< 40 KB` Single-File HTML Exporter + Drop-In Three.js Compatibility (`bary/three`).**
 
-> **Part of the [Bary Lab](https://github.com/bary-lab) Ecosystem** — Create with AI in [**Bary Studio**](https://github.com/bary-lab/bary-studio) (pure-Rust `wgpu` + native MCP 3D creation studio) and ship to the Web in 67 KB with **Bary**.
+> **Part of the [Bary Lab](https://github.com/bary-lab) Open-Core Ecosystem** (see [`ARCHITECTURE.md`](./ARCHITECTURE.md)) — Create with AI in [**Bary Studio**](https://github.com/bary-lab/bary-studio) (Layer 2 pure-Rust `wgpu` studio) and verify, patch, and ship to the Web with **Bary** (Layer 1 MIT runtime & AI protocol).
+
+---
+
+## New in `v2.2.0`: Closed-Loop AI-Native 3D Workflow
+
+```ts
+import { generateDemoSceneIR, verifySceneIR, autoFixSceneIR } from 'bary/verify';
+import { exportSceneToHTMLWithMetrics } from 'bary/export';
+
+// 1. Start from an AI-generated scene with penetration & floating errors
+const broken = generateDemoSceneIR('broken');
+const audit = verifySceneIR(broken); // passed: false (PENETRATION, FLOATING, UNNORMALIZED_QUATERNION)
+
+// 2. Deterministically repair with minimal semantic patches (MTV + grounding + quaternion norm)
+const { ir: fixed, after } = autoFixSceneIR(broken); // after.passed === true, after.score === 100
+
+// 3. Export a zero-CDN, < 40 KB single-file interactive WebGPU + Canvas3D HTML viewer
+const { html, rawBytes, gzipBytes } = await exportSceneToHTMLWithMetrics(fixed);
+```
+
+Or connect any MCP-compatible AI agent directly to Bary's built-in zero-dependency stdio server:
+
+```bash
+npx bary-mcp   # Exposes 7 deterministic tools: validate, verify, autofix, diff, patch, export_html, demo
+```
 
 ---
 

@@ -1,7 +1,7 @@
 {
   "name": "bary",
-  "version": "2.1.0",
-  "description": "Photorealistic WebGPU-first HDR 3D engine with Rust WASM SoA, 3D rigid-body physics, 500k+ GPU Compute particles, glTF 2.0/Draco animation & drop-in Three.js compatibility.",
+  "version": "2.2.0",
+  "description": "AI-native WebGPU-first HDR 3D engine with Rust WASM SoA, 3D rigid-body physics, 500k+ GPU Compute particles, bi-directional BarySceneIR v1, deterministic verify-3d, built-in MCP server, single-file HTML export & drop-in Three.js compatibility.",
   "type": "module",
   "license": "MIT",
   "homepage": "https://github.com/bary-lab/bary",
@@ -13,6 +13,9 @@
   "sideEffects": false,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "bin": {
+    "bary-mcp": "./bin/bary-mcp.mjs"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -22,10 +25,27 @@
       "types": "./dist/compat/three.d.ts",
       "import": "./dist/compat/three.js"
     },
+    "./ir": {
+      "types": "./dist/ir/index.d.ts",
+      "import": "./dist/ir/index.js"
+    },
+    "./verify": {
+      "types": "./dist/verify/index.d.ts",
+      "import": "./dist/verify/index.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp/index.d.ts",
+      "import": "./dist/mcp/index.js"
+    },
+    "./export": {
+      "types": "./dist/export/index.d.ts",
+      "import": "./dist/export/index.js"
+    },
     "./bary.wasm": "./dist/bary.wasm"
   },
   "files": [
     "dist",
+    "bin",
     "README.md",
     "LICENSE"
   ],

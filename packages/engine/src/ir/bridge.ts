@@ -1,0 +1,898 @@
+import { BaryError } from '../errors.js';
+import { Geometries, type GeometryData } from '../geometry/primitives.js';
+import { normalize3, type ColorRGB, type ColorRGBA, type QuatTuple, type Vec3Tuple } from '../math/types.js';
+import type { PerspectiveCamera } from '../scene/camera.js';
+import type { EntityHandle } from '../scene/entity.js';
+import type { LightRig } from '../scene/lights.js';
+import { MATERIAL_FLOATS, type MaterialTable, type PBRMaterialDescriptor } from '../scene/material.js';
+import type { Scene, SceneMoodPreset, SpawnGroupOptions, SpawnOptions } from '../scene/scene.js';
+import { ALPHA_BLEND, ALPHA_MASK, ALPHA_OPAQUE, type WasmWorld } from '../wasm/kernel.js';
+import {
+  BARY_SCENE_IR_SCHEMA,
+  BARY_SCENE_IR_VERSION,
+  cloneCanonicalIR,
+  computeGeometryLocalBounds,
+  type BarySceneIR,
+  type IRAlphaMode,
+  type IRCamera,
+  type IREnvironment,
+  type IRGeometry,
+  type IRLight,
+  type IRMaterial,
+  type IRMeta,
+  type IRNode,
+} from './schema.js';
+
+export const BARY_SCENE_PATCH_SCHEMA = 'bary.scene.patch.v1' as const;
+
+export interface IRPatchOp {
+  op: 'add' | 'remove' | 'replace';
+  /** ID-addressed semantic pointer, e.g. `/nodes/node_floor/position` or `/environment/exposure`. */
+  path: string;
+  value?: unknown;
+  oldValue?: unknown;
+}
+
+export interface BarySceneIRPatch {
+  schema: typeof BARY_SCENE_PATCH_SCHEMA;
+  baseVersion: string;
+  ops: IRPatchOp[];
+  summary: {
+    added: number;
+    removed: number;
+    replaced: number;
+    touchedNodes: string[];
+    touchedMaterials: string[];
+    touchedCameras: string[];
+    touchedLights: string[];
+  };
+}
+
+/**
+ * Structural subset of `Scene` needed by `importSceneIR` and `exportSceneIR`,
+ * allowing both real WebGPU `Scene` instances and headless WASM test adapters.
+ */
+export interface IRSceneLike {
+  readonly world: WasmWorld;
+  readonly camera: PerspectiveCamera;
+  readonly materials: MaterialTable;
+  readonly lights: LightRig;
+  readonly renderer?: {
+    exposure: number;
+    skyHorizon?: ColorRGB;
+    skyZenith?: ColorRGB;
+  };
+  readonly physics?: {
+    addBody(
+      entity: EntityHandle | number,
+      options: { position: Vec3Tuple; radius?: number; mass?: number },
+    ): number;
+  };
+  setMood?(preset: SceneMoodPreset): unknown;
+  registerMaterial(desc: PBRMaterialDescriptor): number;
+  spawn(options: SpawnOptions): EntityHandle;
+  spawnGroup(options?: SpawnGroupOptions): EntityHandle;
+}
+
+/**
+ * Live bidirectional binding returned by `importSceneIR()` so `exportSceneIR()`
+ * preserves all IR IDs, geometry parameters, physics metadata, and tags losslessly.
+ */
+export interface SceneIRBinding {
+  readonly sourceIR: BarySceneIR;
+  readonly nodeHandles: Map<string, EntityHandle>;
+  readonly materialIds: Map<string, number>;
+  readonly nodeMetadata: Map<string, IRNode>;
+  readonly materialMetadata: Map<string, IRMaterial>;
+  readonly activeCameraId: string | null;
+}
+
+export interface ImportSceneIROptions {
+  /** Also register dynamic physics bodies on `scene.physics` when available (default: false). */
+  enablePhysics?: boolean;
+  /** Apply `scene.setMood(...)` from `ir.environment.hdriPreset` if present (default: true). */
+  applyMoodPreset?: boolean;
+}
+
+export interface ExportSceneIROptions {
+  name?: string;
+  generator?: 'bary' | 'bary-studio';
+  binding?: SceneIRBinding;
+}
+
+function alphaModeToNumber(mode?: IRAlphaMode): number {
+  if (mode === 'mask') return ALPHA_MASK;
+  if (mode === 'blend') return ALPHA_BLEND;
+  return ALPHA_OPAQUE;
+}
+
+function numberToAlphaMode(mode: number): IRAlphaMode {
+  if (mode === ALPHA_MASK) return 'mask';
+  if (mode === ALPHA_BLEND) return 'blend';
+  return 'opaque';
+}
+
+/**
+ * Builds procedural `GeometryData` from an `IRGeometry` specification.
+ */
+export function buildGeometryFromIR(geometry: IRGeometry): GeometryData {
+  const p = geometry.params ?? {};
+  switch (geometry.kind) {
+    case 'box':
+      return Geometries.box(p.width ?? 1, p.height ?? 1, p.depth ?? 1);
+    case 'sphere':
+      return Geometries.sphere(p.radius ?? 0.5, p.widthSegments ?? 24, p.heightSegments ?? 16);
+    case 'cylinder': {
+      const r = p.radius ?? 0.5;
+      return Geometries.cylinder(
+        p.radiusTop ?? r,
+        p.radiusBottom ?? r,
+        p.height ?? 1,
+        p.radialSegments ?? 24,
+      );
+    }
+    case 'plane':
+      return Geometries.plane(p.width ?? 10, p.depth ?? p.height ?? 10);
+    case 'torus':
+      return Geometries.torus(
+        p.radius ?? 0.7,
+        p.tube ?? 0.24,
+        p.radialSegments ?? 16,
+        p.tubularSegments ?? 32,
+      );
+    case 'gltfRef':
+    case 'meshInline':
+    default: {
+      const bounds = computeGeometryLocalBounds(geometry);
+      const w = Math.max(0.01, bounds.max[0] - bounds.min[0]);
+      const h = Math.max(0.01, bounds.max[1] - bounds.min[1]);
+      const d = Math.max(0.01, bounds.max[2] - bounds.min[2]);
+      return Geometries.box(w, h, d);
+    }
+  }
+}
+
+function materialToDescriptor(mat: IRMaterial): PBRMaterialDescriptor {
+  const emStrength = mat.emissiveStrength ?? 1.0;
+  const em = mat.emissive ?? [0, 0, 0];
+  return {
+    baseColor: [...mat.baseColor] as ColorRGBA,
+    metallic: mat.metallic,
+    roughness: Math.max(0.04, mat.roughness),
+    emissive: [em[0] * emStrength, em[1] * emStrength, em[2] * emStrength],
+    alphaMode: alphaModeToNumber(mat.alphaMode),
+    alphaCutoff: mat.alphaCutoff ?? 0.5,
+    doubleSided: mat.doubleSided ?? false,
+  };
+}
+
+/**
+ * Imports a `BarySceneIR` into a live Bary `Scene` (or headless `IRSceneLike` adapter),
+ * creating materials, lights, active camera, hierarchical entities, and optional physics bodies.
+ */
+export function importSceneIR(
+  ir: BarySceneIR,
+  scene: Scene | IRSceneLike,
+  options: ImportSceneIROptions = {},
+): SceneIRBinding {
+  const snapshot = cloneCanonicalIR(ir, false);
+
+  // 1. Environment & mood
+  if (options.applyMoodPreset !== false && snapshot.environment.hdriPreset && scene.setMood) {
+    const presetMap: Record<string, SceneMoodPreset> = {
+      studio: 'studio',
+      sunset: 'sunset',
+      night: 'tokyo-night',
+      neutral: 'day',
+    };
+    const mood = presetMap[snapshot.environment.hdriPreset];
+    if (mood) scene.setMood(mood);
+  }
+  if (scene.renderer) {
+    scene.renderer.exposure = snapshot.environment.exposure;
+    if (scene.renderer.skyHorizon) {
+      scene.renderer.skyHorizon = [...snapshot.environment.background] as ColorRGB;
+    }
+  }
+
+  // 2. Active Camera
+  const activeCam = snapshot.cameras.find((c) => c.active) ?? snapshot.cameras[0] ?? null;
+  if (activeCam) {
+    scene.camera.fov = activeCam.fovDeg;
+    scene.camera.near = activeCam.near;
+    scene.camera.far = activeCam.far;
+    scene.camera.setPosition(activeCam.position[0], activeCam.position[1], activeCam.position[2]);
+    scene.camera.lookAt(activeCam.target[0], activeCam.target[1], activeCam.target[2]);
+    scene.camera.up[0] = activeCam.up[0];
+    scene.camera.up[1] = activeCam.up[1];
+    scene.camera.up[2] = activeCam.up[2];
+    scene.camera.updateMatrices();
+  }
+
+  // 3. Lights
+  scene.lights.clearPointLights();
+  scene.lights.setHemisphereLight({
+    intensity: snapshot.environment.ambientIntensity,
+  });
+  let primaryDirectionalSet = false;
+  for (const light of snapshot.lights) {
+    if (light.kind === 'directional' && !primaryDirectionalSet) {
+      primaryDirectionalSet = true;
+      scene.lights.setDirectionalLight({
+        direction: light.direction ? ([...light.direction] as Vec3Tuple) : [-0.4, -0.8, -0.4],
+        color: [...light.color] as ColorRGB,
+        intensity: light.intensity,
+        castShadow: light.castShadow ?? true,
+      });
+    } else {
+      scene.lights.addPointLight({
+        position: light.position ? ([...light.position] as Vec3Tuple) : [0, 5, 0],
+        color: [...light.color] as ColorRGB,
+        intensity: light.intensity,
+        range: light.range ?? 30,
+      });
+    }
+  }
+  if (!primaryDirectionalSet) {
+    scene.lights.setDirectionalLight({ intensity: 0, castShadow: false });
+  }
+
+  // 4. Materials
+  const materialIds = new Map<string, number>();
+  const materialMetadata = new Map<string, IRMaterial>();
+  for (const mat of snapshot.materials) {
+    const numericId = scene.registerMaterial(materialToDescriptor(mat));
+    materialIds.set(mat.id, numericId);
+    materialMetadata.set(mat.id, mat);
+  }
+
+  // 5. Nodes (topological order: parents before children)
+  const nodeHandles = new Map<string, EntityHandle>();
+  const nodeMetadata = new Map<string, IRNode>();
+  const nodeById = new Map<string, IRNode>();
+  for (const node of snapshot.nodes) {
+    nodeById.set(node.id, node);
+    nodeMetadata.set(node.id, node);
+  }
+
+  const spawned = new Set<string>();
+  const spawnNodeRecursive = (node: IRNode, visiting: Set<string>): EntityHandle => {
+    const existing = nodeHandles.get(node.id);
+    if (existing) return existing;
+    if (visiting.has(node.id)) {
+      throw new BaryError('INVALID_STATE', `Cycle detected while importing node "${node.id}".`);
+    }
+    visiting.add(node.id);
+
+    let parentHandle: EntityHandle | undefined;
+    if (node.parentId && nodeById.has(node.parentId)) {
+      parentHandle = spawnNodeRecursive(nodeById.get(node.parentId)!, visiting);
+    }
+
+    let handle: EntityHandle;
+    if (node.geometry) {
+      const geo = buildGeometryFromIR(node.geometry);
+      const numericMatId = node.materialId ? materialIds.get(node.materialId) ?? 0 : 0;
+      handle = scene.spawn({
+        geometry: geo,
+        materialId: numericMatId,
+        position: [...node.position] as Vec3Tuple,
+        rotation: [...node.rotationQuat] as QuatTuple,
+        scale: [...node.scale] as Vec3Tuple,
+        visible: node.visible,
+        parent: parentHandle,
+        name: node.name,
+      });
+    } else {
+      handle = scene.spawnGroup({
+        position: [...node.position] as Vec3Tuple,
+        rotation: [...node.rotationQuat] as QuatTuple,
+        scale: [...node.scale] as Vec3Tuple,
+        parent: parentHandle,
+        name: node.name,
+      });
+      handle.setVisible(node.visible);
+    }
+
+    if (options.enablePhysics && node.physics?.bodyType === 'dynamic' && scene.physics) {
+      const bounds = node.geometry
+        ? computeGeometryLocalBounds(node.geometry)
+        : { min: [-0.5, -0.5, -0.5] as Vec3Tuple, max: [0.5, 0.5, 0.5] as Vec3Tuple };
+      const rx = (bounds.max[0] - bounds.min[0]) * 0.5 * Math.abs(node.scale[0]);
+      const ry = (bounds.max[1] - bounds.min[1]) * 0.5 * Math.abs(node.scale[1]);
+      const rz = (bounds.max[2] - bounds.min[2]) * 0.5 * Math.abs(node.scale[2]);
+      scene.physics.addBody(handle, {
+        position: [...node.position] as Vec3Tuple,
+        radius: Math.max(0.05, Math.max(rx, ry, rz)),
+        mass: Math.max(0.01, node.physics.mass || 1),
+      });
+    }
+
+    nodeHandles.set(node.id, handle);
+    spawned.add(node.id);
+    visiting.delete(node.id);
+    return handle;
+  };
+
+  for (const node of snapshot.nodes) {
+    if (!spawned.has(node.id)) {
+      spawnNodeRecursive(node, new Set());
+    }
+  }
+
+  scene.world.step();
+
+  return {
+    sourceIR: snapshot,
+    nodeHandles,
+    materialIds,
+    nodeMetadata,
+    materialMetadata,
+    activeCameraId: activeCam ? activeCam.id : null,
+  };
+}
+
+function roundClean(n: number): number {
+  const v = Math.abs(n) < 1e-7 ? 0 : Math.round(n * 1e6) / 1e6;
+  return Object.is(v, -0) ? 0 : v;
+}
+
+/**
+ * Exports a live Bary `Scene` (optionally paired with its `SceneIRBinding`) back to a canonical `BarySceneIR`.
+ * When `options.binding` is provided, live WASM TRS transforms, camera edits, material edits, and lighting edits
+ * are read back while preserving all IR IDs, tags, geometry params, and metadata losslessly.
+ */
+export function exportSceneIR(
+  scene: Scene | IRSceneLike,
+  options: ExportSceneIROptions = {},
+): BarySceneIR {
+  const binding = options.binding;
+  const views = scene.world.views();
+  const matData = scene.materials.dataView();
+
+  const meta: IRMeta = binding
+    ? { ...binding.sourceIR.meta, name: options.name ?? binding.sourceIR.meta.name }
+    : {
+        name: options.name ?? 'Untitled Bary Scene',
+        generator: options.generator ?? 'bary',
+        upAxis: 'Y',
+        units: 'meters',
+      };
+
+  const environment: IREnvironment = binding
+    ? {
+        ...binding.sourceIR.environment,
+        ambientIntensity: roundClean(scene.lights.hemisphere.intensity),
+        exposure: roundClean(scene.renderer?.exposure ?? binding.sourceIR.environment.exposure),
+      }
+    : {
+        background: scene.renderer?.skyHorizon
+          ? ([
+              roundClean(scene.renderer.skyHorizon[0]),
+              roundClean(scene.renderer.skyHorizon[1]),
+              roundClean(scene.renderer.skyHorizon[2]),
+            ] as ColorRGB)
+          : [0.05, 0.06, 0.08],
+        ambientIntensity: roundClean(scene.lights.hemisphere.intensity),
+        exposure: roundClean(scene.renderer?.exposure ?? 1.0),
+      };
+
+  // Cameras
+  const liveCamState: Omit<IRCamera, 'id' | 'name' | 'active'> = {
+    position: [
+      roundClean(scene.camera.position[0]),
+      roundClean(scene.camera.position[1]),
+      roundClean(scene.camera.position[2]),
+    ],
+    target: [
+      roundClean(scene.camera.target[0]),
+      roundClean(scene.camera.target[1]),
+      roundClean(scene.camera.target[2]),
+    ],
+    up: [
+      roundClean(scene.camera.up[0]),
+      roundClean(scene.camera.up[1]),
+      roundClean(scene.camera.up[2]),
+    ],
+    fovDeg: roundClean(scene.camera.fov),
+    near: roundClean(scene.camera.near),
+    far: roundClean(scene.camera.far),
+  };
+
+  const cameras: IRCamera[] = binding
+    ? binding.sourceIR.cameras.map((cam) =>
+        cam.id === binding.activeCameraId ? { ...cam, ...liveCamState } : { ...cam },
+      )
+    : [
+        {
+          id: 'cam_main',
+          name: 'MainCamera',
+          active: true,
+          ...liveCamState,
+        },
+      ];
+
+  // Lights
+  let lights: IRLight[];
+  if (binding) {
+    let seenDirectional = false;
+    let ptIdx = 0;
+    lights = binding.sourceIR.lights.map((light) => {
+      if (light.kind === 'directional' && !seenDirectional) {
+        seenDirectional = true;
+        const liveDir: Vec3Tuple = [
+          roundClean(scene.lights.directional.direction[0]),
+          roundClean(scene.lights.directional.direction[1]),
+          roundClean(scene.lights.directional.direction[2]),
+        ];
+        let exportedDir: Vec3Tuple = liveDir;
+        if (light.direction) {
+          const origNorm = normalize3(light.direction[0], light.direction[1], light.direction[2]);
+          if (
+            Math.abs(origNorm[0] - scene.lights.directional.direction[0]) < 1e-5 &&
+            Math.abs(origNorm[1] - scene.lights.directional.direction[1]) < 1e-5 &&
+            Math.abs(origNorm[2] - scene.lights.directional.direction[2]) < 1e-5
+          ) {
+            exportedDir = [...light.direction] as Vec3Tuple;
+          }
+        }
+        return {
+          ...light,
+          color: [
+            roundClean(scene.lights.directional.color[0]),
+            roundClean(scene.lights.directional.color[1]),
+            roundClean(scene.lights.directional.color[2]),
+          ],
+          intensity: roundClean(scene.lights.directional.intensity),
+          direction: exportedDir,
+          castShadow: scene.lights.directional.castShadow,
+        };
+      }
+      const pl = scene.lights.pointLights[ptIdx++];
+      if (pl) {
+        return {
+          ...light,
+          position: [roundClean(pl.position[0]), roundClean(pl.position[1]), roundClean(pl.position[2])],
+          color: [roundClean(pl.color[0]), roundClean(pl.color[1]), roundClean(pl.color[2])],
+          intensity: roundClean(pl.intensity),
+          range: roundClean(pl.range),
+        };
+      }
+      return { ...light };
+    });
+  } else {
+    lights = [];
+    if (scene.lights.directional.intensity > 0) {
+      lights.push({
+        id: 'light_directional_0',
+        name: 'KeyLight',
+        kind: 'directional',
+        color: [
+          roundClean(scene.lights.directional.color[0]),
+          roundClean(scene.lights.directional.color[1]),
+          roundClean(scene.lights.directional.color[2]),
+        ],
+        intensity: roundClean(scene.lights.directional.intensity),
+        direction: [
+          roundClean(scene.lights.directional.direction[0]),
+          roundClean(scene.lights.directional.direction[1]),
+          roundClean(scene.lights.directional.direction[2]),
+        ],
+        castShadow: scene.lights.directional.castShadow,
+      });
+    }
+    scene.lights.pointLights.forEach((pl, idx) => {
+      lights.push({
+        id: `light_point_${idx}`,
+        name: `PointLight_${idx}`,
+        kind: 'point',
+        color: [roundClean(pl.color[0]), roundClean(pl.color[1]), roundClean(pl.color[2])],
+        intensity: roundClean(pl.intensity),
+        position: [roundClean(pl.position[0]), roundClean(pl.position[1]), roundClean(pl.position[2])],
+        range: roundClean(pl.range),
+      });
+    });
+  }
+
+  // Materials
+  let materials: IRMaterial[];
+  if (binding) {
+    materials = binding.sourceIR.materials.map((orig) => {
+      const numericId = binding.materialIds.get(orig.id);
+      if (numericId === undefined) return { ...orig };
+      const o = numericId * MATERIAL_FLOATS;
+      const emStrength = orig.emissiveStrength ?? 1.0;
+      const invStr = emStrength > 1e-6 ? 1 / emStrength : 1;
+      return {
+        ...orig,
+        baseColor: [
+          roundClean(matData[o]),
+          roundClean(matData[o + 1]),
+          roundClean(matData[o + 2]),
+          roundClean(matData[o + 3]),
+        ],
+        metallic: roundClean(matData[o + 4]),
+        roughness: roundClean(matData[o + 5]),
+        emissive: [
+          roundClean(matData[o + 8] * invStr),
+          roundClean(matData[o + 9] * invStr),
+          roundClean(matData[o + 10] * invStr),
+        ],
+        alphaCutoff: roundClean(matData[o + 12]),
+        alphaMode: numberToAlphaMode(scene.materials.alphaModeOf(numericId)),
+        doubleSided: scene.materials.isDoubleSided(numericId),
+      };
+    });
+  } else {
+    materials = [];
+    for (let i = 0; i < scene.materials.materialCount; i++) {
+      const o = i * MATERIAL_FLOATS;
+      materials.push({
+        id: `mat_${i}`,
+        name: i === 0 ? 'DefaultMaterial' : `Material_${i}`,
+        baseColor: [
+          roundClean(matData[o]),
+          roundClean(matData[o + 1]),
+          roundClean(matData[o + 2]),
+          roundClean(matData[o + 3]),
+        ],
+        metallic: roundClean(matData[o + 4]),
+        roughness: roundClean(matData[o + 5]),
+        emissive: [roundClean(matData[o + 8]), roundClean(matData[o + 9]), roundClean(matData[o + 10])],
+        emissiveStrength: 1.0,
+        ior: 1.5,
+        transmission: 0.0,
+        alphaMode: numberToAlphaMode(scene.materials.alphaModeOf(i)),
+        alphaCutoff: roundClean(matData[o + 12]),
+        doubleSided: scene.materials.isDoubleSided(i),
+      });
+    }
+  }
+
+  // Nodes
+  let nodes: IRNode[];
+  if (binding) {
+    nodes = [];
+    for (const orig of binding.sourceIR.nodes) {
+      const handle = binding.nodeHandles.get(orig.id);
+      if (!handle || !handle.alive) continue;
+      const slot = handle.slot;
+      const p4 = slot * 4;
+      const flags = views.instanceMeta[p4 + 2];
+      const visible = (flags & 1) !== 0;
+      nodes.push({
+        ...orig,
+        position: [
+          roundClean(views.positions[p4]),
+          roundClean(views.positions[p4 + 1]),
+          roundClean(views.positions[p4 + 2]),
+        ],
+        rotationQuat: [
+          roundClean(views.rotations[p4]),
+          roundClean(views.rotations[p4 + 1]),
+          roundClean(views.rotations[p4 + 2]),
+          roundClean(views.rotations[p4 + 3]),
+        ],
+        scale: [
+          roundClean(views.scales[p4]),
+          roundClean(views.scales[p4 + 1]),
+          roundClean(views.scales[p4 + 2]),
+        ],
+        visible,
+      });
+    }
+  } else {
+    nodes = [];
+    const maxSlot = scene.world.maxSlot;
+    for (let slot = 0; slot < maxSlot; slot++) {
+      const p4 = slot * 4;
+      const flags = views.instanceMeta[p4 + 2];
+      if ((flags & 4) === 0 && views.scales[p4] === 0 && views.scales[p4 + 1] === 0 && views.scales[p4 + 2] === 0) {
+        continue;
+      }
+      const matId = views.instanceMeta[p4 + 1];
+      nodes.push({
+        id: `node_${slot}`,
+        name: `Entity_${slot}`,
+        parentId: null,
+        position: [
+          roundClean(views.positions[p4]),
+          roundClean(views.positions[p4 + 1]),
+          roundClean(views.positions[p4 + 2]),
+        ],
+        rotationQuat: [
+          roundClean(views.rotations[p4]),
+          roundClean(views.rotations[p4 + 1]),
+          roundClean(views.rotations[p4 + 2]),
+          roundClean(views.rotations[p4 + 3]),
+        ],
+        scale: [
+          roundClean(views.scales[p4]),
+          roundClean(views.scales[p4 + 1]),
+          roundClean(views.scales[p4 + 2]),
+        ],
+        visible: (flags & 1) !== 0,
+        materialId: `mat_${matId}`,
+      });
+    }
+  }
+
+  return cloneCanonicalIR(
+    {
+      schema: BARY_SCENE_IR_SCHEMA,
+      version: binding?.sourceIR.version ?? BARY_SCENE_IR_VERSION,
+      meta,
+      environment,
+      cameras,
+      lights,
+      materials,
+      nodes,
+    },
+    false,
+  );
+}
+
+// ============================================================================
+// Declarative Semantic Diff & Patch (`diffSceneIR` & `applySceneIRPatch`)
+// ============================================================================
+
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a === 'number' && typeof b === 'number') {
+    if (Number.isNaN(a) && Number.isNaN(b)) return true;
+    return a === b;
+  }
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!deepEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (typeof a === 'object' && a !== null && typeof b === 'object' && b !== null) {
+    const ka = Object.keys(a as Record<string, unknown>).filter(
+      (k) => (a as Record<string, unknown>)[k] !== undefined,
+    );
+    const kb = Object.keys(b as Record<string, unknown>).filter(
+      (k) => (b as Record<string, unknown>)[k] !== undefined,
+    );
+    if (ka.length !== kb.length) return false;
+    for (const k of ka) {
+      if (!Object.prototype.hasOwnProperty.call(b, k)) return false;
+      if (!deepEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function escapePointerSegment(seg: string): string {
+  return seg.replace(/~/g, '~0').replace(/\//g, '~1');
+}
+
+function unescapePointerSegment(seg: string): string {
+  return seg.replace(/~1/g, '/').replace(/~0/g, '~');
+}
+
+function cloneSafe<T>(val: T): T {
+  if (typeof val === 'number' || typeof val === 'string' || typeof val === 'boolean' || val === null || val === undefined) {
+    return val;
+  }
+  if (Array.isArray(val)) {
+    return val.map((item) => cloneSafe(item)) as unknown as T;
+  }
+  if (typeof val === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(val as Record<string, unknown>)) {
+      const v = (val as Record<string, unknown>)[key];
+      if (v !== undefined) out[key] = cloneSafe(v);
+    }
+    return out as T;
+  }
+  return val;
+}
+
+function diffRecord(
+  basePath: string,
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+  ops: IRPatchOp[],
+): void {
+  const keys = Array.from(new Set([...Object.keys(before), ...Object.keys(after)])).sort();
+  for (const key of keys) {
+    const bv = before[key];
+    const av = after[key];
+    const p = `${basePath}/${escapePointerSegment(key)}`;
+    if (bv === undefined && av !== undefined) {
+      ops.push({ op: 'add', path: p, value: cloneSafe(av) });
+    } else if (bv !== undefined && av === undefined) {
+      ops.push({ op: 'remove', path: p, oldValue: cloneSafe(bv) });
+    } else if (!deepEqual(bv, av)) {
+      if (
+        typeof bv === 'object' &&
+        bv !== null &&
+        !Array.isArray(bv) &&
+        typeof av === 'object' &&
+        av !== null &&
+        !Array.isArray(av)
+      ) {
+        diffRecord(p, bv as Record<string, unknown>, av as Record<string, unknown>, ops);
+      } else {
+        ops.push({ op: 'replace', path: p, oldValue: cloneSafe(bv), value: cloneSafe(av) });
+      }
+    }
+  }
+}
+
+function diffIdCollection<T extends { id: string }>(
+  collectionName: 'cameras' | 'lights' | 'materials' | 'nodes',
+  before: T[],
+  after: T[],
+  ops: IRPatchOp[],
+  touched: Set<string>,
+): void {
+  const beforeMap = new Map<string, T>();
+  const afterMap = new Map<string, T>();
+  for (const item of before) beforeMap.set(item.id, item);
+  for (const item of after) afterMap.set(item.id, item);
+
+  const allIds = Array.from(new Set([...beforeMap.keys(), ...afterMap.keys()])).sort();
+  for (const id of allIds) {
+    const b = beforeMap.get(id);
+    const a = afterMap.get(id);
+    const base = `/${collectionName}/${escapePointerSegment(id)}`;
+    if (!b && a) {
+      ops.push({ op: 'add', path: base, value: cloneSafe(a) });
+      touched.add(id);
+    } else if (b && !a) {
+      ops.push({ op: 'remove', path: base, oldValue: cloneSafe(b) });
+      touched.add(id);
+    } else if (b && a && !deepEqual(b, a)) {
+      const startLen = ops.length;
+      diffRecord(
+        base,
+        b as unknown as Record<string, unknown>,
+        a as unknown as Record<string, unknown>,
+        ops,
+      );
+      if (ops.length > startLen) touched.add(id);
+    }
+  }
+}
+
+/**
+ * Computes a minimal, deterministic, ID-addressed semantic diff between two `BarySceneIR` snapshots.
+ * Visual edits (moving one node, tweaking one material roughness) produce targeted field-level ops.
+ */
+export function diffSceneIR(before: BarySceneIR, after: BarySceneIR): BarySceneIRPatch {
+  const ops: IRPatchOp[] = [];
+  const touchedNodes = new Set<string>();
+  const touchedMaterials = new Set<string>();
+  const touchedCameras = new Set<string>();
+  const touchedLights = new Set<string>();
+
+  if (before.version !== after.version) {
+    ops.push({ op: 'replace', path: '/version', oldValue: before.version, value: after.version });
+  }
+  diffRecord(
+    '/meta',
+    before.meta as unknown as Record<string, unknown>,
+    after.meta as unknown as Record<string, unknown>,
+    ops,
+  );
+  diffRecord(
+    '/environment',
+    before.environment as unknown as Record<string, unknown>,
+    after.environment as unknown as Record<string, unknown>,
+    ops,
+  );
+  diffIdCollection('cameras', before.cameras, after.cameras, ops, touchedCameras);
+  diffIdCollection('lights', before.lights, after.lights, ops, touchedLights);
+  diffIdCollection('materials', before.materials, after.materials, ops, touchedMaterials);
+  diffIdCollection('nodes', before.nodes, after.nodes, ops, touchedNodes);
+
+  let added = 0;
+  let removed = 0;
+  let replaced = 0;
+  for (const op of ops) {
+    if (op.op === 'add') added++;
+    else if (op.op === 'remove') removed++;
+    else replaced++;
+  }
+
+  return {
+    schema: BARY_SCENE_PATCH_SCHEMA,
+    baseVersion: before.version,
+    ops,
+    summary: {
+      added,
+      removed,
+      replaced,
+      touchedNodes: Array.from(touchedNodes).sort(),
+      touchedMaterials: Array.from(touchedMaterials).sort(),
+      touchedCameras: Array.from(touchedCameras).sort(),
+      touchedLights: Array.from(touchedLights).sort(),
+    },
+  };
+}
+
+const ID_COLLECTIONS = new Set(['cameras', 'lights', 'materials', 'nodes']);
+
+function setNestedField(target: Record<string, unknown>, segments: string[], op: IRPatchOp): void {
+  let cursor: Record<string, unknown> = target;
+  for (let i = 0; i < segments.length - 1; i++) {
+    const key = segments[i];
+    if (typeof cursor[key] !== 'object' || cursor[key] === null || Array.isArray(cursor[key])) {
+      if (op.op === 'remove') return;
+      cursor[key] = {};
+    }
+    cursor = cursor[key] as Record<string, unknown>;
+  }
+  const leaf = segments[segments.length - 1];
+  if (op.op === 'remove') {
+    delete cursor[leaf];
+  } else {
+    cursor[leaf] = cloneSafe(op.value);
+  }
+}
+
+/**
+ * Immutably applies a `BarySceneIRPatch` (or raw `IRPatchOp[]`) to a `BarySceneIR`.
+ * Only updates explicitly referenced fields/entities; untouched entries remain byte-stable.
+ */
+export function applySceneIRPatch(
+  ir: BarySceneIR,
+  patch: BarySceneIRPatch | { ops: IRPatchOp[] } | IRPatchOp[],
+): BarySceneIR {
+  const ops = Array.isArray(patch) ? patch : patch.ops;
+  const draft = cloneSafe(ir) as unknown as Record<string, unknown>;
+
+  for (const op of ops) {
+    if (!op.path.startsWith('/')) {
+      throw new BaryError('INVALID_STATE', `Patch path must start with "/": "${op.path}".`);
+    }
+    const rawSegs = op.path.slice(1).split('/').map(unescapePointerSegment);
+    const rootKey = rawSegs[0];
+
+    if (ID_COLLECTIONS.has(rootKey)) {
+      const list = draft[rootKey] as Array<Record<string, unknown>>;
+      if (!Array.isArray(list)) {
+        throw new BaryError('INVALID_STATE', `Collection "${rootKey}" is missing on target IR.`);
+      }
+      if (rawSegs.length === 1) {
+        if (op.op === 'replace' && Array.isArray(op.value)) {
+          draft[rootKey] = cloneSafe(op.value);
+        }
+        continue;
+      }
+      const entityId = rawSegs[1];
+      const idx = list.findIndex((item) => item && item.id === entityId);
+
+      if (rawSegs.length === 2) {
+        if (op.op === 'add') {
+          if (idx >= 0) list[idx] = cloneSafe(op.value) as Record<string, unknown>;
+          else list.push(cloneSafe(op.value) as Record<string, unknown>);
+        } else if (op.op === 'remove') {
+          if (idx >= 0) list.splice(idx, 1);
+        } else if (op.op === 'replace') {
+          if (idx < 0) {
+            throw new BaryError('INVALID_STATE', `Cannot replace missing ${rootKey} entity "${entityId}".`);
+          }
+          list[idx] = cloneSafe(op.value) as Record<string, unknown>;
+        }
+      } else {
+        if (idx < 0) {
+          throw new BaryError('INVALID_STATE', `Cannot patch field on missing ${rootKey} entity "${entityId}".`);
+        }
+        setNestedField(list[idx], rawSegs.slice(2), op);
+      }
+    } else if (rawSegs.length === 1) {
+      if (op.op === 'remove') delete draft[rootKey];
+      else draft[rootKey] = cloneSafe(op.value);
+    } else {
+      setNestedField(draft, rawSegs, op);
+    }
+  }
+
+  return cloneCanonicalIR(draft as unknown as BarySceneIR, false);
+}
