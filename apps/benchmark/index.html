@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Ferrum 1.0 — Rust WASM + WebGPU 3D Engine Benchmark &amp; Studio</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="app">
+      <div id="viewport-host" class="viewport-host"></div>
+
+      <header class="top-rail">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">Fe</span>
+          <div class="brand-text">
+            <span class="brand-name">Ferrum</span>
+            <span class="brand-ver">v1.0.0</span>
+          </div>
+        </div>
+
+        <nav class="mode-tabs" role="tablist" aria-label="Workspace modes">
+          <button class="mode-tab active" data-mode="benchmark" role="tab" aria-selected="true">
+            Head-to-Head vs Three.js
+          </button>
+          <button class="mode-tab" data-mode="studio" role="tab" aria-selected="false">
+            GLB &amp; PBR Studio
+          </button>
+          <button class="mode-tab" data-mode="verify" role="tab" aria-selected="false">
+            1.0.0 Verification Suite
+          </button>
+        </nav>
+
+        <div class="rail-meta">
+          <span id="bundle-badge" class="pill-stat">WASM 45.8 KB gz</span>
+        </div>
+      </header>
+
+      <aside class="hud-left" id="telemetry-panel">
+        <div class="hud-header">
+          <span class="hud-title" id="active-engine-label">Ferrum 1.0 (WebGPU + Rust)</span>
+          <span class="status-dot" id="engine-status-dot"></span>
+        </div>
+        <div class="metric-grid">
+          <div class="metric-cell hero-metric">
+            <span class="metric-label">Framerate</span>
+            <span class="metric-value" id="m-fps">--</span>
+            <span class="metric-unit">FPS</span>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-label">Frame Time</span>
+            <span class="metric-value" id="m-frame-ms">--</span>
+            <span class="metric-unit">ms</span>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-label">CPU Step</span>
+            <span class="metric-value" id="m-cpu-ms">--</span>
+            <span class="metric-unit">ms</span>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-label">Entities</span>
+            <span class="metric-value" id="m-entities">--</span>
+            <span class="metric-unit">live</span>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-label">Draw Calls</span>
+            <span class="metric-value" id="m-draws">--</span>
+            <span class="metric-unit">/ frame</span>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-label">JS Heap</span>
+            <span class="metric-value" id="m-heap">--</span>
+            <span class="metric-unit">MB</span>
+          </div>
+        </div>
+        <canvas id="frame-sparkline" width="248" height="46"></canvas>
+      </aside>
+
+      <aside class="hud-right" id="control-panel"></aside>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
