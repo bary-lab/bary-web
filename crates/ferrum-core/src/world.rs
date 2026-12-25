@@ -42,6 +42,7 @@ pub struct World {
 
     // Hierarchy
     pub parents: Vec<u32>,
+    pub child_counts: Vec<u32>,
     pub depths: Vec<u16>,
     pub dirty_local: Vec<u8>,
     pub updated_this_frame: Vec<u8>,
@@ -49,6 +50,7 @@ pub struct World {
     // Dirty 256-entity chunks bitset
     pub dirty_chunks: Vec<u32>,
     pub dirty_chunk_count: u32,
+    pub meta_dirty: u8,
 
     // Exact active renderable counts per batch_id
     pub batch_counts: Vec<u32>,
@@ -72,11 +74,13 @@ impl World {
             world_bounds: Vec::new(),
             instance_meta: Vec::new(),
             parents: Vec::new(),
+            child_counts: Vec::new(),
             depths: Vec::new(),
             dirty_local: Vec::new(),
             updated_this_frame: Vec::new(),
             dirty_chunks: Vec::new(),
             dirty_chunk_count: 0,
+            meta_dirty: 1,
             batch_counts: Vec::new(),
         };
         world.ensure_capacity(initial_capacity.max(256));
@@ -125,6 +129,7 @@ impl World {
         self.world_bounds.resize(new_cap * 4, 0.0);
         self.instance_meta.resize(new_cap * 4, 0);
         self.parents.resize(new_cap, u32::MAX);
+        self.child_counts.resize(new_cap, 0);
         self.depths.resize(new_cap, 0);
         self.dirty_local.resize(new_cap, 0);
         self.updated_this_frame.resize(new_cap, 0);
@@ -226,6 +231,7 @@ impl World {
         self.instance_meta[p4 + 3] = id.0;
 
         self.parents[s] = u32::MAX;
+        self.child_counts[s] = 0;
         self.depths[s] = 0;
         self.dirty_local[s] = 1;
 
@@ -233,6 +239,7 @@ impl World {
             self.ensure_batch_slot(batch_id);
             self.batch_counts[batch_id as usize] += 1;
         }
+        self.meta_dirty = 1;
         self.mark_chunk_dirty_for_slot(s);
         id
     }
@@ -272,22 +279,25 @@ impl World {
             self.batch_counts[old_batch as usize] = self.batch_counts[old_batch as usize].saturating_sub(1);
         }
 
-        // Detach any children referencing this slot
+        // Decrement old parent's child count in O(1)
+        let old_parent = self.parents[s];
+        if old_parent != u32::MAX && (old_parent as usize) < self.capacity {
+            self.child_counts[old_parent as usize] = self.child_counts[old_parent as usize].saturating_sub(1);
+        }
+
+        // Only scan for children if this entity actually has children (O(1) for all leaf/flat entities!)
         let slot_u32 = s as u32;
-        if self.max_depth > 0 {
+        if self.child_counts[s] > 0 {
             let max_s = self.max_slot as usize;
-            let mut detached_any = false;
             for c in 0..max_s {
                 if self.alive[c] == 1 && self.parents[c] == slot_u32 {
                     self.parents[c] = u32::MAX;
                     self.depths[c] = 0;
                     self.dirty_local[c] = 1;
-                    detached_any = true;
                 }
             }
-            if detached_any {
-                self.recompute_all_depths();
-            }
+            self.child_counts[s] = 0;
+            self.recompute_all_depths();
         }
 
         self.alive[s] = 0;
@@ -296,9 +306,11 @@ impl World {
         self.instance_meta[p4] = BATCH_NONE;
         self.instance_meta[p4 + 2] = 0; // clear FLAG_ALIVE & FLAG_VISIBLE for GPU cull
         self.parents[s] = u32::MAX;
+        self.child_counts[s] = 0;
         self.depths[s] = 0;
         self.dirty_local[s] = 0;
         self.free_list.push(slot_u32);
+        self.meta_dirty = 1;
         self.mark_chunk_dirty_for_slot(s);
         true
     }
@@ -372,6 +384,7 @@ impl World {
     pub fn set_material(&mut self, id: EntityId, material_id: u32) -> bool {
         let Some(s) = self.resolve_alive_slot(id) else { return false };
         self.instance_meta[s * 4 + 1] = material_id;
+        self.meta_dirty = 1;
         self.mark_chunk_dirty_for_slot(s);
         true
     }
@@ -394,6 +407,7 @@ impl World {
         } else {
             self.instance_meta[p4 + 2] &= !(FLAG_VISIBLE | FLAG_CAST_SHADOW);
         }
+        self.meta_dirty = 1;
         self.mark_chunk_dirty_for_slot(s);
         true
     }
@@ -406,6 +420,7 @@ impl World {
         } else {
             self.instance_meta[flags_idx] &= !FLAG_VISIBLE;
         }
+        self.meta_dirty = 1;
         self.mark_chunk_dirty_for_slot(s);
         true
     }
@@ -418,6 +433,7 @@ impl World {
         } else {
             self.instance_meta[flags_idx] &= !FLAG_CAST_SHADOW;
         }
+        self.meta_dirty = 1;
         self.mark_chunk_dirty_for_slot(s);
         true
     }
@@ -425,6 +441,10 @@ impl World {
     pub fn set_parent(&mut self, child: EntityId, parent: EntityId) -> bool {
         let Some(c) = self.resolve_alive_slot(child) else { return false };
         if parent.is_none() {
+            let old_p = self.parents[c];
+            if old_p != u32::MAX && (old_p as usize) < self.capacity {
+                self.child_counts[old_p as usize] = self.child_counts[old_p as usize].saturating_sub(1);
+            }
             self.parents[c] = u32::MAX;
             self.recompute_all_depths();
             self.dirty_local[c] = 1;
@@ -449,7 +469,12 @@ impl World {
             guard += 1;
         }
 
+        let old_p = self.parents[c];
+        if old_p != u32::MAX && (old_p as usize) < self.capacity {
+            self.child_counts[old_p as usize] = self.child_counts[old_p as usize].saturating_sub(1);
+        }
         self.parents[c] = p as u32;
+        self.child_counts[p] += 1;
         self.recompute_all_depths();
         self.dirty_local[c] = 1;
         true

@@ -60,9 +60,9 @@ export async function createFerrumBenchmarkRunner(
 
   // Studio floor ring for crisp shadow reception
   const floorMat = scene.registerMaterial({
-    baseColor: [0.08, 0.10, 0.14, 1],
-    metallic: 0.25,
-    roughness: 0.72,
+    baseColor: [0.025, 0.032, 0.048, 1],
+    metallic: 0.18,
+    roughness: 0.78,
   });
   scene.spawn({
     geometry: Geometries.plane(140, 140),

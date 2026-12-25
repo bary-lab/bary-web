@@ -70,9 +70,9 @@ export async function createGlbStudio(
 
   // Matte architectural floor receiving crisp PCF shadows
   const floorMat = scene.registerMaterial({
-    baseColor: [0.10, 0.12, 0.16, 1],
-    metallic: 0.2,
-    roughness: 0.68,
+    baseColor: [0.035, 0.042, 0.06, 1],
+    metallic: 0.15,
+    roughness: 0.74,
   });
   const floor = scene.spawn({
     geometry: Geometries.plane(32, 32),

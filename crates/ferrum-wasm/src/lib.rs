@@ -232,6 +232,19 @@ pub extern "C" fn world_dirty_chunk_count(ptr: *const World) -> u32 {
 }
 
 #[no_mangle]
+pub extern "C" fn world_meta_dirty(ptr: *const World) -> u32 {
+    if ptr.is_null() { return 0; }
+    unsafe { (&*ptr).meta_dirty as u32 }
+}
+
+#[no_mangle]
+pub extern "C" fn world_clear_meta_dirty(ptr: *mut World) {
+    if !ptr.is_null() {
+        unsafe { (&mut *ptr).meta_dirty = 0 };
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn world_dirty_chunks_len(ptr: *const World) -> u32 {
     if ptr.is_null() { return 0; }
     unsafe { (&*ptr).dirty_chunks.len() as u32 }

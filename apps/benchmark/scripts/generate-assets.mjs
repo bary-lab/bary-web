@@ -135,7 +135,7 @@ function makeTorusMesh(R, r, segU, segV) {
   for (let j = 0; j < segV; j++) {
     for (let i = 0; i < segU; i++) {
       const a = j * row + i, b = a + row, c = b + 1, d = a + 1;
-      idx.push(a, d, b, b, d, c);
+      idx.push(a, b, d, b, c, d);
     }
   }
   return {

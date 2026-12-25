@@ -4,7 +4,7 @@ import type { PerspectiveCamera } from '../scene/camera.js';
 import { LightRig, MAX_POINT_LIGHTS } from '../scene/lights.js';
 import { MATERIAL_STRIDE_BYTES, MaterialTable, MAX_MATERIALS } from '../scene/material.js';
 import { CHUNK_SIZE, type WasmWorld } from '../wasm/kernel.js';
-import { CULL_WGSL, PBR_WGSL, SHADOW_WGSL, SKY_WGSL } from './shaders.js';
+import { CULL_WGSL, PBR_UNTEXTURED_WGSL, PBR_WGSL, SHADOW_WGSL, SKY_WGSL } from './shaders.js';
 import { TextureManager } from './textures.js';
 
 const SHADOW_MAP_SIZE = 2048;
@@ -72,11 +72,15 @@ export class WebGPURenderer {
   private cameraVisibleBuffer!: GPUBuffer;
   private shadowVisibleBuffer!: GPUBuffer;
 
-  // Indirect args buffers (grow with batch count)
+  // Indirect args buffers & WebGPU-core batch offsets (firstInstance is ALWAYS 0!)
   private batchCapacity = 64;
   private cameraIndirectBuffer: GPUBuffer;
   private shadowIndirectBuffer: GPUBuffer;
+  private batchOffsetsBuffer: GPUBuffer;
+  private drawBatchUniformBuffer: GPUBuffer;
   private indirectTemplate = new Uint32Array(64 * 5);
+  private batchOffsetsData = new Uint32Array(64);
+  private drawBatchUniformData = new Uint32Array(64 * 64); // 256 bytes (64 u32s) per batch for dynamic offset
 
   // Uniforms & lighting/materials
   private readonly sceneUniformData = new Float32Array(SCENE_UNIFORM_FLOATS);
@@ -98,6 +102,7 @@ export class WebGPURenderer {
   private readonly skyPipeline: GPURenderPipeline;
   private readonly pbrGlobalLayout: GPUBindGroupLayout;
   private readonly pbrTextureLayout: GPUBindGroupLayout;
+  private readonly pbrUntexturedPipeline: GPURenderPipeline;
   private readonly pbrPipeline: GPURenderPipeline;
 
   // Cached bind groups (rebuilt on capacity resize)
@@ -172,6 +177,14 @@ export class WebGPURenderer {
       size: this.batchCapacity * INDIRECT_STRIDE_BYTES,
       usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
+    this.batchOffsetsBuffer = device.createBuffer({
+      size: this.batchCapacity * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.drawBatchUniformBuffer = device.createBuffer({
+      size: this.batchCapacity * 256,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
 
     // Shadow depth texture + comparison sampler
     this.shadowMapTexture = device.createTexture({
@@ -194,6 +207,7 @@ export class WebGPURenderer {
         { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
         { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
       ],
     });
 
@@ -202,6 +216,7 @@ export class WebGPURenderer {
         { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
         { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
         { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform', hasDynamicOffset: true } },
       ],
     });
 
@@ -221,6 +236,7 @@ export class WebGPURenderer {
         { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
         { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
         { binding: 7, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'comparison' } },
+        { binding: 8, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform', hasDynamicOffset: true } },
       ],
     });
 
@@ -272,6 +288,34 @@ export class WebGPURenderer {
       fragment: { module: skyModule, entryPoint: 'fs_sky', targets: [{ format }] },
       primitive: { topology: 'triangle-list' },
       depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'always' },
+      multisample: { count: this.sampleCount },
+    });
+
+    const pbrFastModule = device.createShaderModule({ code: PBR_UNTEXTURED_WGSL });
+    this.pbrUntexturedPipeline = device.createRenderPipeline({
+      layout: device.createPipelineLayout({
+        bindGroupLayouts: [this.pbrGlobalLayout],
+      }),
+      vertex: {
+        module: pbrFastModule,
+        entryPoint: 'vs_main',
+        buffers: [
+          {
+            arrayStride: VERTEX_STRIDE_BYTES,
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x3' },
+              { shaderLocation: 1, offset: 12, format: 'float32x3' },
+            ],
+          },
+        ],
+      },
+      fragment: {
+        module: pbrFastModule,
+        entryPoint: 'fs_main',
+        targets: [{ format }],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'back' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
       multisample: { count: this.sampleCount },
     });
 
@@ -395,6 +439,8 @@ export class WebGPURenderer {
       this.batchCapacity *= 2;
       this.cameraIndirectBuffer.destroy();
       this.shadowIndirectBuffer.destroy();
+      this.batchOffsetsBuffer.destroy();
+      this.drawBatchUniformBuffer.destroy();
       this.cameraIndirectBuffer = this.device.createBuffer({
         size: this.batchCapacity * INDIRECT_STRIDE_BYTES,
         usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
@@ -403,7 +449,17 @@ export class WebGPURenderer {
         size: this.batchCapacity * INDIRECT_STRIDE_BYTES,
         usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       });
+      this.batchOffsetsBuffer = this.device.createBuffer({
+        size: this.batchCapacity * 4,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+      this.drawBatchUniformBuffer = this.device.createBuffer({
+        size: this.batchCapacity * 256,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
       this.indirectTemplate = new Uint32Array(this.batchCapacity * 5);
+      this.batchOffsetsData = new Uint32Array(this.batchCapacity);
+      this.drawBatchUniformData = new Uint32Array(this.batchCapacity * 64);
       this.rebuildBindGroups();
     }
     return batchId;
@@ -456,6 +512,7 @@ export class WebGPURenderer {
         { binding: 2, resource: { buffer: this.instanceMetaBuffer } },
         { binding: 3, resource: { buffer: this.cameraIndirectBuffer } },
         { binding: 4, resource: { buffer: this.cameraVisibleBuffer } },
+        { binding: 5, resource: { buffer: this.batchOffsetsBuffer } },
       ],
     });
     this.shadowCullBG = this.device.createBindGroup({
@@ -466,6 +523,7 @@ export class WebGPURenderer {
         { binding: 2, resource: { buffer: this.instanceMetaBuffer } },
         { binding: 3, resource: { buffer: this.shadowIndirectBuffer } },
         { binding: 4, resource: { buffer: this.shadowVisibleBuffer } },
+        { binding: 5, resource: { buffer: this.batchOffsetsBuffer } },
       ],
     });
     this.shadowPassBG = this.device.createBindGroup({
@@ -474,6 +532,7 @@ export class WebGPURenderer {
         { binding: 0, resource: { buffer: this.sceneUniformBuffer } },
         { binding: 1, resource: { buffer: this.worldMatricesBuffer } },
         { binding: 2, resource: { buffer: this.shadowVisibleBuffer } },
+        { binding: 3, resource: { buffer: this.drawBatchUniformBuffer, offset: 0, size: 16 } },
       ],
     });
     this.pbrGlobalBG = this.device.createBindGroup({
@@ -487,6 +546,7 @@ export class WebGPURenderer {
         { binding: 5, resource: { buffer: this.pointLightsBuffer } },
         { binding: 6, resource: this.shadowMapView },
         { binding: 7, resource: this.shadowSampler },
+        { binding: 8, resource: { buffer: this.drawBatchUniformBuffer, offset: 0, size: 16 } },
       ],
     });
   }
@@ -552,7 +612,9 @@ export class WebGPURenderer {
         this.device.queue.writeBuffer(this.instanceMetaBuffer, 0, meta.buffer, meta.byteOffset, maxSlot * 16);
         uploadedBytes += maxSlot * (64 + 16 + 16);
         world.clearDirtyChunks();
+        world.clearMetaDirty();
       } else if (world.dirtyChunkCount > 0) {
+        const uploadMeta = world.metaDirty;
         const dirtyWords = world.dirtyChunksView();
         const totalChunks = Math.ceil(maxSlot / CHUNK_SIZE);
         let c = 0;
@@ -584,17 +646,21 @@ export class WebGPURenderer {
               bounds.byteOffset + slotStart * 16,
               count * 16,
             );
-            this.device.queue.writeBuffer(
-              this.instanceMetaBuffer,
-              slotStart * 16,
-              meta.buffer,
-              meta.byteOffset + slotStart * 16,
-              count * 16,
-            );
-            uploadedBytes += count * 96;
+            uploadedBytes += count * 80;
+            if (uploadMeta) {
+              this.device.queue.writeBuffer(
+                this.instanceMetaBuffer,
+                slotStart * 16,
+                meta.buffer,
+                meta.byteOffset + slotStart * 16,
+                count * 16,
+              );
+              uploadedBytes += count * 16;
+            }
           }
         }
         world.clearDirtyChunks();
+        if (uploadMeta) world.clearMetaDirty();
       }
     }
 
@@ -681,7 +747,9 @@ export class WebGPURenderer {
         this.indirectTemplate[o + 1] = 0; // instanceCount reset to 0 for atomicAdd
         this.indirectTemplate[o + 2] = mesh.firstIndex;
         this.indirectTemplate[o + 3] = mesh.baseVertex;
-        this.indirectTemplate[o + 4] = prefixOffset;
+        this.indirectTemplate[o + 4] = 0; // WebGPU Core spec: firstInstance MUST be 0!
+        this.batchOffsetsData[b] = prefixOffset;
+        this.drawBatchUniformData[b * 64] = prefixOffset;
         prefixOffset += count;
         if (count > 0) {
           activeBatches.push(rec);
@@ -694,6 +762,20 @@ export class WebGPURenderer {
         this.indirectTemplate.buffer,
         0,
         indirectBytes,
+      );
+      this.device.queue.writeBuffer(
+        this.batchOffsetsBuffer,
+        0,
+        this.batchOffsetsData.buffer,
+        0,
+        numBatches * 4,
+      );
+      this.device.queue.writeBuffer(
+        this.drawBatchUniformBuffer,
+        0,
+        this.drawBatchUniformData.buffer,
+        0,
+        numBatches * 256,
       );
       if (useShadows) {
         this.device.queue.writeBuffer(
@@ -756,10 +838,10 @@ export class WebGPURenderer {
       });
       if (activeBatches.length > 0) {
         shadowPass.setPipeline(this.shadowPipeline);
-        shadowPass.setBindGroup(0, this.shadowPassBG);
         shadowPass.setVertexBuffer(0, this.vertexBuffer);
         shadowPass.setIndexBuffer(this.indexBuffer, 'uint32');
         for (const b of activeBatches) {
+          shadowPass.setBindGroup(0, this.shadowPassBG, [b.batchId * 256]);
           shadowPass.drawIndexedIndirect(this.shadowIndirectBuffer, b.batchId * INDIRECT_STRIDE_BYTES);
           drawCalls++;
         }
@@ -800,19 +882,32 @@ export class WebGPURenderer {
     mainPass.setBindGroup(0, this.skyBG);
     mainPass.draw(3);
 
-    // GPU-driven indirect PBR geometry batches
+    // GPU-driven indirect PBR geometry batches (specialized untextured fast-path vs textured variant)
     if (activeBatches.length > 0) {
-      mainPass.setPipeline(this.pbrPipeline);
-      mainPass.setBindGroup(0, this.pbrGlobalBG);
       mainPass.setVertexBuffer(0, this.vertexBuffer);
       mainPass.setIndexBuffer(this.indexBuffer, 'uint32');
 
+      let activeVariant: 'none' | 'fast' | 'textured' = 'none';
       let boundTexGroup = -1;
       for (const b of activeBatches) {
-        if (b.textureGroupId !== boundTexGroup) {
-          const group = this.textures.groups[b.textureGroupId] ?? this.textures.groups[0];
-          mainPass.setBindGroup(1, group.bindGroup);
-          boundTexGroup = b.textureGroupId;
+        if (b.textureGroupId === 0) {
+          if (activeVariant !== 'fast') {
+            mainPass.setPipeline(this.pbrUntexturedPipeline);
+            activeVariant = 'fast';
+          }
+          mainPass.setBindGroup(0, this.pbrGlobalBG, [b.batchId * 256]);
+        } else {
+          if (activeVariant !== 'textured') {
+            mainPass.setPipeline(this.pbrPipeline);
+            activeVariant = 'textured';
+            boundTexGroup = -1;
+          }
+          mainPass.setBindGroup(0, this.pbrGlobalBG, [b.batchId * 256]);
+          if (b.textureGroupId !== boundTexGroup) {
+            const group = this.textures.groups[b.textureGroupId] ?? this.textures.groups[0];
+            mainPass.setBindGroup(1, group.bindGroup);
+            boundTexGroup = b.textureGroupId;
+          }
         }
         mainPass.drawIndexedIndirect(this.cameraIndirectBuffer, b.batchId * INDIRECT_STRIDE_BYTES);
         drawCalls++;
@@ -837,6 +932,8 @@ export class WebGPURenderer {
     this.pointLightsBuffer.destroy();
     this.cameraIndirectBuffer.destroy();
     this.shadowIndirectBuffer.destroy();
+    this.batchOffsetsBuffer.destroy();
+    this.drawBatchUniformBuffer.destroy();
     if (this.instanceCapacity > 0) {
       this.worldMatricesBuffer.destroy();
       this.worldBoundsBuffer.destroy();

@@ -7,6 +7,7 @@ import { MaterialTable } from './scene/material.js';
 import { LightRig } from './scene/lights.js';
 import { FerrumWebGPUError } from './errors.js';
 import { createEngine, FERRUM_VERSION } from './index.js';
+import { CULL_WGSL, PBR_UNTEXTURED_WGSL, PBR_WGSL, SHADOW_WGSL, SKY_WGSL } from './renderer/shaders.js';
 
 function buildMinimalTestGlb(): Uint8Array {
   const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
@@ -187,5 +188,12 @@ describe('@ferrum/engine core + real WASM integration', () => {
       name: 'FerrumWebGPUError',
       code: 'WEBGPU_UNSUPPORTED',
     });
+  });
+
+  it('uses no WGSL reserved keywords as identifiers across all shaders', () => {
+    const reserved = /\b(let|var)\s+(meta|self|super|type|ref|mod|match|trait|union|yield|async|await)\b/;
+    for (const src of [CULL_WGSL, SHADOW_WGSL, SKY_WGSL, PBR_UNTEXTURED_WGSL, PBR_WGSL]) {
+      expect(src).not.toMatch(reserved);
+    }
   });
 });

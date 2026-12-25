@@ -14,6 +14,7 @@
     "build": "npm run build:engine && npm run build:benchmark",
     "test:rust": "cargo test --workspace",
     "test:engine": "npm test -w @ferrum/engine",
+    "test:e2e": "node apps/benchmark/scripts/run-e2e-webgpu.mjs",
     "test": "npm run test:rust && npm run test:engine",
     "dev": "npm run dev -w @ferrum/benchmark",
     "preview": "npm run preview -w @ferrum/benchmark"
@@ -21,6 +22,7 @@
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@webgpu/types": "^0.1.74",
+    "playwright-core": "^1.66.1",
     "typescript": "^5.7.3",
     "vite": "^6.1.0",
     "vitest": "^3.0.5"

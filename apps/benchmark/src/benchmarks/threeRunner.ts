@@ -271,11 +271,20 @@ export async function createThreeBenchmarkRunner(
     controls.update();
     const updateEnd = performance.now();
 
+    let prevDrawCalls = 0;
+    if (isWebGPU) {
+      prevDrawCalls = renderer.info?.render?.drawCalls ?? 0;
+    }
     renderer.render(scene, camera);
     const renderCpuEnd = performance.now();
     // Measure total JS CPU work per frame (transform updates + render command submission)
     stats.cpuStepMs = isWebGPU ? updateEnd - cpuStart : renderCpuEnd - cpuStart;
-    stats.drawCalls = renderer.info?.render?.calls ?? (instancedMesh ? 2 : entityCount + 1);
+    if (isWebGPU) {
+      const curCalls = renderer.info?.render?.drawCalls ?? prevDrawCalls;
+      stats.drawCalls = Math.max(2, curCalls - prevDrawCalls);
+    } else {
+      stats.drawCalls = renderer.info?.render?.calls ?? (instancedMesh ? 2 : entityCount + 1);
+    }
 
     const perfMem = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory;
     stats.jsHeapMB = perfMem ? perfMem.usedJSHeapSize / (1024 * 1024) : null;

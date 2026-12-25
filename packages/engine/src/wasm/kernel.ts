@@ -44,6 +44,8 @@ export interface FerrumWasmExports extends WebAssembly.Exports {
   world_max_slot(ptr: number): number;
   world_capacity(ptr: number): number;
   world_dirty_chunk_count(ptr: number): number;
+  world_meta_dirty(ptr: number): number;
+  world_clear_meta_dirty(ptr: number): void;
   world_dirty_chunks_len(ptr: number): number;
   world_dirty_chunks_ptr(ptr: number): number;
   world_positions_ptr(ptr: number): number;
@@ -250,6 +252,16 @@ export class WasmWorld {
   get dirtyChunkCount(): number {
     this.assertAlive();
     return this.exports.world_dirty_chunk_count(this.ptr) >>> 0;
+  }
+
+  get metaDirty(): boolean {
+    this.assertAlive();
+    return this.exports.world_meta_dirty(this.ptr) !== 0;
+  }
+
+  clearMetaDirty(): void {
+    this.assertAlive();
+    this.exports.world_clear_meta_dirty(this.ptr);
   }
 
   spawn(batchId: number, materialId: number, localRadius = 1.0): number {

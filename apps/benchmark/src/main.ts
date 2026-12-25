@@ -34,6 +34,7 @@ let shadowsEnabled = true;
 
 let activeRunner: BenchmarkRunner | null = null;
 let activeStudio: GlbStudioController | null = null;
+let repaintStudioPanel: (() => void) | null = null;
 let activeVerifyEngine: FerrumEngine | null = null;
 let suiteResults: TrialResult[] = [];
 let lastGlbBench: GlbParseComparison | null = null;
@@ -354,13 +355,16 @@ async function enterStudioMode(): Promise<void> {
     controlPanel.querySelector<HTMLButtonElement>('#btn-glb-bench')?.addEventListener('click', async () => {
       if (!activeStudio || glbBenchRunning) return;
       glbBenchRunning = true;
-      paintStudioPanel();
+      repaintStudioPanel = paintStudioPanel;
+  paintStudioPanel();
       lastGlbBench = await activeStudio.runGlbParseBenchmark();
       glbBenchRunning = false;
-      paintStudioPanel();
+      repaintStudioPanel = paintStudioPanel;
+  paintStudioPanel();
     });
   };
 
+  repaintStudioPanel = paintStudioPanel;
   paintStudioPanel();
   activeStudio = await createGlbStudio(
     host,
@@ -371,7 +375,8 @@ async function enterStudioMode(): Promise<void> {
     },
     (summary) => {
       loadedText = summary;
-      paintStudioPanel();
+      repaintStudioPanel = paintStudioPanel;
+  paintStudioPanel();
     },
   );
 }
@@ -476,6 +481,7 @@ document.querySelectorAll<HTMLButtonElement>('.mode-tab').forEach((btn) => {
     if (currentMode !== 'studio') await switchMode('studio');
     if (!activeStudio) throw new Error('Studio not active');
     lastGlbBench = await activeStudio.runGlbParseBenchmark();
+    repaintStudioPanel?.();
     return lastGlbBench;
   },
   runVerificationSuite: async () => {

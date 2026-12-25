@@ -247,7 +247,7 @@ export const Geometries = {
         const b = a + row;
         const c = b + 1;
         const d = a + 1;
-        indices.push(a, d, b, b, d, c);
+        indices.push(a, b, d, b, c, d);
       }
     }
     return finalizeGeometry(verts, indices);
