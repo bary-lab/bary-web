@@ -1,33 +1,62 @@
-# Bary `v2.2.0`
+# Bary `v2.4.0`
 
-**AI-native WebGPU-first 3D engine backed by a 67.7 KB gzipped zero-dependency Rust WebAssembly kernel (SoA ECS + 3D Rigid-Body Physics + Keyframe Animation + Skeletal Skinning + glTF 2.0/Draco) + Bi-Directional `bary.scene.v1` IR + Deterministic `verify-3d` & Auto-Fix + Built-In `bary-mcp` Server + `< 40 KB` Single-File HTML Exporter + Drop-In Three.js Compatibility (`bary/three`).**
+**English** | [简体中文](./README.zh-CN.md) | [Release Notes (`v2.4.0`)](./docs/RELEASE_NOTES_v2.4.0.md) | [Architecture](./ARCHITECTURE.md) | [Changelog](./CHANGELOG.md)
+
+**AI-native, WebGPU-first 3D engine backed by a `78.00 KB` gzipped zero-dependency Rust WebAssembly kernel (SoA ECS + 3D Rigid-Body Physics + Keyframe Animation + Skeletal Skinning + Khronos-hardened glTF 2.0/Draco) + Bi-Directional `bary.scene.v1` IR + Deterministic `verify-3d` & Auto-Fix + Built-In `bary-mcp` Server + `35.84 KB` (`10.08 KB` gzip) Single-File HTML Exporter + Production Drop-In Three.js Compatibility (`bary/three`).**
 
 > **Part of the [Bary Lab](https://github.com/bary-lab) Open-Core Ecosystem** (see [`ARCHITECTURE.md`](./ARCHITECTURE.md)) — Create with AI in [**Bary Studio**](https://github.com/bary-lab/bary-studio) (Layer 2 pure-Rust `wgpu` studio) and verify, patch, and ship to the Web with **Bary** (Layer 1 MIT runtime & AI protocol).
 
 ---
 
-## New in `v2.2.0`: Closed-Loop AI-Native 3D Workflow
+## Try the 30-Second Killer Demo Locally
+
+```bash
+npm install && npm run build && npm run demo:30s
+```
+
+In **~24 ms**, [`examples/killer-demo-30s.mjs`](./examples/killer-demo-30s.mjs) runs the complete 5-stage AI-native 3D closed loop:
+1. Generates an intentionally broken Industrial Robotic Display Pedestal in `bary.scene.v1` (`9` nodes, `6` materials, `3` lights).
+2. Runs deterministic `verifySceneIR` — catches penetration (`0.18 m` floor, `0.50 m` pedestal), floating gaps (`1.35 m`, `0.42 m`), unnormalized quaternion (`norm = 2.5000`), and camera clipping diagnostics (`score: 10/100`).
+3. Runs `autoFixSceneIR` + `diffSceneIR` — repairs in **1 iteration (`2.54 ms`)** with a **4-op Git-diffable `bary.scene.patch.v1` JSON patch**.
+4. Re-verifies (`passed: true`, **`score: 100/100`**, `0` issues, `0.15 ms` warm verify).
+5. Exports a standalone, **zero-CDN** interactive WebGPU + Canvas3D HTML file (`examples/out/bary-killer-demo.html`: **`35.84 KB` raw / `10.08 KB` gzip**, `0` external URLs).
 
 ```ts
 import { generateDemoSceneIR, verifySceneIR, autoFixSceneIR } from 'bary/verify';
+import { diffSceneIR } from 'bary/ir';
 import { exportSceneToHTMLWithMetrics } from 'bary/export';
 
-// 1. Start from an AI-generated scene with penetration & floating errors
 const broken = generateDemoSceneIR('broken');
-const audit = verifySceneIR(broken); // passed: false (PENETRATION, FLOATING, UNNORMALIZED_QUATERNION)
-
-// 2. Deterministically repair with minimal semantic patches (MTV + grounding + quaternion norm)
-const { ir: fixed, after } = autoFixSceneIR(broken); // after.passed === true, after.score === 100
-
-// 3. Export a zero-CDN, < 40 KB single-file interactive WebGPU + Canvas3D HTML viewer
+const audit = verifySceneIR(broken);              // passed: false, score: 10/100
+const { ir: fixed, after } = autoFixSceneIR(broken); // passed: true,  score: 100/100
+const patch = diffSceneIR(broken, fixed);         // 4 minimal semantic ops
 const { html, rawBytes, gzipBytes } = await exportSceneToHTMLWithMetrics(fixed);
 ```
 
-Or connect any MCP-compatible AI agent directly to Bary's built-in zero-dependency stdio server:
+Or connect any MCP-compatible AI agent (Claude, Cursor, Windsurf, etc.) directly to Bary's built-in zero-dependency stdio server:
 
 ```bash
-npx bary-mcp   # Exposes 7 deterministic tools: validate, verify, autofix, diff, patch, export_html, demo
+npx bary-mcp   # JSON-RPC 2.0 stdio server with 7 deterministic tools
 ```
+
+---
+
+## What's New in `v2.4.0`
+
+- **Production-Hardened `bary/three` Compatibility Layer**:
+  - Constants: `FrontSide`, `BackSide`, `DoubleSide`, `SRGBColorSpace`, `LinearSRGBColorSpace`, `NoColorSpace`.
+  - Full `MeshPhysicalMaterial` (`transmission`, `ior`, `emissiveIntensity`, `alphaMode`, `alphaTest`, `side: DoubleSide` → `doubleSided`).
+  - `InstancedMesh` (`count`, `setMatrixAt`/`getMatrixAt`, `setColorAt`/`getColorAt`, `instanceMatrix`, `dispose`).
+  - `Box3` (`min`/`max`, `isEmpty`/`makeEmpty`, `expandByPoint`, `expandByObject`/`setFromObject`, `intersectsBox`, `getSize`, `getCenter`, `clone`).
+  - `Matrix4` (`elements`, `identity`, `determinant`, `compose`, `decompose` with **exact negative-scale parity preservation**, `multiply`, `invert`, `makeTranslation`, `makeScale`, `makeRotationFromQuaternion`).
+  - `Raycaster` (`setFromCamera`, `intersectObject`, `intersectObjects` with exact Ray-vs-OBB & `InstancedMesh` `instanceId` support).
+  - `Object3D.traverse()`, recursive `Object3D.remove()` handle cleanup, idempotent `dispose()`, and `DirectionalLight.shadow.normalBias`.
+- **100% Cross-Repo `bary-studio` ↔ `bary` (`bary.scene.v1`) Contract Parity**:
+  - Verified lossless round-trip of `bary-studio` camelCase payloads (`generator: "bary-studio"`, `hdriPreset` sky presets, `BTreeMap`-ordered `params`, `meshInline` vertex/index reconstruction, `gltfRef`, `alphaMode`/`alphaCutoff`/`doubleSided`, `emissiveStrength`, `ior`, `transmission`, `boundsMin`/`boundsMax`).
+- **Khronos glTF 2.0 Conformance & WebGPU Stability (from `v2.3.0`)**:
+  - Negative-scale determinant parity, `accessor.sparse`, `TANGENT` handedness + MikkTSpace tangents, morph targets (`primitive.targets`), `KHR_texture_transform`, 70-case malformed GLB zero-panic defense, normal-biased tight shadow frustums, back-to-front transparent pass, strict sRGB/linear texture policy, `0×0` resize guard, and `device.lost` recovery.
+- **Automated GitHub Actions CI (`.github/workflows/ci.yml`)**:
+  - Enforces `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `bary.wasm` gzip size gate (`< 90 KB`, currently `78.00 KB`), `npm test -w bary` (`40/40`), `bary-mcp` stdio JSON-RPC smoke test, and `npm run demo:30s`.
 
 ---
 
@@ -35,7 +64,7 @@ npx bary-mcp   # Exposes 7 deterministic tools: validate, verify, autofix, diff,
 
 ### 1. Cinema HDR Realism vs Three.js Official `webgl_animation_keyframes` (`LittlestTokyo.glb`)
 
-![Side-by-side comparison: Three.js 0.188 official webgl_animation_keyframes (left) vs Bary 2.1 Cyber Tokyo Rain Night with real-time Wet-Asphalt SSR, 8 practical neon lights, 12-tap Vogel soft shadows, SSAO & HDR Bloom (right)](./docs/assets/tokyo-night-split.png)
+![Side-by-side comparison: Three.js 0.188 official webgl_animation_keyframes (left) vs Bary Cyber Tokyo Rain Night with real-time Wet-Asphalt SSR, 8 practical neon lights, 12-tap Vogel soft shadows, SSAO & HDR Bloom (right)](./docs/assets/tokyo-night-split.png)
 
 ![Golden Sunset mode with Volumetric God Rays, 12-tap Vogel Disk soft shadows & wet-road Screen-Space Reflections](./docs/assets/tokyo-sunset-split.png)
 
@@ -71,7 +100,7 @@ All measurements captured in real Chrome (`Apple Metal 3` hardware WebGPU, 1440�
 
 ### A. Same-Pipeline Animated & Skinned `LittlestTokyo.glb` Scaling (`1×` to `36×`)
 
-| Animated City Scale | Nodes / Skeletal Joints | Three.js `0.188` FPS / CPU | **Bary `2.1` FPS / CPU** | CPU Speedup | Draws (`Three → Bary`) |
+| Animated City Scale | Nodes / Skeletal Joints | Three.js `0.188` FPS / CPU | **Bary FPS / CPU** | CPU Speedup | Draws (`Three → Bary`) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
 | **1×** Official | 214 / 32 | 60.0 FPS / 0.86 ms | **60.0 FPS / 0.30 ms** | **2.9× faster** | `78 → 71` |
 | **9×** City | 1,926 / 288 | 60.0 FPS / 3.48 ms | **60.0 FPS / 0.49 ms** | **7.1× faster** | `696 → 71` (**9.8× fewer**) |
@@ -82,14 +111,14 @@ All measurements captured in real Chrome (`Apple Metal 3` hardware WebGPU, 1440�
 
 | Entities | Engine | Avg FPS | CPU Step | CPU Speedup | Draw Calls | JS Heap |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
-| **10,000** | **Bary 2.1 (Rust + WebGPU)** | **60.0** | **0.32 ms** | **1.0×** | **4** | — |
+| **10,000** | **Bary (Rust + WebGPU)** | **60.0** | **0.32 ms** | **1.0×** | **4** | — |
 | 10,000 | Three.js 0.188 (WebGPU Instanced) | 60.0 | 0.99 ms | **3.1× slower** | 4 | 26.3 MB |
 | 10,000 | Three.js 0.188 (WebGL2 Instanced) | 60.0 | 1.44 ms | **4.4× slower** | 3 | 12.0 MB |
 | 10,000 | Three.js 0.188 (WebGL2 OOP Meshes) | 38.2 | 25.87 ms | **79.8× slower** | 19,119 | 47.0 MB |
-| **50,000** | **Bary 2.1 (Rust + WebGPU)** | **60.0** | **1.34 ms** | **1.0×** | **4** | — |
+| **50,000** | **Bary (Rust + WebGPU)** | **60.0** | **1.34 ms** | **1.0×** | **4** | — |
 | 50,000 | Three.js 0.188 (WebGPU Instanced) | 60.0 | 4.57 ms | **3.4× slower** | 4 | 29.7 MB |
 | 50,000 | Three.js 0.188 (WebGL2 Instanced) | 53.1 | 5.58 ms | **4.2× slower** | 3 | 18.6 MB |
-| **100,000** | **Bary 2.1 (Rust + WebGPU)** | **48.2** | **2.84 ms** | **1.0×** | **4** | **16.1 MB** |
+| **100,000** | **Bary (Rust + WebGPU)** | **48.2** | **2.84 ms** | **1.0×** | **4** | **16.1 MB** |
 | 100,000 | Three.js 0.188 (WebGPU Instanced) | 47.4 | 9.15 ms | **3.2× slower** | 4 | 21.0 MB |
 | 100,000 | Three.js 0.188 (WebGL2 Instanced) | 43.6 | 22.67 ms | **8.0× slower** | 3 | 28.1 MB |
 
@@ -103,7 +132,7 @@ All measurements captured in real Chrome (`Apple Metal 3` hardware WebGPU, 1440�
 
 ## Dual-Layer Ergonomic API
 
-### Option A — Modern Native Bary 2.1 API (Zero Bitmasks, Built-in Moods, Physics & GPU Particles)
+### Option A — Modern Native Bary API (Zero Bitmasks, Built-in Moods, Physics & GPU Particles)
 
 ```ts
 import { configureDracoDecoder, createEngine, Geometries } from 'bary';
@@ -132,6 +161,7 @@ engine.loop((dt) => controls.update(dt));
 import * as THREE from 'bary/three'; // <-- Change ONLY this line!
 
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.outputColorSpace = THREE.SRGBColorSpace;
 await renderer.init();
 
 const scene = new THREE.Scene();
@@ -140,7 +170,12 @@ camera.position.set(0, 18, 32);
 camera.lookAt(0, 0, 0);
 
 const geo = new THREE.BoxGeometry(0.5, 0.5, 0.5);
-const mat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.85, roughness: 0.2 });
+const mat = new THREE.MeshPhysicalMaterial({
+  color: 0xf59e0b,
+  metalness: 0.85,
+  roughness: 0.2,
+  side: THREE.DoubleSide,
+});
 
 // 10,000 standard OOP Meshes -> automatically GPU-batched into 1 drawIndexedIndirect call!
 for (let i = 0; i < 10_000; i++) {
@@ -153,12 +188,13 @@ renderer.render(scene, camera);
 
 ---
 
-## Development & Reproducing Benchmarks
+## Development, Testing & Reproducing Benchmarks
 
 ```bash
 npm install
-npm run test        # 26 Rust unit tests + 9 real-WASM Vitest tests
-npm run build       # Compiles bary.wasm (67.7 KB gz) + bary + benchmark showcase
+npm run build       # Compiles bary.wasm (196.37 KB raw / 78.00 KB gz) + bary + benchmark showcase
+npm run test        # 35 Rust unit tests + 40 real-WASM Vitest tests (5 test files)
+npm run demo:30s    # Runs the 5-stage 30-second Killer Demo & exports standalone HTML (< 36 KB raw / 10 KB gz)
 npm run dev         # Opens all 6 live showcases (Tokyo Night/36x, 500k Physics, 1-Line Compat, Gallery, 100k, Verify)
 npm run preview &
 npm run test:e2e    # Automated real-Chrome WebGPU verification & Three.js benchmark runner

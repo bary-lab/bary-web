@@ -1,0 +1,290 @@
+import { describe, expect, it } from 'vitest';
+import * as THREE from './compat/three.js';
+import { ALPHA_BLEND, ALPHA_MASK, ALPHA_OPAQUE } from './wasm/kernel.js';
+
+describe('bary/three — v2.4.0 Drop-In Three.js Compatibility Layer', () => {
+  it('exports standard side and color space constants', () => {
+    expect(THREE.FrontSide).toBe(0);
+    expect(THREE.BackSide).toBe(1);
+    expect(THREE.DoubleSide).toBe(2);
+    expect(THREE.SRGBColorSpace).toBe('srgb');
+    expect(THREE.LinearSRGBColorSpace).toBe('srgb-linear');
+    expect(THREE.NoColorSpace).toBe('');
+    expect(THREE.ACESFilmicToneMapping).toBe(4);
+  });
+
+  it('supports MeshPhysicalMaterial transmission, ior, emissiveIntensity, alphaMode, DoubleSide & idempotent dispose', () => {
+    const glass = new THREE.MeshPhysicalMaterial({
+      color: 0x88ccff,
+      metalness: 0.05,
+      roughness: 0.1,
+      transmission: 0.9,
+      ior: 1.52,
+      emissive: 0x224488,
+      emissiveIntensity: 2.5,
+      side: THREE.DoubleSide,
+    });
+
+    expect(glass.transmission).toBeCloseTo(0.9, 5);
+    expect(glass.ior).toBeCloseTo(1.52, 5);
+    expect(glass.side).toBe(THREE.DoubleSide);
+
+    const desc = glass.toBaryDescriptor();
+    expect(desc.doubleSided).toBe(true);
+    expect(desc.alphaMode).toBe(ALPHA_BLEND);
+    expect(desc.baseColor[3]).toBeLessThan(0.5);
+    expect(desc.emissive[2]).toBeGreaterThan(desc.emissive[0]);
+
+    const cutout = new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      alphaMode: 'mask',
+      alphaTest: 0.35,
+      side: THREE.FrontSide,
+    });
+    const cutoutDesc = cutout.toBaryDescriptor();
+    expect(cutoutDesc.alphaMode).toBe(ALPHA_MASK);
+    expect(cutoutDesc.alphaCutoff).toBeCloseTo(0.35, 5);
+    expect(cutoutDesc.doubleSided).toBe(false);
+
+    const opaque = new THREE.MeshStandardMaterial({ color: '#ff8800', side: THREE.BackSide });
+    expect(opaque.toBaryDescriptor().alphaMode).toBe(ALPHA_OPAQUE);
+    expect(opaque.toBaryDescriptor().doubleSided).toBe(false);
+
+    // Idempotent dispose
+    expect(glass.disposed).toBe(false);
+    glass.dispose();
+    glass.dispose();
+    expect(glass.disposed).toBe(true);
+  });
+
+  it('Matrix4 compose/decompose preserves negative-scale parity across 1, 2, and 3 negative axes and handles singular scale', () => {
+    const cases: Array<{ pos: [number, number, number]; axis: [number, number, number]; angle: number; scale: [number, number, number]; expectNegDet: boolean }> = [
+      { pos: [1.5, -2.0, 3.25], axis: [0, 1, 0], angle: 0.7, scale: [2, 3, 4], expectNegDet: false },
+      { pos: [-4, 1, 2], axis: [1, 0, 0], angle: 1.1, scale: [-2, 3, 4], expectNegDet: true },
+      { pos: [0, 5, -3], axis: [0, 0, 1], angle: -0.9, scale: [2, -3, 4], expectNegDet: true },
+      { pos: [3, 2, 1], axis: [1, 1, 0], angle: 1.4, scale: [-2, -3, -4], expectNegDet: true },
+      { pos: [-1, -2, -3], axis: [0, 1, 1], angle: 0.85, scale: [-2, -3, 4], expectNegDet: false },
+    ];
+
+    for (const tc of cases) {
+      const pIn = new THREE.Vector3(...tc.pos);
+      const qIn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(...tc.axis).normalize(), tc.angle);
+      const sIn = new THREE.Vector3(...tc.scale);
+
+      const m = new THREE.Matrix4().compose(pIn, qIn, sIn);
+      const det = m.determinant();
+      expect(det < 0).toBe(tc.expectNegDet);
+
+      const pOut = new THREE.Vector3();
+      const qOut = new THREE.Quaternion();
+      const sOut = new THREE.Vector3();
+      m.decompose(pOut, qOut, sOut);
+
+      expect(pOut.x).toBeCloseTo(tc.pos[0], 5);
+      expect(pOut.y).toBeCloseTo(tc.pos[1], 5);
+      expect(pOut.z).toBeCloseTo(tc.pos[2], 5);
+      expect(qOut.length()).toBeCloseTo(1.0, 5);
+      expect(sOut.x * sOut.y * sOut.z < 0).toBe(tc.expectNegDet);
+
+      // Re-composing decomposed TRS must reproduce every element of the original matrix!
+      const recomposed = new THREE.Matrix4().compose(pOut, qOut, sOut);
+      for (let i = 0; i < 16; i++) {
+        expect(recomposed.elements[i]).toBeCloseTo(m.elements[i], 4);
+      }
+    }
+
+    // Multiplication & builders
+    const t = new THREE.Matrix4().makeTranslation(4, 5, 6);
+    const s = new THREE.Matrix4().makeScale(2, 3, 4);
+    const r = new THREE.Matrix4().makeRotationFromQuaternion(
+      new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2),
+    );
+    const trs = new THREE.Matrix4().copy(t).multiply(r).multiply(s);
+    const pt = new THREE.Vector3(1, 0, 0).applyMatrix4(trs);
+    // (1,0,0) * scale(2) = (2,0,0), rotated +90 deg Y -> (0,0,-2), translated +(4,5,6) -> (4,5,4)
+    expect(pt.x).toBeCloseTo(4, 4);
+    expect(pt.y).toBeCloseTo(5, 4);
+    expect(pt.z).toBeCloseTo(4, 4);
+
+    // Zero-scale singular matrix never produces NaN
+    const singular = new THREE.Matrix4().makeScale(0, 2, 3);
+    const sp = new THREE.Vector3();
+    const sq = new THREE.Quaternion();
+    const ss = new THREE.Vector3();
+    singular.decompose(sp, sq, ss);
+    expect(Number.isFinite(sq.w)).toBe(true);
+    expect(ss.x).toBe(0);
+    expect(ss.y).toBeCloseTo(2, 5);
+  });
+
+  it('supports InstancedMesh matrices, colors, count, bounds, and idempotent dispose', () => {
+    const geo = new THREE.BoxGeometry(1, 1, 1);
+    const mat = new THREE.MeshStandardMaterial({ color: 0xffffff });
+    const inst = new THREE.InstancedMesh(geo, mat, 4);
+
+    expect(inst.count).toBe(4);
+    expect(inst.instanceMatrix.count).toBe(4);
+    expect(inst.instanceMatrix.array.length).toBe(64);
+
+    const m0 = new THREE.Matrix4().makeTranslation(-3, 0, 0);
+    const m1 = new THREE.Matrix4().makeTranslation(5, 2, -1);
+    inst.setMatrixAt(0, m0);
+    inst.setMatrixAt(1, m1);
+
+    const readBack = new THREE.Matrix4();
+    inst.getMatrixAt(1, readBack);
+    expect(readBack.elements[12]).toBeCloseTo(5, 5);
+    expect(readBack.elements[13]).toBeCloseTo(2, 5);
+    expect(readBack.elements[14]).toBeCloseTo(-1, 5);
+
+    const red = new THREE.Color(0xff0000);
+    const blue = new THREE.Color(0x0044ff);
+    inst.setColorAt(0, red);
+    inst.setColorAt(1, blue);
+    const cOut = new THREE.Color();
+    inst.getColorAt(1, cOut);
+    expect(cOut.r).toBeCloseTo(blue.r, 5);
+    expect(cOut.g).toBeCloseTo(blue.g, 5);
+    expect(cOut.b).toBeCloseTo(blue.b, 5);
+
+    // Only first 2 instances active -> Box3 reflects [0..1] only
+    inst.count = 2;
+    const box = new THREE.Box3().setFromObject(inst);
+    expect(box.min.x).toBeCloseTo(-3.5, 4);
+    expect(box.max.x).toBeCloseTo(5.5, 4);
+    expect(box.max.y).toBeCloseTo(2.5, 4);
+
+    // Out-of-bounds indices are safely ignored
+    inst.setMatrixAt(-1, m0);
+    inst.setMatrixAt(99, m0);
+    inst.setColorAt(99, red);
+
+    // Idempotent dispose
+    inst.dispose();
+    inst.dispose();
+    geo.dispose();
+    geo.dispose();
+    expect(geo.disposed).toBe(true);
+  });
+
+  it('computes accurate Box3 bounds, intersections, centers, sizes, and clones across hierarchies', () => {
+    const empty = new THREE.Box3();
+    expect(empty.isEmpty()).toBe(true);
+    expect(empty.getSize().length()).toBe(0);
+    expect(empty.getCenter().length()).toBe(0);
+
+    const b1 = new THREE.Box3()
+      .expandByPoint(new THREE.Vector3(-1, 0, -2))
+      .expandByPoint(new THREE.Vector3(3, 4, 2));
+    expect(b1.isEmpty()).toBe(false);
+    expect(b1.getSize()).toMatchObject({ x: 4, y: 4, z: 4 });
+    expect(b1.getCenter()).toMatchObject({ x: 1, y: 2, z: 0 });
+
+    const b2 = b1.clone();
+    expect(b1.intersectsBox(b2)).toBe(true);
+    b2.makeEmpty();
+    expect(b2.isEmpty()).toBe(true);
+    expect(b1.intersectsBox(b2)).toBe(false);
+
+    // Hierarchy expandByObject / setFromObject
+    const root = new THREE.Group();
+    root.position.set(10, 0, 0);
+    const child = new THREE.Mesh(new THREE.BoxGeometry(2, 4, 2));
+    child.position.set(0, 2, 0);
+    root.add(child);
+
+    const hierarchyBox = new THREE.Box3().setFromObject(root);
+    expect(hierarchyBox.min.x).toBeCloseTo(9, 4);
+    expect(hierarchyBox.max.x).toBeCloseTo(11, 4);
+    expect(hierarchyBox.min.y).toBeCloseTo(0, 4);
+    expect(hierarchyBox.max.y).toBeCloseTo(4, 4);
+  });
+
+  it('Raycaster hits nearest visible OBB, respects InstancedMesh instanceId, negative scale, and near/far', () => {
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 100);
+    camera.position.set(0, 0, 10);
+    camera.lookAt(0, 0, 0);
+
+    const nearBox = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2));
+    nearBox.name = 'near';
+    nearBox.position.set(0, 0, 2);
+
+    const farBox = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2));
+    farBox.name = 'far';
+    farBox.position.set(0, 0, -4);
+    farBox.scale.set(-1, 1, 1); // negative scale mirrored OBB
+
+    const hiddenBox = new THREE.Mesh(new THREE.BoxGeometry(4, 4, 4));
+    hiddenBox.name = 'hidden';
+    hiddenBox.position.set(0, 0, 5);
+    hiddenBox.visible = false;
+
+    const inst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), undefined, 2);
+    inst.name = 'instanced';
+    inst.setMatrixAt(0, new THREE.Matrix4().makeTranslation(10, 0, 0));
+    inst.setMatrixAt(1, new THREE.Matrix4().makeTranslation(0, 0, -1));
+
+    scene.add(nearBox, farBox, hiddenBox, inst);
+
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+
+    const hits = raycaster.intersectObjects([scene], true);
+    expect(hits.length).toBe(3);
+    expect(hits[0].object).toBe(nearBox);
+    expect(hits[0].distance).toBeCloseTo(7.0, 3); // camera z=10, box front face z=3
+    expect(hits[1].object).toBe(inst);
+    expect(hits[1].instanceId).toBe(1);
+    expect(hits[1].distance).toBeCloseTo(10.5, 3); // front face z=-0.5
+    expect(hits[2].object).toBe(farBox);
+    expect(hits[2].distance).toBeCloseTo(13.0, 3); // front face z=-3
+
+    // Single object & far-clip filtering
+    raycaster.far = 9.0;
+    const clipped = raycaster.intersectObject(scene, true);
+    expect(clipped.length).toBe(1);
+    expect(clipped[0].object).toBe(nearBox);
+  });
+
+  it('supports Object3D.traverse, Object3D.remove subtree detachment, and DirectionalLight.shadow.normalBias', () => {
+    const root = new THREE.Scene();
+    root.name = 'root';
+    const g = new THREE.Group();
+    g.name = 'group';
+    const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.5));
+    leaf.name = 'leaf';
+    g.add(leaf);
+    root.add(g);
+
+    const visited: string[] = [];
+    root.traverse((obj) => visited.push(obj.name));
+    expect(visited).toEqual(['root', 'group', 'leaf']);
+    expect(root.getObjectByName('leaf')).toBe(leaf);
+
+    // Track detach cleanup via mock handle
+    let destroyed = false;
+    leaf._entityHandle = {
+      destroy: () => { destroyed = true; return true; },
+    } as unknown as typeof leaf._entityHandle;
+
+    root.remove(g);
+    expect(g.parent).toBeNull();
+    expect(root.children.length).toBe(0);
+    expect(destroyed).toBe(true);
+
+    // DirectionalLight.shadow.normalBias
+    const sun = new THREE.DirectionalLight(0xfff4e0, 2.8);
+    expect(sun.shadow.normalBias).toBeCloseTo(0.025, 5);
+    sun.shadow.normalBias = 0.04;
+    expect(sun.shadow.normalBias).toBeCloseTo(0.04, 5);
+
+    // Renderer dispose idempotency (with mock canvas)
+    const renderer = new THREE.WebGPURenderer({
+      canvas: { width: 320, height: 180, style: {} } as unknown as HTMLCanvasElement,
+    });
+    expect(renderer.outputColorSpace).toBe(THREE.SRGBColorSpace);
+    renderer.dispose();
+    renderer.dispose();
+  });
+});

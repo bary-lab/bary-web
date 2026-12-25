@@ -1,28 +1,49 @@
 /**
- * `bary/three` — Zero-Friction Three.js Compatibility Adapter!
+ * `bary/three` — Zero-Friction Three.js Compatibility Adapter (`v2.4.0`)!
  *
  * Change ONE import line from `import * as THREE from 'three'` to
  * `import * as THREE from 'bary/three'` and existing Three.js OOP scenes
- * (even 10,000 individual `new THREE.Mesh(geo, mat)` objects!) are automatically
+ * (including `MeshPhysicalMaterial`, `InstancedMesh`, `Box3`, `Matrix4`, `Raycaster`,
+ * and 10,000+ individual `new THREE.Mesh(geo, mat)` objects) are automatically
  * routed into Bary's Rust WASM SoA kernel + WebGPU `drawIndexedIndirect` GPU-driven
  * auto-batching (19,000+ draw calls -> 4 draw calls, 20x–50x faster CPU!).
  */
 
 import { createEngine, type BaryEngine } from '../engine.js';
-import { Geometries, type GeometryData } from '../geometry/primitives.js';
-import { quatFromEulerYXZ, type ColorRGB } from '../math/types.js';
+import { Geometries, VERTEX_FLOATS, type GeometryData } from '../geometry/primitives.js';
+import {
+  mat4Invert,
+  mat4LookAtRH,
+  mat4Multiply,
+  mat4PerspectiveWebGPU,
+  normalize3,
+  quatFromEulerYXZ,
+  type ColorRGB,
+  type Vec3Tuple,
+} from '../math/types.js';
 import type { EntityHandle } from '../scene/entity.js';
-import { ALPHA_BLEND, ALPHA_OPAQUE } from '../wasm/kernel.js';
+import { normalizeAlphaMode, type AlphaModeInput } from '../scene/material.js';
+import { ALPHA_BLEND, ALPHA_MASK, ALPHA_OPAQUE } from '../wasm/kernel.js';
 
 export const ACESFilmicToneMapping = 4;
 export const PCFShadowMap = 1;
 export const PCFSoftShadowMap = 2;
+
 export const FrontSide = 0;
 export const BackSide = 1;
 export const DoubleSide = 2;
 
+export const SRGBColorSpace = 'srgb';
+export const LinearSRGBColorSpace = 'srgb-linear';
+export const NoColorSpace = '';
+
 function srgbToLinear(c: number): number {
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+function linearToSrgb(c: number): number {
+  const clamped = Math.max(0, Math.min(1, c));
+  return clamped <= 0.0031308 ? clamped * 12.92 : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
 }
 
 export class Color {
@@ -55,8 +76,63 @@ export class Color {
     return this;
   }
 
+  setRGB(r: number, g: number, b: number): this {
+    this.r = r;
+    this.g = g;
+    this.b = b;
+    return this;
+  }
+
+  copy(color: Color): this {
+    this.r = color.r;
+    this.g = color.g;
+    this.b = color.b;
+    return this;
+  }
+
+  clone(): Color {
+    const c = new Color();
+    c.r = this.r;
+    c.g = this.g;
+    c.b = this.b;
+    return c;
+  }
+
+  getHex(): number {
+    const r = Math.round(linearToSrgb(this.r) * 255) & 255;
+    const g = Math.round(linearToSrgb(this.g) * 255) & 255;
+    const b = Math.round(linearToSrgb(this.b) * 255) & 255;
+    return (r << 16) | (g << 8) | b;
+  }
+
   toLinearTuple(): ColorRGB {
     return [this.r, this.g, this.b];
+  }
+}
+
+export class Vector2 {
+  x: number;
+  y: number;
+
+  constructor(x = 0, y = 0) {
+    this.x = x;
+    this.y = y;
+  }
+
+  set(x: number, y: number): this {
+    this.x = x;
+    this.y = y;
+    return this;
+  }
+
+  copy(v: Vector2): this {
+    this.x = v.x;
+    this.y = v.y;
+    return this;
+  }
+
+  clone(): Vector2 {
+    return new Vector2(this.x, this.y);
   }
 }
 
@@ -99,19 +175,119 @@ export class Vector3 {
   clone(): Vector3 {
     return new Vector3(this._x, this._y, this._z);
   }
+
+  add(v: Vector3): this {
+    return this.set(this._x + v._x, this._y + v._y, this._z + v._z);
+  }
+
+  addVectors(a: Vector3, b: Vector3): this {
+    return this.set(a._x + b._x, a._y + b._y, a._z + b._z);
+  }
+
+  sub(v: Vector3): this {
+    return this.set(this._x - v._x, this._y - v._y, this._z - v._z);
+  }
+
+  subVectors(a: Vector3, b: Vector3): this {
+    return this.set(a._x - b._x, a._y - b._y, a._z - b._z);
+  }
+
+  multiply(v: Vector3): this {
+    return this.set(this._x * v._x, this._y * v._y, this._z * v._z);
+  }
+
+  multiplyScalar(s: number): this {
+    return this.set(this._x * s, this._y * s, this._z * s);
+  }
+
+  dot(v: Vector3): number {
+    return this._x * v._x + this._y * v._y + this._z * v._z;
+  }
+
+  cross(v: Vector3): this {
+    return this.crossVectors(this, v);
+  }
+
+  crossVectors(a: Vector3, b: Vector3): this {
+    const ax = a._x, ay = a._y, az = a._z;
+    const bx = b._x, by = b._y, bz = b._z;
+    return this.set(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx);
+  }
+
+  lengthSq(): number {
+    return this._x * this._x + this._y * this._y + this._z * this._z;
+  }
+
+  length(): number {
+    return Math.hypot(this._x, this._y, this._z);
+  }
+
+  normalize(): this {
+    const len = this.length();
+    return len > 1e-12 ? this.multiplyScalar(1 / len) : this.set(0, 0, 0);
+  }
+
+  distanceTo(v: Vector3): number {
+    return Math.hypot(this._x - v._x, this._y - v._y, this._z - v._z);
+  }
+
+  min(v: Vector3): this {
+    return this.set(Math.min(this._x, v._x), Math.min(this._y, v._y), Math.min(this._z, v._z));
+  }
+
+  max(v: Vector3): this {
+    return this.set(Math.max(this._x, v._x), Math.max(this._y, v._y), Math.max(this._z, v._z));
+  }
+
+  applyMatrix4(m: Matrix4): this {
+    const x = this._x, y = this._y, z = this._z;
+    const e = m.elements;
+    const w = e[3] * x + e[7] * y + e[11] * z + e[15];
+    const invW = Math.abs(w) > 1e-12 ? 1 / w : 1;
+    return this.set(
+      (e[0] * x + e[4] * y + e[8] * z + e[12]) * invW,
+      (e[1] * x + e[5] * y + e[9] * z + e[13]) * invW,
+      (e[2] * x + e[6] * y + e[10] * z + e[14]) * invW,
+    );
+  }
+
+  applyQuaternion(q: Quaternion): this {
+    const x = this._x, y = this._y, z = this._z;
+    const qx = q.x, qy = q.y, qz = q.z, qw = q.w;
+    const ix = qw * x + qy * z - qz * y;
+    const iy = qw * y + qz * x - qx * z;
+    const iz = qw * z + qx * y - qy * x;
+    const iw = -qx * x - qy * y - qz * z;
+    return this.set(
+      ix * qw + iw * -qx + iy * -qz - iz * -qy,
+      iy * qw + iw * -qy + iz * -qx - ix * -qz,
+      iz * qw + iw * -qz + ix * -qy - iy * -qx,
+    );
+  }
+
+  setFromMatrixPosition(m: Matrix4): this {
+    const e = m.elements;
+    return this.set(e[12], e[13], e[14]);
+  }
+
+  equals(v: Vector3): boolean {
+    return this._x === v._x && this._y === v._y && this._z === v._z;
+  }
 }
 
 export class Euler {
   private _x: number;
   private _y: number;
   private _z: number;
+  order: string;
   /** @internal */
   _onChange?: () => void;
 
-  constructor(x = 0, y = 0, z = 0) {
+  constructor(x = 0, y = 0, z = 0, order = 'YXZ') {
     this._x = x;
     this._y = y;
     this._z = z;
+    this.order = order;
   }
 
   get x(): number { return this._x; }
@@ -121,22 +297,541 @@ export class Euler {
   get z(): number { return this._z; }
   set z(v: number) { if (v !== this._z) { this._z = v; this._onChange?.(); } }
 
-  set(x: number, y: number, z: number): this {
+  set(x: number, y: number, z: number, order?: string): this {
     this._x = x;
     this._y = y;
     this._z = z;
+    if (order !== undefined) this.order = order;
     this._onChange?.();
     return this;
+  }
+
+  copy(e: Euler): this {
+    return this.set(e._x, e._y, e._z, e.order);
+  }
+
+  clone(): Euler {
+    return new Euler(this._x, this._y, this._z, this.order);
+  }
+}
+
+export class Quaternion {
+  private _x: number;
+  private _y: number;
+  private _z: number;
+  private _w: number;
+  /** @internal */
+  _onChange?: () => void;
+
+  constructor(x = 0, y = 0, z = 0, w = 1) {
+    this._x = x;
+    this._y = y;
+    this._z = z;
+    this._w = w;
+  }
+
+  get x(): number { return this._x; }
+  set x(v: number) { if (v !== this._x) { this._x = v; this._onChange?.(); } }
+  get y(): number { return this._y; }
+  set y(v: number) { if (v !== this._y) { this._y = v; this._onChange?.(); } }
+  get z(): number { return this._z; }
+  set z(v: number) { if (v !== this._z) { this._z = v; this._onChange?.(); } }
+  get w(): number { return this._w; }
+  set w(v: number) { if (v !== this._w) { this._w = v; this._onChange?.(); } }
+
+  set(x: number, y: number, z: number, w: number): this {
+    this._x = x;
+    this._y = y;
+    this._z = z;
+    this._w = w;
+    this._onChange?.();
+    return this;
+  }
+
+  /** @internal Sets components without firing `_onChange`. */
+  _setSilent(x: number, y: number, z: number, w: number): void {
+    this._x = x;
+    this._y = y;
+    this._z = z;
+    this._w = w;
+  }
+
+  identity(): this {
+    return this.set(0, 0, 0, 1);
+  }
+
+  copy(q: Quaternion): this {
+    return this.set(q._x, q._y, q._z, q._w);
+  }
+
+  clone(): Quaternion {
+    return new Quaternion(this._x, this._y, this._z, this._w);
+  }
+
+  length(): number {
+    return Math.hypot(this._x, this._y, this._z, this._w);
+  }
+
+  normalize(): this {
+    const l = this.length();
+    if (l < 1e-12) return this.identity();
+    const inv = 1 / l;
+    return this.set(this._x * inv, this._y * inv, this._z * inv, this._w * inv);
+  }
+
+  setFromEuler(euler: Euler): this {
+    const q = quatFromEulerYXZ(euler.y, euler.x, euler.z);
+    return this.set(q[0], q[1], q[2], q[3]);
+  }
+
+  setFromAxisAngle(axis: Vector3, angle: number): this {
+    const half = angle * 0.5;
+    const s = Math.sin(half);
+    const len = axis.length();
+    const inv = len > 1e-12 ? s / len : 0;
+    return this.set(axis.x * inv, axis.y * inv, axis.z * inv, Math.cos(half));
+  }
+
+  setFromRotationMatrix(m: Matrix4): this {
+    const te = m.elements;
+    const m11 = te[0], m12 = te[4], m13 = te[8];
+    const m21 = te[1], m22 = te[5], m23 = te[9];
+    const m31 = te[2], m32 = te[6], m33 = te[10];
+    const trace = m11 + m22 + m33;
+
+    if (trace > 0) {
+      const s = 0.5 / Math.sqrt(trace + 1.0);
+      return this.set((m32 - m23) * s, (m13 - m31) * s, (m21 - m12) * s, 0.25 / s);
+    } else if (m11 > m22 && m11 > m33) {
+      const s = 2.0 * Math.sqrt(Math.max(1e-12, 1.0 + m11 - m22 - m33));
+      return this.set(0.25 * s, (m12 + m21) / s, (m13 + m31) / s, (m32 - m23) / s);
+    } else if (m22 > m33) {
+      const s = 2.0 * Math.sqrt(Math.max(1e-12, 1.0 + m22 - m11 - m33));
+      return this.set((m12 + m21) / s, 0.25 * s, (m23 + m32) / s, (m13 - m31) / s);
+    } else {
+      const s = 2.0 * Math.sqrt(Math.max(1e-12, 1.0 + m33 - m11 - m22));
+      return this.set((m13 + m31) / s, (m23 + m32) / s, 0.25 * s, (m21 - m12) / s);
+    }
+  }
+
+  multiply(q: Quaternion): this {
+    const qax = this._x, qay = this._y, qaz = this._z, qaw = this._w;
+    const qbx = q._x, qby = q._y, qbz = q._z, qbw = q._w;
+    return this.set(
+      qax * qbw + qaw * qbx + qay * qbz - qaz * qby,
+      qay * qbw + qaw * qby + qaz * qbx - qax * qbz,
+      qaz * qbw + qaw * qbz + qax * qby - qay * qbx,
+      qaw * qbw - qax * qbx - qay * qby - qaz * qbz,
+    );
+  }
+
+  invert(): this {
+    const lenSq = this._x * this._x + this._y * this._y + this._z * this._z + this._w * this._w;
+    if (lenSq < 1e-12) return this.identity();
+    const inv = 1 / lenSq;
+    return this.set(-this._x * inv, -this._y * inv, -this._z * inv, this._w * inv);
+  }
+}
+
+export class Matrix4 {
+  readonly elements = new Float32Array([
+    1, 0, 0, 0,
+    0, 1, 0, 0,
+    0, 0, 1, 0,
+    0, 0, 0, 1,
+  ]);
+
+  set(
+    n11: number, n12: number, n13: number, n14: number,
+    n21: number, n22: number, n23: number, n24: number,
+    n31: number, n32: number, n33: number, n34: number,
+    n41: number, n42: number, n43: number, n44: number,
+  ): this {
+    const e = this.elements;
+    e[0] = n11; e[4] = n12; e[8] = n13; e[12] = n14;
+    e[1] = n21; e[5] = n22; e[9] = n23; e[13] = n24;
+    e[2] = n31; e[6] = n32; e[10] = n33; e[14] = n34;
+    e[3] = n41; e[7] = n42; e[11] = n43; e[15] = n44;
+    return this;
+  }
+
+  identity(): this {
+    return this.set(
+      1, 0, 0, 0,
+      0, 1, 0, 0,
+      0, 0, 1, 0,
+      0, 0, 0, 1,
+    );
+  }
+
+  copy(m: Matrix4): this {
+    this.elements.set(m.elements);
+    return this;
+  }
+
+  clone(): Matrix4 {
+    return new Matrix4().copy(this);
+  }
+
+  determinant(): number {
+    const te = this.elements;
+    const n11 = te[0], n12 = te[4], n13 = te[8], n14 = te[12];
+    const n21 = te[1], n22 = te[5], n23 = te[9], n24 = te[13];
+    const n31 = te[2], n32 = te[6], n33 = te[10], n34 = te[14];
+    const n41 = te[3], n42 = te[7], n43 = te[11], n44 = te[15];
+
+    return (
+      n41 * (+n14 * n23 * n32 - n13 * n24 * n32 - n14 * n22 * n33 + n12 * n24 * n33 + n13 * n22 * n34 - n12 * n23 * n34) +
+      n42 * (+n11 * n23 * n34 - n11 * n24 * n33 + n14 * n21 * n33 - n13 * n21 * n34 + n13 * n24 * n31 - n14 * n23 * n31) +
+      n43 * (+n11 * n24 * n32 - n11 * n22 * n34 - n14 * n21 * n32 + n12 * n21 * n34 + n14 * n22 * n31 - n12 * n24 * n31) +
+      n44 * (-n13 * n22 * n31 - n11 * n23 * n32 + n11 * n22 * n33 + n13 * n21 * n32 - n12 * n21 * n33 + n12 * n23 * n31)
+    );
+  }
+
+  compose(position: Vector3, quaternion: Quaternion, scale: Vector3): this {
+    const te = this.elements;
+    const x = quaternion.x, y = quaternion.y, z = quaternion.z, w = quaternion.w;
+    const x2 = x + x, y2 = y + y, z2 = z + z;
+    const xx = x * x2, xy = x * y2, xz = x * z2;
+    const yy = y * y2, yz = y * z2, zz = z * z2;
+    const wx = w * x2, wy = w * y2, wz = w * z2;
+    const sx = scale.x, sy = scale.y, sz = scale.z;
+
+    te[0] = (1 - (yy + zz)) * sx;
+    te[1] = (xy + wz) * sx;
+    te[2] = (xz - wy) * sx;
+    te[3] = 0;
+
+    te[4] = (xy - wz) * sy;
+    te[5] = (1 - (xx + zz)) * sy;
+    te[6] = (yz + wx) * sy;
+    te[7] = 0;
+
+    te[8] = (xz + wy) * sz;
+    te[9] = (yz - wx) * sz;
+    te[10] = (1 - (xx + yy)) * sz;
+    te[11] = 0;
+
+    te[12] = position.x;
+    te[13] = position.y;
+    te[14] = position.z;
+    te[15] = 1;
+    return this;
+  }
+
+  /**
+   * Decomposes an affine TRS matrix into `(position, quaternion, scale)` while strictly preserving
+   * negative-scale parity (`det < 0 => sx < 0`, ensuring extracted `quaternion` is a valid SO(3)
+   * rotation with `det(R) = +1` and `compose(pos, quat, scale)` reconstructs the exact reflection).
+   */
+  decompose(position: Vector3, quaternion: Quaternion, scale: Vector3): this {
+    const te = this.elements;
+    let sx = Math.hypot(te[0], te[1], te[2]);
+    const sy = Math.hypot(te[4], te[5], te[6]);
+    const sz = Math.hypot(te[8], te[9], te[10]);
+
+    const det3 =
+      te[0] * (te[5] * te[10] - te[6] * te[9]) -
+      te[4] * (te[1] * te[10] - te[2] * te[9]) +
+      te[8] * (te[1] * te[6] - te[2] * te[5]);
+    if (det3 < 0) sx = -sx;
+
+    position.set(te[12], te[13], te[14]);
+
+    const rot = _tmpMat4.copy(this);
+    const re = rot.elements;
+    const invSX = Math.abs(sx) > 1e-12 ? 1 / sx : 0;
+    const invSY = Math.abs(sy) > 1e-12 ? 1 / sy : 0;
+    const invSZ = Math.abs(sz) > 1e-12 ? 1 / sz : 0;
+
+    re[0] *= invSX; re[1] *= invSX; re[2] *= invSX; re[3] = 0;
+    re[4] *= invSY; re[5] *= invSY; re[6] *= invSY; re[7] = 0;
+    re[8] *= invSZ; re[9] *= invSZ; re[10] *= invSZ; re[11] = 0;
+    re[12] = 0; re[13] = 0; re[14] = 0; re[15] = 1;
+
+    if (invSX === 0 || invSY === 0 || invSZ === 0) {
+      quaternion.identity();
+    } else {
+      quaternion.setFromRotationMatrix(rot).normalize();
+    }
+
+    scale.set(sx, sy, sz);
+    return this;
+  }
+
+  multiply(m: Matrix4): this {
+    return this.multiplyMatrices(this, m);
+  }
+
+  premultiply(m: Matrix4): this {
+    return this.multiplyMatrices(m, this);
+  }
+
+  multiplyMatrices(a: Matrix4, b: Matrix4): this {
+    const ae = a.elements;
+    const be = b.elements;
+    if (this === a || this === b) {
+      const out = new Float32Array(16);
+      mat4Multiply(out, ae, be);
+      this.elements.set(out);
+    } else {
+      mat4Multiply(this.elements, ae, be);
+    }
+    return this;
+  }
+
+  invert(): this {
+    const out = new Float32Array(16);
+    if (!mat4Invert(out, this.elements)) {
+      this.elements.fill(0);
+    } else {
+      this.elements.set(out);
+    }
+    return this;
+  }
+
+  makeTranslation(x: number | Vector3, y = 0, z = 0): this {
+    if (x instanceof Vector3) {
+      return this.set(
+        1, 0, 0, x.x,
+        0, 1, 0, x.y,
+        0, 0, 1, x.z,
+        0, 0, 0, 1,
+      );
+    }
+    return this.set(
+      1, 0, 0, x,
+      0, 1, 0, y,
+      0, 0, 1, z,
+      0, 0, 0, 1,
+    );
+  }
+
+  makeScale(x: number, y: number, z: number): this {
+    return this.set(
+      x, 0, 0, 0,
+      0, y, 0, 0,
+      0, 0, z, 0,
+      0, 0, 0, 1,
+    );
+  }
+
+  makeRotationFromQuaternion(q: Quaternion): this {
+    return this.compose(_zeroVec3, q, _oneVec3);
+  }
+
+  makeRotationX(theta: number): this {
+    const c = Math.cos(theta), s = Math.sin(theta);
+    return this.set(
+      1, 0, 0, 0,
+      0, c, -s, 0,
+      0, s, c, 0,
+      0, 0, 0, 1,
+    );
+  }
+
+  makeRotationY(theta: number): this {
+    const c = Math.cos(theta), s = Math.sin(theta);
+    return this.set(
+      c, 0, s, 0,
+      0, 1, 0, 0,
+      -s, 0, c, 0,
+      0, 0, 0, 1,
+    );
+  }
+
+  makeRotationZ(theta: number): this {
+    const c = Math.cos(theta), s = Math.sin(theta);
+    return this.set(
+      c, -s, 0, 0,
+      s, c, 0, 0,
+      0, 0, 1, 0,
+      0, 0, 0, 1,
+    );
+  }
+}
+
+const _zeroVec3 = new Vector3(0, 0, 0);
+const _oneVec3 = new Vector3(1, 1, 1);
+const _tmpMat4 = new Matrix4();
+const _tmpVec3 = new Vector3();
+
+export class Box3 {
+  readonly min: Vector3;
+  readonly max: Vector3;
+
+  constructor(
+    min = new Vector3(Infinity, Infinity, Infinity),
+    max = new Vector3(-Infinity, -Infinity, -Infinity),
+  ) {
+    this.min = min.clone();
+    this.max = max.clone();
+  }
+
+  set(min: Vector3, max: Vector3): this {
+    this.min.copy(min);
+    this.max.copy(max);
+    return this;
+  }
+
+  makeEmpty(): this {
+    this.min.set(Infinity, Infinity, Infinity);
+    this.max.set(-Infinity, -Infinity, -Infinity);
+    return this;
+  }
+
+  isEmpty(): boolean {
+    return this.max.x < this.min.x || this.max.y < this.min.y || this.max.z < this.min.z;
+  }
+
+  copy(box: Box3): this {
+    this.min.copy(box.min);
+    this.max.copy(box.max);
+    return this;
+  }
+
+  clone(): Box3 {
+    return new Box3(this.min, this.max);
+  }
+
+  expandByPoint(point: Vector3): this {
+    this.min.min(point);
+    this.max.max(point);
+    return this;
+  }
+
+  union(box: Box3): this {
+    if (box.isEmpty()) return this;
+    this.min.min(box.min);
+    this.max.max(box.max);
+    return this;
+  }
+
+  applyMatrix4(matrix: Matrix4): this {
+    if (this.isEmpty()) return this;
+    const minX = this.min.x, minY = this.min.y, minZ = this.min.z;
+    const maxX = this.max.x, maxY = this.max.y, maxZ = this.max.z;
+    this.makeEmpty();
+    const xs = [minX, maxX];
+    const ys = [minY, maxY];
+    const zs = [minZ, maxZ];
+    for (let ix = 0; ix < 2; ix++) {
+      for (let iy = 0; iy < 2; iy++) {
+        for (let iz = 0; iz < 2; iz++) {
+          _tmpVec3.set(xs[ix], ys[iy], zs[iz]).applyMatrix4(matrix);
+          this.expandByPoint(_tmpVec3);
+        }
+      }
+    }
+    return this;
+  }
+
+  expandByObject(object: Object3D): this {
+    object.updateWorldMatrix(true, true);
+    const instMat = new Matrix4();
+    const worldInst = new Matrix4();
+    const localBox = new Box3();
+
+    object.traverse((node) => {
+      if (node instanceof InstancedMesh) {
+        const geoBox = node.geometry.computeBoundingBox();
+        if (geoBox.isEmpty()) return;
+        for (let i = 0; i < node.count; i++) {
+          node.getMatrixAt(i, instMat);
+          worldInst.multiplyMatrices(node.matrixWorld, instMat);
+          localBox.copy(geoBox).applyMatrix4(worldInst);
+          this.union(localBox);
+        }
+      } else if (node instanceof Mesh) {
+        const verts = node.geometry._baryGeo.vertices;
+        const vCount = Math.floor(verts.length / VERTEX_FLOATS);
+        if (vCount === 0) return;
+        if (vCount <= 2048) {
+          for (let i = 0; i < vCount; i++) {
+            const o = i * VERTEX_FLOATS;
+            _tmpVec3.set(verts[o], verts[o + 1], verts[o + 2]).applyMatrix4(node.matrixWorld);
+            this.expandByPoint(_tmpVec3);
+          }
+        } else {
+          const geoBox = node.geometry.computeBoundingBox();
+          localBox.copy(geoBox).applyMatrix4(node.matrixWorld);
+          this.union(localBox);
+        }
+      }
+    });
+    return this;
+  }
+
+  setFromObject(object: Object3D): this {
+    return this.makeEmpty().expandByObject(object);
+  }
+
+  intersectsBox(box: Box3): boolean {
+    if (this.isEmpty() || box.isEmpty()) return false;
+    return !(
+      box.max.x < this.min.x || box.min.x > this.max.x ||
+      box.max.y < this.min.y || box.min.y > this.max.y ||
+      box.max.z < this.min.z || box.min.z > this.max.z
+    );
+  }
+
+  containsPoint(point: Vector3): boolean {
+    if (this.isEmpty()) return false;
+    return (
+      point.x >= this.min.x && point.x <= this.max.x &&
+      point.y >= this.min.y && point.y <= this.max.y &&
+      point.z >= this.min.z && point.z <= this.max.z
+    );
+  }
+
+  getSize(target = new Vector3()): Vector3 {
+    return this.isEmpty()
+      ? target.set(0, 0, 0)
+      : target.subVectors(this.max, this.min);
+  }
+
+  getCenter(target = new Vector3()): Vector3 {
+    return this.isEmpty()
+      ? target.set(0, 0, 0)
+      : target.addVectors(this.min, this.max).multiplyScalar(0.5);
   }
 }
 
 export class BufferGeometry {
   /** @internal */
   readonly _baryGeo: GeometryData;
+  boundingBox: Box3 | null = null;
+  private _disposed = false;
+
   constructor(geo: GeometryData) {
     this._baryGeo = geo;
   }
-  dispose(): void {}
+
+  computeBoundingBox(): Box3 {
+    if (!this.boundingBox) {
+      this.boundingBox = new Box3();
+    } else {
+      this.boundingBox.makeEmpty();
+    }
+    const verts = this._baryGeo.vertices;
+    const vCount = Math.floor(verts.length / VERTEX_FLOATS);
+    for (let i = 0; i < vCount; i++) {
+      const o = i * VERTEX_FLOATS;
+      _tmpVec3.set(verts[o], verts[o + 1], verts[o + 2]);
+      this.boundingBox.expandByPoint(_tmpVec3);
+    }
+    return this.boundingBox;
+  }
+
+  get disposed(): boolean {
+    return this._disposed;
+  }
+
+  dispose(): void {
+    if (this._disposed) return;
+    this._disposed = true;
+    this.boundingBox = null;
+  }
 }
 
 export class BoxGeometry extends BufferGeometry {
@@ -183,6 +878,8 @@ export interface MeshStandardMaterialParameters {
   emissiveIntensity?: number;
   opacity?: number;
   transparent?: boolean;
+  alphaTest?: number;
+  alphaMode?: AlphaModeInput;
   side?: number;
   flatShading?: boolean;
 }
@@ -195,9 +892,13 @@ export class MeshStandardMaterial {
   emissiveIntensity: number;
   opacity: number;
   transparent: boolean;
+  alphaTest: number;
+  alphaMode?: AlphaModeInput;
   side: number;
+  flatShading: boolean;
   /** @internal */
   _baryMatIds = new WeakMap<BaryEngine, number>();
+  private _disposed = false;
 
   constructor(params: MeshStandardMaterialParameters = {}) {
     this.color = new Color(params.color ?? 0xffffff);
@@ -207,36 +908,116 @@ export class MeshStandardMaterial {
     this.emissiveIntensity = params.emissiveIntensity ?? 1.0;
     this.opacity = params.opacity ?? 1.0;
     this.transparent = params.transparent ?? false;
+    this.alphaTest = params.alphaTest ?? 0.0;
+    this.alphaMode = params.alphaMode;
     this.side = params.side ?? FrontSide;
+    this.flatShading = params.flatShading ?? false;
+  }
+
+  get disposed(): boolean {
+    return this._disposed;
+  }
+
+  /** Computes the Bary PBR descriptor corresponding to this Three.js material. */
+  toBaryDescriptor(tintColor?: Color) {
+    const c = tintColor ? tintColor.toLinearTuple() : this.color.toLinearTuple();
+    const e = this.emissive.toLinearTuple();
+    const resolvedAlphaMode = this._resolveAlphaMode();
+    const alpha = resolvedAlphaMode === ALPHA_BLEND ? this._resolveOpacity() : 1.0;
+    return {
+      baseColor: [c[0], c[1], c[2], alpha] as [number, number, number, number],
+      metallic: this.metalness,
+      roughness: Math.max(0.04, this.roughness),
+      emissive: [
+        e[0] * this.emissiveIntensity,
+        e[1] * this.emissiveIntensity,
+        e[2] * this.emissiveIntensity,
+      ] as [number, number, number],
+      alphaMode: resolvedAlphaMode,
+      alphaCutoff: this.alphaTest > 0 ? this.alphaTest : 0.5,
+      doubleSided: this.side === DoubleSide,
+    };
+  }
+
+  protected _resolveAlphaMode(): number {
+    if (this.alphaMode !== undefined) return normalizeAlphaMode(this.alphaMode);
+    if (this.transparent) return ALPHA_BLEND;
+    if (this.alphaTest > 0) return ALPHA_MASK;
+    return ALPHA_OPAQUE;
+  }
+
+  protected _resolveOpacity(): number {
+    return this.opacity;
   }
 
   /** @internal */
   _ensureRegistered(engine: BaryEngine): number {
     let id = this._baryMatIds.get(engine);
     if (id !== undefined) return id;
-    const c = this.color.toLinearTuple();
-    const e = this.emissive.toLinearTuple();
-    id = engine.scene.registerMaterial({
-      baseColor: [c[0], c[1], c[2], this.transparent ? this.opacity : 1.0],
-      metallic: this.metalness,
-      roughness: Math.max(0.04, this.roughness),
-      emissive: [e[0] * this.emissiveIntensity, e[1] * this.emissiveIntensity, e[2] * this.emissiveIntensity],
-      alphaMode: this.transparent ? ALPHA_BLEND : ALPHA_OPAQUE,
-      doubleSided: this.side === DoubleSide,
-    });
+    id = engine.scene.registerMaterial(this.toBaryDescriptor());
     this._baryMatIds.set(engine, id);
     return id;
   }
 
-  dispose(): void {}
+  dispose(): void {
+    if (this._disposed) return;
+    this._disposed = true;
+    this._baryMatIds = new WeakMap<BaryEngine, number>();
+  }
 }
 
-export class MeshPhysicalMaterial extends MeshStandardMaterial {}
+export interface MeshPhysicalMaterialParameters extends MeshStandardMaterialParameters {
+  transmission?: number;
+  ior?: number;
+  thickness?: number;
+  clearcoat?: number;
+  clearcoatRoughness?: number;
+  attenuationDistance?: number;
+  attenuationColor?: number | string | Color;
+}
+
+export class MeshPhysicalMaterial extends MeshStandardMaterial {
+  transmission: number;
+  ior: number;
+  thickness: number;
+  clearcoat: number;
+  clearcoatRoughness: number;
+  attenuationDistance: number;
+  readonly attenuationColor: Color;
+
+  constructor(params: MeshPhysicalMaterialParameters = {}) {
+    super(params);
+    this.transmission = Math.max(0, Math.min(1, params.transmission ?? 0.0));
+    this.ior = Math.max(1.0, params.ior ?? 1.5);
+    this.thickness = Math.max(0, params.thickness ?? 0.0);
+    this.clearcoat = Math.max(0, Math.min(1, params.clearcoat ?? 0.0));
+    this.clearcoatRoughness = Math.max(0, Math.min(1, params.clearcoatRoughness ?? 0.0));
+    this.attenuationDistance = params.attenuationDistance ?? Infinity;
+    this.attenuationColor = new Color(params.attenuationColor ?? 0xffffff);
+  }
+
+  protected override _resolveAlphaMode(): number {
+    if (this.alphaMode !== undefined) return normalizeAlphaMode(this.alphaMode);
+    if (this.transparent || this.transmission > 0) return ALPHA_BLEND;
+    if (this.alphaTest > 0) return ALPHA_MASK;
+    return ALPHA_OPAQUE;
+  }
+
+  protected override _resolveOpacity(): number {
+    if (this.transmission > 0 && !this.transparent) {
+      return Math.max(0.08, 1.0 - this.transmission * 0.85);
+    }
+    return this.opacity;
+  }
+}
 
 export class Object3D {
   readonly position = new Vector3(0, 0, 0);
   readonly rotation = new Euler(0, 0, 0);
+  readonly quaternion = new Quaternion(0, 0, 0, 1);
   readonly scale = new Vector3(1, 1, 1);
+  readonly matrix = new Matrix4();
+  readonly matrixWorld = new Matrix4();
   readonly children: Object3D[] = [];
   parent: Object3D | null = null;
   visible = true;
@@ -250,12 +1031,19 @@ export class Object3D {
   _entityHandle: EntityHandle | null = null;
   /** @internal */
   _boundEngine: BaryEngine | null = null;
+  /** @internal */
+  _disposed = false;
 
   constructor() {
     const mark = () => { this._dirtyTransform = true; };
     this.position._onChange = mark;
-    this.rotation._onChange = mark;
     this.scale._onChange = mark;
+    this.rotation._onChange = () => {
+      const q = quatFromEulerYXZ(this.rotation.y, this.rotation.x, this.rotation.z);
+      this.quaternion._setSilent(q[0], q[1], q[2], q[3]);
+      this._dirtyTransform = true;
+    };
+    this.quaternion._onChange = mark;
   }
 
   add(...objects: Object3D[]): this {
@@ -274,12 +1062,79 @@ export class Object3D {
       if (idx >= 0) {
         this.children.splice(idx, 1);
         obj.parent = null;
-        obj._entityHandle?.destroy();
-        obj._entityHandle = null;
-        obj._boundEngine = null;
+        obj._detachSubtree();
       }
     }
     return this;
+  }
+
+  traverse(callback: (object: Object3D) => void): void {
+    callback(this);
+    for (let i = 0; i < this.children.length; i++) {
+      this.children[i].traverse(callback);
+    }
+  }
+
+  getObjectByName(name: string): Object3D | undefined {
+    if (this.name === name) return this;
+    for (let i = 0; i < this.children.length; i++) {
+      const found = this.children[i].getObjectByName(name);
+      if (found) return found;
+    }
+    return undefined;
+  }
+
+  updateMatrix(): void {
+    this.matrix.compose(this.position, this.quaternion, this.scale);
+  }
+
+  updateMatrixWorld(force = false): void {
+    this.updateMatrix();
+    if (this.parent === null) {
+      this.matrixWorld.copy(this.matrix);
+    } else {
+      this.matrixWorld.multiplyMatrices(this.parent.matrixWorld, this.matrix);
+    }
+    for (let i = 0; i < this.children.length; i++) {
+      this.children[i].updateMatrixWorld(force);
+    }
+  }
+
+  updateWorldMatrix(updateParents = false, updateChildren = false): void {
+    if (updateParents && this.parent !== null) {
+      this.parent.updateWorldMatrix(true, false);
+    }
+    this.updateMatrix();
+    if (this.parent === null) {
+      this.matrixWorld.copy(this.matrix);
+    } else {
+      this.matrixWorld.multiplyMatrices(this.parent.matrixWorld, this.matrix);
+    }
+    if (updateChildren) {
+      for (let i = 0; i < this.children.length; i++) {
+        this.children[i].updateWorldMatrix(false, true);
+      }
+    }
+  }
+
+  /** @internal */
+  _detachFromEngine(): void {
+    if (this._entityHandle) {
+      this._entityHandle.destroy();
+      this._entityHandle = null;
+    }
+    this._boundEngine = null;
+  }
+
+  /** @internal */
+  _detachSubtree(): void {
+    this.traverse((node) => node._detachFromEngine());
+  }
+
+  dispose(): void {
+    if (this._disposed) return;
+    this._disposed = true;
+    this._detachFromEngine();
   }
 }
 
@@ -296,12 +1151,112 @@ export class Mesh extends Object3D {
   }
 }
 
+export interface InstancedBufferAttributeLike {
+  readonly array: Float32Array;
+  readonly itemSize: number;
+  readonly count: number;
+  needsUpdate: boolean;
+}
+
+export class InstancedMesh extends Mesh {
+  count: number;
+  readonly maxCount: number;
+  readonly instanceMatrix: InstancedBufferAttributeLike;
+  instanceColor: InstancedBufferAttributeLike | null = null;
+
+  /** @internal */
+  _instanceHandles: EntityHandle[] = [];
+
+  constructor(geometry: BufferGeometry, material: MeshStandardMaterial | undefined, count: number) {
+    super(geometry, material);
+    const safeCount = Math.max(0, Math.floor(count));
+    this.count = safeCount;
+    this.maxCount = safeCount;
+    const matArray = new Float32Array(safeCount * 16);
+    for (let i = 0; i < safeCount; i++) {
+      const o = i * 16;
+      matArray[o] = 1;
+      matArray[o + 5] = 1;
+      matArray[o + 10] = 1;
+      matArray[o + 15] = 1;
+    }
+    this.instanceMatrix = {
+      array: matArray,
+      itemSize: 16,
+      count: safeCount,
+      needsUpdate: true,
+    };
+  }
+
+  setMatrixAt(index: number, matrix: Matrix4): void {
+    if (index < 0 || index >= this.maxCount) return;
+    this.instanceMatrix.array.set(matrix.elements, index * 16);
+    this.instanceMatrix.needsUpdate = true;
+  }
+
+  getMatrixAt(index: number, matrix: Matrix4): void {
+    if (index < 0 || index >= this.maxCount) return;
+    const o = index * 16;
+    matrix.elements.set(this.instanceMatrix.array.subarray(o, o + 16));
+  }
+
+  setColorAt(index: number, color: Color): void {
+    if (index < 0 || index >= this.maxCount) return;
+    if (!this.instanceColor) {
+      const arr = new Float32Array(this.maxCount * 3);
+      arr.fill(1);
+      this.instanceColor = {
+        array: arr,
+        itemSize: 3,
+        count: this.maxCount,
+        needsUpdate: true,
+      };
+    }
+    const o = index * 3;
+    this.instanceColor.array[o] = color.r;
+    this.instanceColor.array[o + 1] = color.g;
+    this.instanceColor.array[o + 2] = color.b;
+    this.instanceColor.needsUpdate = true;
+  }
+
+  getColorAt(index: number, color: Color): void {
+    if (index < 0 || index >= this.maxCount) return;
+    if (!this.instanceColor) {
+      color.copy(this.material.color);
+      return;
+    }
+    const o = index * 3;
+    color.setRGB(
+      this.instanceColor.array[o],
+      this.instanceColor.array[o + 1],
+      this.instanceColor.array[o + 2],
+    );
+  }
+
+  /** @internal */
+  override _detachFromEngine(): void {
+    for (let i = 0; i < this._instanceHandles.length; i++) {
+      this._instanceHandles[i].destroy();
+    }
+    this._instanceHandles.length = 0;
+    super._detachFromEngine();
+  }
+
+  override dispose(): void {
+    if (this._disposed) return;
+    this._detachFromEngine();
+    super.dispose();
+  }
+}
+
 export class DirectionalLight extends Object3D {
   readonly color: Color;
   intensity: number;
   readonly shadow = {
     mapSize: { width: 2048, height: 2048, set(w: number, h: number) { this.width = w; this.height = h; } },
     camera: { left: -50, right: 50, top: 50, bottom: -50, near: 1, far: 200 },
+    bias: -0.0014,
+    normalBias: 0.025,
   };
 
   constructor(color: number | string | Color = 0xffffff, intensity = 1) {
@@ -358,6 +1313,7 @@ export class PerspectiveCamera extends Object3D {
   aspect: number;
   near: number;
   far: number;
+  readonly up = new Vector3(0, 1, 0);
   /** @internal */
   readonly _target = new Vector3(0, 0, 0);
 
@@ -380,6 +1336,183 @@ export class PerspectiveCamera extends Object3D {
   updateProjectionMatrix(): void {}
 }
 
+export interface RaycasterIntersection {
+  distance: number;
+  point: Vector3;
+  object: Object3D;
+  instanceId?: number;
+}
+
+/**
+ * Exact Ray-vs-OBB (transformed local-space AABB slab) raycaster compatible with `THREE.Raycaster`.
+ * Works both headless (Node/Vitest) and alongside live `BaryEngine` WebGPU scenes, supporting
+ * nested hierarchies, non-uniform & negative scales, and `InstancedMesh` (`instanceId`).
+ */
+export class Raycaster {
+  readonly ray = {
+    origin: new Vector3(0, 0, 0),
+    direction: new Vector3(0, 0, -1),
+  };
+  near: number;
+  far: number;
+
+  constructor(origin?: Vector3, direction?: Vector3, near = 0, far = Infinity) {
+    if (origin) this.ray.origin.copy(origin);
+    if (direction) this.ray.direction.copy(direction).normalize();
+    this.near = near;
+    this.far = far;
+  }
+
+  set(origin: Vector3, direction: Vector3): void {
+    this.ray.origin.copy(origin);
+    this.ray.direction.copy(direction).normalize();
+  }
+
+  setFromCamera(coords: { x: number; y: number }, camera: PerspectiveCamera): void {
+    const view = new Float32Array(16);
+    const proj = new Float32Array(16);
+    const vp = new Float32Array(16);
+    const invVP = new Float32Array(16);
+
+    const eye: Vec3Tuple = [camera.position.x, camera.position.y, camera.position.z];
+    const target: Vec3Tuple = [camera._target.x, camera._target.y, camera._target.z];
+    const up: Vec3Tuple = [camera.up.x, camera.up.y, camera.up.z];
+
+    mat4LookAtRH(view, eye, target, up);
+    mat4PerspectiveWebGPU(proj, (camera.fov * Math.PI) / 180, camera.aspect, camera.near, camera.far);
+    mat4Multiply(vp, proj, view);
+    mat4Invert(invVP, vp);
+
+    const unproject = (x: number, y: number, z: number): Vec3Tuple => {
+      const rx = invVP[0] * x + invVP[4] * y + invVP[8] * z + invVP[12];
+      const ry = invVP[1] * x + invVP[5] * y + invVP[9] * z + invVP[13];
+      const rz = invVP[2] * x + invVP[6] * y + invVP[10] * z + invVP[14];
+      const rw = invVP[3] * x + invVP[7] * y + invVP[11] * z + invVP[15];
+      const invW = Math.abs(rw) > 1e-8 ? 1 / rw : 1;
+      return [rx * invW, ry * invW, rz * invW];
+    };
+
+    const nearPt = unproject(coords.x, coords.y, 0.0);
+    const farPt = unproject(coords.x, coords.y, 1.0);
+    const dir = normalize3(farPt[0] - nearPt[0], farPt[1] - nearPt[1], farPt[2] - nearPt[2]);
+    this.ray.origin.set(eye[0], eye[1], eye[2]);
+    this.ray.direction.set(dir[0], dir[1], dir[2]);
+  }
+
+  intersectObject(
+    object: Object3D,
+    recursive = true,
+    target: RaycasterIntersection[] = [],
+  ): RaycasterIntersection[] {
+    object.updateWorldMatrix(true, recursive);
+    this._intersectNode(object, recursive, target);
+    target.sort((a, b) => a.distance - b.distance);
+    return target;
+  }
+
+  intersectObjects(
+    objects: Object3D[],
+    recursive = true,
+    target: RaycasterIntersection[] = [],
+  ): RaycasterIntersection[] {
+    for (let i = 0; i < objects.length; i++) {
+      objects[i].updateWorldMatrix(true, recursive);
+      this._intersectNode(objects[i], recursive, target);
+    }
+    target.sort((a, b) => a.distance - b.distance);
+    return target;
+  }
+
+  private _intersectNode(
+    node: Object3D,
+    recursive: boolean,
+    out: RaycasterIntersection[],
+  ): void {
+    if (!node.visible) return;
+
+    if (node instanceof InstancedMesh) {
+      const localBox = node.geometry.computeBoundingBox();
+      if (!localBox.isEmpty()) {
+        const instMat = new Matrix4();
+        const worldInst = new Matrix4();
+        for (let i = 0; i < node.count; i++) {
+          node.getMatrixAt(i, instMat);
+          worldInst.multiplyMatrices(node.matrixWorld, instMat);
+          const hit = this._testRayAgainstOBB(localBox, worldInst);
+          if (hit) {
+            out.push({ distance: hit.distance, point: hit.point, object: node, instanceId: i });
+          }
+        }
+      }
+    } else if (node instanceof Mesh) {
+      const localBox = node.geometry.computeBoundingBox();
+      if (!localBox.isEmpty()) {
+        const hit = this._testRayAgainstOBB(localBox, node.matrixWorld);
+        if (hit) {
+          out.push({ distance: hit.distance, point: hit.point, object: node });
+        }
+      }
+    }
+
+    if (recursive) {
+      for (let i = 0; i < node.children.length; i++) {
+        this._intersectNode(node.children[i], true, out);
+      }
+    }
+  }
+
+  private _testRayAgainstOBB(
+    localBox: Box3,
+    worldMatrix: Matrix4,
+  ): { distance: number; point: Vector3 } | null {
+    const inv = new Float32Array(16);
+    if (!mat4Invert(inv, worldMatrix.elements)) return null;
+
+    const ox = this.ray.origin.x, oy = this.ray.origin.y, oz = this.ray.origin.z;
+    const dx = this.ray.direction.x, dy = this.ray.direction.y, dz = this.ray.direction.z;
+
+    const lox = inv[0] * ox + inv[4] * oy + inv[8] * oz + inv[12];
+    const loy = inv[1] * ox + inv[5] * oy + inv[9] * oz + inv[13];
+    const loz = inv[2] * ox + inv[6] * oy + inv[10] * oz + inv[14];
+
+    const ldx = inv[0] * dx + inv[4] * dy + inv[8] * dz;
+    const ldy = inv[1] * dx + inv[5] * dy + inv[9] * dz;
+    const ldz = inv[2] * dx + inv[6] * dy + inv[10] * dz;
+
+    let tmin = -Infinity;
+    let tmax = Infinity;
+
+    const slab = (o: number, d: number, minB: number, maxB: number): boolean => {
+      if (Math.abs(d) < 1e-12) {
+        return o >= minB && o <= maxB;
+      }
+      let t1 = (minB - o) / d;
+      let t2 = (maxB - o) / d;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+      }
+      if (t1 > tmin) tmin = t1;
+      if (t2 < tmax) tmax = t2;
+      return tmin <= tmax;
+    };
+
+    if (!slab(lox, ldx, localBox.min.x, localBox.max.x)) return null;
+    if (!slab(loy, ldy, localBox.min.y, localBox.max.y)) return null;
+    if (!slab(loz, ldz, localBox.min.z, localBox.max.z)) return null;
+
+    const t = tmin >= 0 ? tmin : tmax;
+    if (t < 0 || !Number.isFinite(t)) return null;
+
+    const hitPt = new Vector3(ox + dx * t, oy + dy * t, oz + dz * t);
+    const worldDist = hitPt.distanceTo(this.ray.origin);
+    if (worldDist < this.near || worldDist > this.far) return null;
+
+    return { distance: worldDist, point: hitPt };
+  }
+}
+
 export interface WebGLRendererParameters {
   canvas?: HTMLCanvasElement;
   antialias?: boolean;
@@ -395,6 +1528,7 @@ export interface WebGLRendererParameters {
 export class WebGPURenderer {
   readonly domElement: HTMLCanvasElement;
   readonly shadowMap = { enabled: false, type: PCFShadowMap };
+  outputColorSpace: string = SRGBColorSpace;
   toneMapping = ACESFilmicToneMapping;
   toneMappingExposure = 1.05;
   readonly info = { render: { calls: 0, triangles: 0, frame: 0 } };
@@ -405,6 +1539,7 @@ export class WebGPURenderer {
   private engine: BaryEngine | null = null;
   private initPromise: Promise<BaryEngine> | null = null;
   private syncedMeshes: Mesh[] = [];
+  private syncedInstanced: InstancedMesh[] = [];
   private syncedSet = new WeakSet<Object3D>();
   private disposed = false;
 
@@ -448,8 +1583,8 @@ export class WebGPURenderer {
 
   /**
    * Synchronizes the Three.js scene graph into Bary's Rust WASM SoA linear memory
-   * (auto-batching thousands of individual `new THREE.Mesh` objects into single indirect draw calls!)
-   * and executes one WebGPU GPU-driven frame.
+   * (auto-batching thousands of individual `new THREE.Mesh` and `InstancedMesh` objects
+   * into single indirect draw calls!) and executes one WebGPU GPU-driven frame.
    */
   render(scene: Scene, camera: PerspectiveCamera): void {
     if (this.disposed) return;
@@ -478,18 +1613,63 @@ export class WebGPURenderer {
     fCam.setPosition(camera.position.x, camera.position.y, camera.position.z);
     fCam.lookAt(camera._target.x, camera._target.y, camera._target.z);
 
-    // 3. Register newly added objects & sync lights (supports 10,000+ OOP Meshes automatically!)
+    // 3. Register newly added objects & sync lights (supports 10,000+ OOP Meshes & InstancedMesh!)
     eng.scene.lights.clearPointLights();
+    const tmpInstMat = new Matrix4();
+    const tmpPos = new Vector3();
+    const tmpQuat = new Quaternion();
+    const tmpScale = new Vector3();
+    const tmpColor = new Color();
+
     const visit = (node: Object3D, parentHandle?: EntityHandle) => {
-      if (node instanceof Mesh) {
-        if (!this.syncedSet.has(node)) {
+      if (node instanceof InstancedMesh) {
+        if (!this.syncedSet.has(node) || node._boundEngine !== eng) {
+          this.syncedSet.add(node);
+          const groupHandle = eng.scene.spawnGroup({
+            position: [node.position.x, node.position.y, node.position.z],
+            rotation: [node.quaternion.x, node.quaternion.y, node.quaternion.z, node.quaternion.w],
+            scale: [node.scale.x, node.scale.y, node.scale.z],
+            parent: parentHandle,
+          });
+          node._entityHandle = groupHandle;
+          node._boundEngine = eng;
+          node._dirtyTransform = false;
+          const baseMatId = node.material._ensureRegistered(eng);
+          node._instanceHandles.length = 0;
+
+          for (let i = 0; i < node.maxCount; i++) {
+            node.getMatrixAt(i, tmpInstMat);
+            tmpInstMat.decompose(tmpPos, tmpQuat, tmpScale);
+            let matId = baseMatId;
+            if (node.instanceColor) {
+              node.getColorAt(i, tmpColor);
+              matId = eng.scene.registerMaterial(node.material.toBaryDescriptor(tmpColor));
+            }
+            const h = eng.scene.spawn({
+              geometry: node.geometry._baryGeo,
+              materialId: matId,
+              position: [tmpPos.x, tmpPos.y, tmpPos.z],
+              rotation: [tmpQuat.x, tmpQuat.y, tmpQuat.z, tmpQuat.w],
+              scale: [tmpScale.x, tmpScale.y, tmpScale.z],
+              castShadow: node.castShadow,
+              visible: node.visible && i < node.count,
+              parent: groupHandle,
+            });
+            node._instanceHandles.push(h);
+          }
+          node.instanceMatrix.needsUpdate = false;
+          if (node.instanceColor) node.instanceColor.needsUpdate = false;
+          this.syncedInstanced.push(node);
+        }
+      } else if (node instanceof Mesh) {
+        if (!this.syncedSet.has(node) || node._boundEngine !== eng) {
           this.syncedSet.add(node);
           const matId = node.material._ensureRegistered(eng);
           const handle = eng.scene.spawn({
             geometry: node.geometry._baryGeo,
             materialId: matId,
             position: [node.position.x, node.position.y, node.position.z],
-            euler: [node.rotation.y, node.rotation.x, node.rotation.z],
+            rotation: [node.quaternion.x, node.quaternion.y, node.quaternion.z, node.quaternion.w],
             scale: [node.scale.x, node.scale.y, node.scale.z],
             castShadow: node.castShadow,
             visible: node.visible,
@@ -508,6 +1688,8 @@ export class WebGPURenderer {
           intensity: node.intensity,
           castShadow: this.shadowMap.enabled && node.castShadow,
           shadowExtent: Math.max(Math.abs(node.shadow.camera.right), Math.abs(node.shadow.camera.top), 12),
+          shadowBias: Math.abs(node.shadow.bias),
+          normalBias: node.shadow.normalBias,
         });
       } else if (node instanceof HemisphereLight) {
         eng.scene.lights.setHemisphereLight({
@@ -524,11 +1706,11 @@ export class WebGPURenderer {
             range: node.distance > 0 ? node.distance : 60,
           });
         }
-      } else if (node !== scene && !this.syncedSet.has(node)) {
+      } else if (node !== scene && (!this.syncedSet.has(node) || node._boundEngine !== eng)) {
         this.syncedSet.add(node);
         const grp = eng.scene.spawnGroup({
           position: [node.position.x, node.position.y, node.position.z],
-          euler: [node.rotation.y, node.rotation.x, node.rotation.z],
+          rotation: [node.quaternion.x, node.quaternion.y, node.quaternion.z, node.quaternion.w],
           scale: [node.scale.x, node.scale.y, node.scale.z],
           parent: parentHandle,
         });
@@ -552,9 +1734,12 @@ export class WebGPURenderer {
     const world = eng.world;
     const meshes = this.syncedMeshes;
 
+    let writeIdx = 0;
     for (let i = 0; i < meshes.length; i++) {
       const m = meshes[i];
-      if (!m._dirtyTransform || !m._entityHandle) continue;
+      if (!m._entityHandle || !m._entityHandle.alive) continue;
+      meshes[writeIdx++] = m;
+      if (!m._dirtyTransform) continue;
       m._dirtyTransform = false;
       const slot = m._entityHandle.slot;
       const p4 = slot * 4;
@@ -562,11 +1747,10 @@ export class WebGPURenderer {
       posArr[p4 + 1] = m.position.y;
       posArr[p4 + 2] = m.position.z;
 
-      const q = quatFromEulerYXZ(m.rotation.y, m.rotation.x, m.rotation.z);
-      rotArr[p4] = q[0];
-      rotArr[p4 + 1] = q[1];
-      rotArr[p4 + 2] = q[2];
-      rotArr[p4 + 3] = q[3];
+      rotArr[p4] = m.quaternion.x;
+      rotArr[p4 + 1] = m.quaternion.y;
+      rotArr[p4 + 2] = m.quaternion.z;
+      rotArr[p4 + 3] = m.quaternion.w;
 
       sclArr[p4] = m.scale.x;
       sclArr[p4 + 1] = m.scale.y;
@@ -574,6 +1758,57 @@ export class WebGPURenderer {
 
       world.markSlotDirty(slot);
     }
+    meshes.length = writeIdx;
+
+    // 5. Flush dirty InstancedMesh transforms & counts
+    let instWrite = 0;
+    for (let i = 0; i < this.syncedInstanced.length; i++) {
+      const inst = this.syncedInstanced[i];
+      if (!inst._entityHandle || !inst._entityHandle.alive) continue;
+      this.syncedInstanced[instWrite++] = inst;
+
+      if (inst._dirtyTransform) {
+        inst._dirtyTransform = false;
+        const slot = inst._entityHandle.slot;
+        const p4 = slot * 4;
+        posArr[p4] = inst.position.x;
+        posArr[p4 + 1] = inst.position.y;
+        posArr[p4 + 2] = inst.position.z;
+        rotArr[p4] = inst.quaternion.x;
+        rotArr[p4 + 1] = inst.quaternion.y;
+        rotArr[p4 + 2] = inst.quaternion.z;
+        rotArr[p4 + 3] = inst.quaternion.w;
+        sclArr[p4] = inst.scale.x;
+        sclArr[p4 + 1] = inst.scale.y;
+        sclArr[p4 + 2] = inst.scale.z;
+        world.markSlotDirty(slot);
+      }
+
+      if (inst.instanceMatrix.needsUpdate) {
+        inst.instanceMatrix.needsUpdate = false;
+        for (let k = 0; k < inst._instanceHandles.length; k++) {
+          const h = inst._instanceHandles[k];
+          if (!h.alive) continue;
+          inst.getMatrixAt(k, tmpInstMat);
+          tmpInstMat.decompose(tmpPos, tmpQuat, tmpScale);
+          const slot = h.slot;
+          const p4 = slot * 4;
+          posArr[p4] = tmpPos.x;
+          posArr[p4 + 1] = tmpPos.y;
+          posArr[p4 + 2] = tmpPos.z;
+          rotArr[p4] = tmpQuat.x;
+          rotArr[p4 + 1] = tmpQuat.y;
+          rotArr[p4 + 2] = tmpQuat.z;
+          rotArr[p4 + 3] = tmpQuat.w;
+          sclArr[p4] = tmpScale.x;
+          sclArr[p4 + 1] = tmpScale.y;
+          sclArr[p4 + 2] = tmpScale.z;
+          h.setVisible(inst.visible && k < inst.count);
+          world.markSlotDirty(slot);
+        }
+      }
+    }
+    this.syncedInstanced.length = instWrite;
 
     eng.render(0.016);
     this.info.render.calls = eng.stats.drawCalls;
@@ -589,6 +1824,7 @@ export class WebGPURenderer {
     if (this.disposed) return;
     this.disposed = true;
     this.syncedMeshes = [];
+    this.syncedInstanced = [];
     this.engine?.dispose();
     this.engine = null;
   }

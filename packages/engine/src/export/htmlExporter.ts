@@ -163,11 +163,22 @@ const VIEWER_SCRIPT = `
       for (const v of c) { pos.push(v); norm.push(n); }
       idx.push(b, b+1, b+2, b, b+2, b+3);
     };
-    if (g.kind === 'box' || g.kind === 'gltfRef' || g.kind === 'meshInline') {
-      const bMin = g.boundsMin, bMax = g.boundsMax;
-      const w = p.width ?? (bMin && bMax ? bMax[0]-bMin[0] : 1);
-      const h = p.height ?? (bMin && bMax ? bMax[1]-bMin[1] : 1);
-      const d = p.depth ?? (bMin && bMax ? bMax[2]-bMin[2] : 1);
+    if (g.kind === 'meshInline' && Array.isArray(p.positions) && p.positions.length >= 9) {
+      const vc = Math.floor(p.positions.length / 3);
+      for (let i = 0; i < vc; i++) {
+        pos.push([p.positions[i*3], p.positions[i*3+1], p.positions[i*3+2]]);
+        norm.push(Array.isArray(p.normals) && p.normals.length >= (i+1)*3 ? [p.normals[i*3], p.normals[i*3+1], p.normals[i*3+2]] : [0, 1, 0]);
+      }
+      if (Array.isArray(p.indices) && p.indices.length >= 3) {
+        for (let i = 0; i < p.indices.length; i++) idx.push(p.indices[i]);
+      } else {
+        for (let i = 0; i < vc; i++) idx.push(i);
+      }
+    } else if (g.kind === 'box' || g.kind === 'gltfRef' || g.kind === 'meshInline') {
+      const bMin = g.boundsMin, bMax = g.boundsMax, sz = Array.isArray(p.size) ? p.size : null;
+      const w = p.width ?? (sz ? sz[0] : (bMin && bMax ? bMax[0]-bMin[0] : 1));
+      const h = p.height ?? (sz ? sz[1] : (bMin && bMax ? bMax[1]-bMin[1] : 1));
+      const d = p.depth ?? (sz ? sz[2] : (bMin && bMax ? bMax[2]-bMin[2] : 1));
       const hx=w/2, hy=h/2, hz=d/2;
       pushQuad([[-hx,-hy,hz],[hx,-hy,hz],[hx,hy,hz],[-hx,hy,hz]], [0,0,1]);
       pushQuad([[hx,-hy,-hz],[-hx,-hy,-hz],[-hx,hy,-hz],[hx,hy,-hz]], [0,0,-1]);
@@ -215,7 +226,7 @@ const VIEWER_SCRIPT = `
       };
       cap(true, rt); cap(false, rb);
     } else if (g.kind === 'torus') {
-      const R=p.radius??0.7, t=p.tube??0.24, rs=12, ts=24;
+      const R=p.majorRadius??p.radius??0.7, t=p.minorRadius??p.tube??0.24, rs=12, ts=24;
       for (let j=0; j<=rs; j++) {
         const v=(j/rs)*Math.PI*2, cv=Math.cos(v), sv=Math.sin(v);
         for (let i=0; i<=ts; i++) {

@@ -1,8 +1,8 @@
 # Bary Architecture & Three-Layer Open-Core Governance
 
-Bary (`v2.2.0`) is the **Layer 1 Open Runtime & AI-Native 3D Protocol** of the [Bary Lab](https://github.com/bary-lab) ecosystem. It is engineered around one guiding thesis:
+Bary (`v2.4.0`) is the **Layer 1 Open Runtime & AI-Native 3D Protocol** of the [Bary Lab](https://github.com/bary-lab) ecosystem. It is engineered around one guiding thesis:
 
-> **AI agents should never generate brittle, unverifiable 3D spaghetti.** Instead, AI, visual editors, and game/web runtimes collaborate through a deterministic, Git-diffable Scene IR (`bary.scene.v1`), audited by a pure geometric verification engine (`verify-3d`), orchestrated over standard MCP (`bary-mcp`), and shipped as either a 67 KB WebGPU WASM runtime or a zero-CDN `< 40 KB` single-file HTML deliverable.
+> **AI agents should never generate brittle, unverifiable 3D spaghetti.** Instead, AI, visual editors, and game/web runtimes collaborate through a deterministic, Git-diffable Scene IR (`bary.scene.v1`), audited by a pure geometric verification engine (`verify-3d`), orchestrated over standard MCP (`bary-mcp`), and shipped as either a `78 KB` gzip WebGPU WASM runtime or a zero-CDN `~36 KB` (`~10 KB` gzip) single-file HTML deliverable.
 
 ---
 
@@ -17,7 +17,7 @@ Bary (`v2.2.0`) is the **Layer 1 Open Runtime & AI-Native 3D Protocol** of the [
 ### Open-Core Boundary Guarantees
 1. **Layer 1 (`bary`) stays permanently permissive (MIT) and self-sufficient**: Developers can author, validate, verify, auto-fix, render via WebGPU, serve MCP tools, and export offline single-file HTML scenes without needing any Layer 2 or Layer 3 license.
 2. **100% Shared Contract (`bary.scene.v1`)**: `bary` and `bary-studio` share the exact `bary.scene.v1` JSON schema and canonical key-sorted formatting so visual edits in `bary-studio` and programmatic/AI edits in `bary` round-trip losslessly with clean Git diffs.
-3. **Zero-External-Crate WASM Kernel**: `crates/bary-core` and `crates/bary-wasm` maintain **zero external Cargo dependencies**, keeping the gzipped WASM binary ultra-compact (`~68 KB`) and auditable.
+3. **Zero-External-Crate WASM Kernel**: `crates/bary-core` and `crates/bary-wasm` maintain **zero external Cargo dependencies**, keeping the gzipped WASM binary ultra-compact (`78.00 KB` gzip) and auditable.
 
 ---
 

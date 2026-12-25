@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.3.0';
+export const BARY_VERSION = '2.4.0';
 
 export {
   createEngine,
@@ -164,6 +164,7 @@ export {
   type IRGenerator,
   type IRGeometry,
   type IRGeometryKind,
+  type IRGeometryParamValue,
   type IRHdriPreset,
   type IRLight,
   type IRLightKind,

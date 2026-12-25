@@ -1,6 +1,6 @@
 {
   "name": "bary-monorepo",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "private": true,
   "type": "module",
   "workspaces": [
@@ -16,6 +16,7 @@
     "test:engine": "npm test -w bary",
     "test:e2e": "node apps/benchmark/scripts/run-e2e-webgpu.mjs",
     "test": "npm run test:rust && npm run test:engine",
+    "demo:30s": "node examples/killer-demo-30s.mjs",
     "dev": "npm run dev -w @bary/benchmark",
     "preview": "npm run preview -w @bary/benchmark"
   },

@@ -6,3 +6,4 @@ dist/
 *.log
 packages/engine/src/wasm/embedded.ts
 apps/benchmark/e2e-results/
+examples/out/

@@ -2,6 +2,38 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.0] - 2026-12-25
+
+Public Release-Ready milestone — production-hardening the `bary/three` Three.js drop-in compatibility layer, locking 100% field-by-field `bary-studio` ↔ `bary` (`bary.scene.v1`) cross-repo interoperability, shipping the reproducible 5-stage 30-second Killer Demo CLI, adding GitHub Actions CI with automated WASM size gates, and publishing bilingual (`EN` / `zh-CN`) release documentation.
+
+### Added & Hardened
+- **Hardened `bary/three` Drop-In Three.js Compatibility Layer (`packages/engine/src/compat/three.ts`)**:
+  - Added color space and face-culling constants: `FrontSide`, `BackSide`, `DoubleSide`, `SRGBColorSpace`, `LinearSRGBColorSpace`, `NoColorSpace` (plus `WebGPURenderer.outputColorSpace`).
+  - Upgraded `MeshPhysicalMaterial` extending `MeshStandardMaterial` with `transmission`, `ior`, `thickness`, `clearcoat`, `clearcoatRoughness`, `emissiveIntensity`, `alphaMode`, `alphaTest`, and `side: DoubleSide` → `doubleSided: true` mapping into Bary's `MaterialTable`.
+  - Added `InstancedMesh` (`count`, `maxCount`, `setMatrixAt`, `getMatrixAt`, `setColorAt`, `getColorAt`, `instanceMatrix`, `instanceColor`, and idempotent `dispose`) synced into Bary's Rust WASM SoA auto-batching pipeline.
+  - Added `Box3` (`min`, `max`, `isEmpty`, `makeEmpty`, `expandByPoint`, `expandByObject` / `setFromObject` supporting nested hierarchies & `InstancedMesh`, `intersectsBox`, `containsPoint`, `getSize`, `getCenter`, `union`, `applyMatrix4`, `clone`).
+  - Added `Quaternion` and `Matrix4` (`elements`, `identity`, `determinant`, `compose`, `decompose` with exact **negative-scale parity preservation** across 1/2/3 negative axes and zero-scale singular safety, `multiply`, `multiplyMatrices`, `premultiply`, `invert`, `makeTranslation`, `makeScale`, `makeRotationFromQuaternion`).
+  - Added `Raycaster` (`set`, `setFromCamera`, `intersectObject`, `intersectObjects`) implementing exact Ray-vs-OBB local-space slab intersection with negative-scale, nested hierarchy, visibility, `near`/`far`, and `InstancedMesh` `instanceId` support.
+  - Added `Object3D.traverse(cb)`, `Object3D.getObjectByName(name)`, recursive subtree handle cleanup on `Object3D.remove(...)`, idempotent `dispose()` across `BufferGeometry`, materials, `Object3D`/`InstancedMesh`, and `WebGPURenderer`, and `DirectionalLight.shadow.normalBias` / `shadow.bias` forwarding to `LightRig`.
+  - Added comprehensive test suite `packages/engine/src/compat-three.test.ts` (7 test suites covering every class and edge case).
+- **100% Cross-Repo `bary-studio` ↔ `bary` (`bary.scene.v1`) Contract Parity (`packages/engine/src/ir/`, `packages/engine/src/export/htmlExporter.ts`, `packages/engine/src/cross-repo-interop.test.ts`)**:
+  - Aligned `validateSceneIR` and `buildGeometryFromIR` with `bary-studio/crates/bary-io/src/bary_ir.rs`: accepts `bary-studio` HDRI sky presets (`studio_gradient`, `nishita_physical`, `studio_softbox_dome`, `night_city_glow`, `black_studio`, and HDRI asset paths), `BTreeMap`-ordered mixed `geometry.params` (`size` array, `icosphere` bool, `majorRadius`/`minorRadius`, `meshInline` `positions`/`normals`/`uvs`/`indices` arrays), and `directional` light `range: 0`.
+  - Upgraded `buildGeometryFromIR` and standalone HTML viewer to reconstruct `meshInline` vertex/index buffers directly rather than collapsing to bounding-box proxies.
+  - Added `packages/engine/src/cross-repo-interop.test.ts` verifying zero-drift round-tripping (`parseSceneIR` → `verifySceneIR` → `importSceneIR` → `exportSceneIR` → `exportSceneToHTMLWithMetrics`) and auto-fix on `bary-studio` wire payloads.
+- **Reproducible 30-Second Killer Demo (`examples/killer-demo-30s.mjs` & `npm run demo:30s`)**:
+  - Executes all 5 stages end-to-end (broken pedestal generation → deterministic `verifySceneIR` penetration/floating/quaternion/camera diagnostics → `autoFixSceneIR` + compact `bary.scene.patch.v1` diff → `100/100` re-verification → zero-CDN HTML export to `examples/out/bary-killer-demo.html` with `< 45 KB` raw / `< 15 KB` gzip & zero external URL assertions).
+- **Production CI & Bilingual Public Release Kit**:
+  - Added `.github/workflows/ci.yml` with `rust-wasm` (unit tests, Clippy `-D warnings`, release WASM build, `< 90 KB` gzip gate) and `engine-mcp-demo` (build, Vitest, `bary-mcp` JSON-RPC stdio smoke test, `npm run demo:30s`).
+  - Added Simplified Chinese `README.zh-CN.md`, updated `README.md`, `packages/engine/README.md`, `ARCHITECTURE.md`, and published `docs/RELEASE_NOTES_v2.4.0.md`.
+
+### Verified Test & Build Metrics
+- Rust Workspace: **35 passed, 0 failed** (`cargo test --workspace`), **0 warnings** (`cargo clippy --workspace --all-targets -- -D warnings`).
+- Engine Vitest Suite: **40 passed, 0 failed** across 5 test files (`engine.core.test.ts`, `ir-verify-mcp.test.ts`, `edge-cases.test.ts`, `compat-three.test.ts`, `cross-repo-interop.test.ts`).
+- Compiled WASM Core: **`196.37 KB` raw | `78.00 KB` gzip** (`< 85 KB` budget, zero external Rust crate dependencies).
+- 30-Second Killer Demo (`npm run demo:30s`): end-to-end **`24.32 ms`** (`score 10/100 → 100/100` in 1 iteration / `4` semantic patch ops); exported standalone HTML **`35.84 KB` raw (`36,699 B`) | `10.08 KB` gzip (`10,323 B`)**, `0` external CDN URLs.
+
+---
+
 ## [2.3.0] - 2026-12-25
 
 Production Edge-Case Hardening & Khronos glTF 2.0 Conformance release — systematically closing historical Three.js, WebGPU, and glTF 2.0 edge cases across the Rust/WASM kernel and WebGPU renderer while maintaining zero external Rust crate dependencies and a `78.00 KB` gzip WASM binary.

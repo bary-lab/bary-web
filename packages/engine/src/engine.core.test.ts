@@ -274,8 +274,8 @@ describe('bary 2.0 core + real WASM integration', () => {
     expect(err.code).toBe('WEBGPU_UNSUPPORTED');
   });
 
-  it('exposes 2.3.0 version and throws typed BaryWebGPUError when WebGPU is unavailable', async () => {
-    expect(BARY_VERSION).toBe('2.3.0');
+  it('exposes 2.4.0 version and throws typed BaryWebGPUError when WebGPU is unavailable', async () => {
+    expect(BARY_VERSION).toBe('2.4.0');
     await expect(createEngine({ canvas: {} as HTMLCanvasElement })).rejects.toMatchObject({
       name: 'BaryWebGPUError',
       code: 'WEBGPU_UNSUPPORTED',

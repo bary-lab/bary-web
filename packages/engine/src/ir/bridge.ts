@@ -1,5 +1,10 @@
 import { BaryError } from '../errors.js';
-import { Geometries, type GeometryData } from '../geometry/primitives.js';
+import {
+  Geometries,
+  VERTEX_FLOATS,
+  computeBoundingSphereFromVertices,
+  type GeometryData,
+} from '../geometry/primitives.js';
 import { normalize3, type ColorRGB, type ColorRGBA, type QuatTuple, type Vec3Tuple } from '../math/types.js';
 import type { PerspectiveCamera } from '../scene/camera.js';
 import type { EntityHandle } from '../scene/entity.js';
@@ -112,36 +117,112 @@ function numberToAlphaMode(mode: number): IRAlphaMode {
   return 'opaque';
 }
 
+function numParam(p: Record<string, unknown>, key: string): number | undefined {
+  const v = p[key];
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+}
+
+function numArrayParam(p: Record<string, unknown>, key: string): number[] | undefined {
+  const v = p[key];
+  return Array.isArray(v) ? (v as number[]) : undefined;
+}
+
 /**
- * Builds procedural `GeometryData` from an `IRGeometry` specification.
+ * Builds procedural or inline `GeometryData` from an `IRGeometry` specification,
+ * supporting both `bary` and `bary-studio` parameter conventions (`size`, `icosphere`,
+ * `majorRadius`/`minorRadius`, and full `meshInline` vertex/index reconstruction).
  */
 export function buildGeometryFromIR(geometry: IRGeometry): GeometryData {
-  const p = geometry.params ?? {};
+  const p = (geometry.params ?? {}) as Record<string, unknown>;
   switch (geometry.kind) {
-    case 'box':
-      return Geometries.box(p.width ?? 1, p.height ?? 1, p.depth ?? 1);
-    case 'sphere':
-      return Geometries.sphere(p.radius ?? 0.5, p.widthSegments ?? 24, p.heightSegments ?? 16);
+    case 'box': {
+      const sizeArr = numArrayParam(p, 'size');
+      const w = numParam(p, 'width') ?? (sizeArr && sizeArr.length >= 3 ? sizeArr[0] : 1);
+      const h = numParam(p, 'height') ?? (sizeArr && sizeArr.length >= 3 ? sizeArr[1] : 1);
+      const d = numParam(p, 'depth') ?? (sizeArr && sizeArr.length >= 3 ? sizeArr[2] : 1);
+      return Geometries.box(w, h, d);
+    }
+    case 'sphere': {
+      const r = numParam(p, 'radius') ?? 0.5;
+      if (p.icosphere === true) {
+        return Geometries.icosahedron(r, numParam(p, 'subdivisions') ?? 2);
+      }
+      return Geometries.sphere(
+        r,
+        numParam(p, 'widthSegments') ?? numParam(p, 'segments') ?? 24,
+        numParam(p, 'heightSegments') ?? numParam(p, 'rings') ?? 16,
+      );
+    }
     case 'cylinder': {
-      const r = p.radius ?? 0.5;
+      const r = numParam(p, 'radius') ?? 0.5;
       return Geometries.cylinder(
-        p.radiusTop ?? r,
-        p.radiusBottom ?? r,
-        p.height ?? 1,
-        p.radialSegments ?? 24,
+        numParam(p, 'radiusTop') ?? r,
+        numParam(p, 'radiusBottom') ?? r,
+        numParam(p, 'height') ?? 1,
+        numParam(p, 'radialSegments') ?? numParam(p, 'segments') ?? 24,
       );
     }
     case 'plane':
-      return Geometries.plane(p.width ?? 10, p.depth ?? p.height ?? 10);
+      return Geometries.plane(
+        numParam(p, 'width') ?? 10,
+        numParam(p, 'depth') ?? numParam(p, 'height') ?? 10,
+      );
     case 'torus':
       return Geometries.torus(
-        p.radius ?? 0.7,
-        p.tube ?? 0.24,
-        p.radialSegments ?? 16,
-        p.tubularSegments ?? 32,
+        numParam(p, 'majorRadius') ?? numParam(p, 'radius') ?? 0.7,
+        numParam(p, 'minorRadius') ?? numParam(p, 'tube') ?? 0.24,
+        numParam(p, 'minorSegments') ?? numParam(p, 'radialSegments') ?? 16,
+        numParam(p, 'majorSegments') ?? numParam(p, 'tubularSegments') ?? 32,
       );
+    case 'meshInline': {
+      const positions = numArrayParam(p, 'positions');
+      if (positions && positions.length >= 9) {
+        const normals = numArrayParam(p, 'normals');
+        const uvs = numArrayParam(p, 'uvs');
+        const rawIndices = numArrayParam(p, 'indices');
+        const vCount = Math.floor(positions.length / 3);
+        const vertices = new Float32Array(vCount * VERTEX_FLOATS);
+        for (let i = 0; i < vCount; i++) {
+          const o = i * VERTEX_FLOATS;
+          vertices[o] = positions[i * 3];
+          vertices[o + 1] = positions[i * 3 + 1];
+          vertices[o + 2] = positions[i * 3 + 2];
+          if (normals && normals.length >= (i + 1) * 3) {
+            vertices[o + 3] = normals[i * 3];
+            vertices[o + 4] = normals[i * 3 + 1];
+            vertices[o + 5] = normals[i * 3 + 2];
+          } else {
+            vertices[o + 4] = 1;
+          }
+          const u = uvs && uvs.length >= (i + 1) * 2 ? uvs[i * 2] : 0;
+          const v = uvs && uvs.length >= (i + 1) * 2 ? uvs[i * 2 + 1] : 0;
+          vertices[o + 6] = u;
+          vertices[o + 7] = v;
+          vertices[o + 8] = u;
+          vertices[o + 9] = v;
+          vertices[o + 10] = 1;
+          vertices[o + 11] = 0;
+          vertices[o + 12] = 0;
+          vertices[o + 13] = 1;
+        }
+        const indices = rawIndices && rawIndices.length > 0
+          ? new Uint32Array(rawIndices)
+          : Uint32Array.from({ length: vCount }, (_, idx) => idx);
+        return {
+          vertices,
+          indices,
+          bounds: computeBoundingSphereFromVertices(vertices),
+          vertexCount: vCount,
+          indexCount: indices.length,
+        };
+      }
+      const bounds = computeGeometryLocalBounds(geometry);
+      const w = Math.max(0.01, bounds.max[0] - bounds.min[0]);
+      const h = Math.max(0.01, bounds.max[1] - bounds.min[1]);
+      const d = Math.max(0.01, bounds.max[2] - bounds.min[2]);
+      return Geometries.box(w, h, d);
+    }
     case 'gltfRef':
-    case 'meshInline':
     default: {
       const bounds = computeGeometryLocalBounds(geometry);
       const w = Math.max(0.01, bounds.max[0] - bounds.min[0]);
@@ -181,9 +262,14 @@ export function importSceneIR(
   if (options.applyMoodPreset !== false && snapshot.environment.hdriPreset && scene.setMood) {
     const presetMap: Record<string, SceneMoodPreset> = {
       studio: 'studio',
+      studio_gradient: 'studio',
+      studio_softbox_dome: 'studio',
+      black_studio: 'studio',
       sunset: 'sunset',
       night: 'tokyo-night',
+      night_city_glow: 'tokyo-night',
       neutral: 'day',
+      nishita_physical: 'day',
     };
     const mood = presetMap[snapshot.environment.hdriPreset];
     if (mood) scene.setMood(mood);

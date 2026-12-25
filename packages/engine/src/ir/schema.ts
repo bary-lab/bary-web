@@ -5,7 +5,17 @@ export const BARY_SCENE_IR_SCHEMA = 'bary.scene.v1' as const;
 export const BARY_SCENE_IR_VERSION = '1.0.0' as const;
 
 export type IRGenerator = 'bary' | 'bary-studio';
-export type IRHdriPreset = 'studio' | 'sunset' | 'night' | 'neutral';
+export type IRHdriPreset =
+  | 'studio'
+  | 'sunset'
+  | 'night'
+  | 'neutral'
+  | 'studio_gradient'
+  | 'nishita_physical'
+  | 'studio_softbox_dome'
+  | 'night_city_glow'
+  | 'black_studio'
+  | (string & {});
 export type IRLightKind = 'directional' | 'point' | 'spot';
 export type IRAlphaMode = 'opaque' | 'mask' | 'blend';
 export type IRGeometryKind =
@@ -16,6 +26,7 @@ export type IRGeometryKind =
   | 'torus'
   | 'gltfRef'
   | 'meshInline';
+export type IRGeometryParamValue = number | boolean | string | number[];
 export type IRPhysicsBodyType = 'static' | 'dynamic' | 'kinematic';
 
 export interface IRMeta {
@@ -76,7 +87,7 @@ export interface IRMaterial {
 
 export interface IRGeometry {
   kind: IRGeometryKind;
-  params?: Record<string, number>;
+  params?: Record<string, IRGeometryParamValue>;
   uri?: string;
   boundsMin?: Vec3Tuple;
   boundsMax?: Vec3Tuple;
@@ -135,7 +146,17 @@ export interface SerializeSceneIROptions {
 }
 
 const VALID_GENERATORS = new Set<string>(['bary', 'bary-studio']);
-const VALID_HDRI_PRESETS = new Set<string>(['studio', 'sunset', 'night', 'neutral']);
+const VALID_HDRI_PRESETS = new Set<string>([
+  'studio',
+  'sunset',
+  'night',
+  'neutral',
+  'studio_gradient',
+  'nishita_physical',
+  'studio_softbox_dome',
+  'night_city_glow',
+  'black_studio',
+]);
 const VALID_LIGHT_KINDS = new Set<string>(['directional', 'point', 'spot']);
 const VALID_ALPHA_MODES = new Set<string>(['opaque', 'mask', 'blend']);
 const VALID_GEOMETRY_KINDS = new Set<string>([
@@ -206,9 +227,10 @@ export function computeGeometryLocalBounds(geometry: IRGeometry): { min: Vec3Tup
   const p = geometry.params ?? {};
   switch (geometry.kind) {
     case 'box': {
-      const hx = (isFiniteNumber(p.width) ? Math.abs(p.width) : 1) * 0.5;
-      const hy = (isFiniteNumber(p.height) ? Math.abs(p.height) : 1) * 0.5;
-      const hz = (isFiniteNumber(p.depth) ? Math.abs(p.depth) : 1) * 0.5;
+      const sizeArr = Array.isArray(p.size) && p.size.length >= 3 && p.size.every(isFiniteNumber) ? p.size : null;
+      const hx = (isFiniteNumber(p.width) ? Math.abs(p.width) : sizeArr ? Math.abs(sizeArr[0]) : 1) * 0.5;
+      const hy = (isFiniteNumber(p.height) ? Math.abs(p.height) : sizeArr ? Math.abs(sizeArr[1]) : 1) * 0.5;
+      const hz = (isFiniteNumber(p.depth) ? Math.abs(p.depth) : sizeArr ? Math.abs(sizeArr[2]) : 1) * 0.5;
       return { min: [-hx, -hy, -hz], max: [hx, hy, hz] };
     }
     case 'sphere': {
@@ -229,13 +251,37 @@ export function computeGeometryLocalBounds(geometry: IRGeometry): { min: Vec3Tup
       return { min: [-hx, 0, -hz], max: [hx, 0, hz] };
     }
     case 'torus': {
-      const radius = isFiniteNumber(p.radius) ? Math.abs(p.radius) : 0.7;
-      const tube = isFiniteNumber(p.tube) ? Math.abs(p.tube) : 0.24;
+      const radius = isFiniteNumber(p.majorRadius)
+        ? Math.abs(p.majorRadius)
+        : isFiniteNumber(p.radius)
+          ? Math.abs(p.radius)
+          : 0.7;
+      const tube = isFiniteNumber(p.minorRadius)
+        ? Math.abs(p.minorRadius)
+        : isFiniteNumber(p.tube)
+          ? Math.abs(p.tube)
+          : 0.24;
       const outer = radius + tube;
       return { min: [-outer, -tube, -outer], max: [outer, tube, outer] };
     }
+    case 'meshInline': {
+      if (Array.isArray(p.positions) && p.positions.length >= 3) {
+        let minX = Infinity, minY = Infinity, minZ = Infinity;
+        let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+        for (let i = 0; i + 2 < p.positions.length; i += 3) {
+          const x = p.positions[i], y = p.positions[i + 1], z = p.positions[i + 2];
+          if (!isFiniteNumber(x) || !isFiniteNumber(y) || !isFiniteNumber(z)) continue;
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+          if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+        }
+        if (Number.isFinite(minX)) {
+          return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] };
+        }
+      }
+      return { min: [-0.5, -0.5, -0.5], max: [0.5, 0.5, 0.5] };
+    }
     case 'gltfRef':
-    case 'meshInline':
     default:
       return { min: [-0.5, -0.5, -0.5], max: [0.5, 0.5, 0.5] };
   }
@@ -327,13 +373,18 @@ export function validateSceneIR(input: unknown): IRParseResult {
         severity: 'error',
       });
     }
-    if (env.hdriPreset !== undefined && (typeof env.hdriPreset !== 'string' || !VALID_HDRI_PRESETS.has(env.hdriPreset))) {
-      errors.push({
-        path: '$.environment.hdriPreset',
-        code: 'INVALID_HDRI_PRESET',
-        message: `environment.hdriPreset must be one of studio|sunset|night|neutral.`,
-        severity: 'error',
-      });
+    if (env.hdriPreset !== undefined) {
+      const validPreset =
+        typeof env.hdriPreset === 'string' &&
+        (VALID_HDRI_PRESETS.has(env.hdriPreset) || /\.(hdr|exr|ktx2|png|jpg|jpeg|webp)$/i.test(env.hdriPreset));
+      if (!validPreset) {
+        errors.push({
+          path: '$.environment.hdriPreset',
+          code: 'INVALID_HDRI_PRESET',
+          message: `environment.hdriPreset must be a known preset or HDRI asset path.`,
+          severity: 'error',
+        });
+      }
     }
   }
 
@@ -425,8 +476,15 @@ export function validateSceneIR(input: unknown): IRParseResult {
       }
       if (l.position !== undefined) checkTuple(l.position, 3, `${base}.position`, errors);
       if (l.direction !== undefined) checkTuple(l.direction, 3, `${base}.direction`, errors);
-      if (l.range !== undefined && (!isFiniteNumber(l.range) || l.range <= 0)) {
-        errors.push({ path: `${base}.range`, code: 'INVALID_RANGE', message: 'Light range must be > 0.', severity: 'error' });
+      if (l.range !== undefined) {
+        if (!isFiniteNumber(l.range) || (l.kind === 'directional' ? l.range < 0 : l.range <= 0)) {
+          errors.push({
+            path: `${base}.range`,
+            code: 'INVALID_RANGE',
+            message: l.kind === 'directional' ? 'Directional light range must be >= 0.' : 'Light range must be > 0.',
+            severity: 'error',
+          });
+        }
       }
       if (l.innerConeDeg !== undefined && (!isFiniteNumber(l.innerConeDeg) || l.innerConeDeg < 0 || l.innerConeDeg >= 90)) {
         errors.push({ path: `${base}.innerConeDeg`, code: 'INVALID_CONE', message: 'Light innerConeDeg must be in [0, 90).', severity: 'error' });
@@ -558,11 +616,20 @@ export function validateSceneIR(input: unknown): IRParseResult {
           }
           if (g.params !== undefined) {
             if (!isPlainObject(g.params)) {
-              errors.push({ path: `${base}.geometry.params`, code: 'INVALID_GEOMETRY_PARAMS', message: 'geometry.params must be an object of finite numbers.', severity: 'error' });
+              errors.push({ path: `${base}.geometry.params`, code: 'INVALID_GEOMETRY_PARAMS', message: 'geometry.params must be an object of finite numbers, booleans, strings, or finite numeric arrays.', severity: 'error' });
             } else {
               for (const [k, v] of Object.entries(g.params)) {
-                if (!isFiniteNumber(v)) {
-                  errors.push({ path: `${base}.geometry.params.${k}`, code: 'NON_FINITE', message: `geometry.params.${k} must be a finite number.`, severity: 'error' });
+                if (typeof v === 'boolean' || typeof v === 'string') {
+                  continue;
+                }
+                if (Array.isArray(v)) {
+                  for (let ai = 0; ai < v.length; ai++) {
+                    if (!isFiniteNumber(v[ai])) {
+                      errors.push({ path: `${base}.geometry.params.${k}[${ai}]`, code: 'NON_FINITE', message: `geometry.params.${k}[${ai}] must be a finite number.`, severity: 'error' });
+                    }
+                  }
+                } else if (!isFiniteNumber(v)) {
+                  errors.push({ path: `${base}.geometry.params.${k}`, code: 'NON_FINITE', message: `geometry.params.${k} must be a finite number, boolean, string, or numeric array.`, severity: 'error' });
                 }
               }
             }

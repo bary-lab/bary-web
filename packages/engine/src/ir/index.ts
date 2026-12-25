@@ -14,6 +14,7 @@ export {
   type IRGenerator,
   type IRGeometry,
   type IRGeometryKind,
+  type IRGeometryParamValue,
   type IRHdriPreset,
   type IRLight,
   type IRLightKind,
