@@ -4,7 +4,7 @@
 
 **AI-native, WebGPU-first 3D engine backed by a `78.00 KB` gzipped zero-dependency Rust WebAssembly kernel (SoA ECS + 3D Rigid-Body Physics + Keyframe Animation + Skeletal Skinning + Khronos-hardened glTF 2.0/Draco) + Bi-Directional `bary.scene.v1` IR + Deterministic `verify-3d` & Auto-Fix + Built-In `bary-mcp` Server + `35.84 KB` (`10.08 KB` gzip) Single-File HTML Exporter + Production Drop-In Three.js Compatibility (`bary/three`).**
 
-> **Part of the [Bary Lab](https://github.com/bary-lab) Open-Core Ecosystem** (see [`ARCHITECTURE.md`](./ARCHITECTURE.md)) — Create with AI in [**Bary Studio**](https://github.com/bary-lab/bary-studio) (Layer 2 pure-Rust `wgpu` studio) and verify, patch, and ship to the Web with **Bary** (Layer 1 MIT runtime & AI protocol).
+> **Part of the [Bary Lab](https://github.com/bary-lab) Ecosystem** (see [`ARCHITECTURE.md`](./ARCHITECTURE.md)) — Author and GPU path-trace headlessly with AI in [**Bary**](https://github.com/bary-lab/bary) (MIT/Apache-2.0 pure-Rust engine) and verify, review, and ship to the Web with **Bary Web** (`bary-lab/bary-web`, MIT WebGPU/WASM runtime).
 
 ---
 

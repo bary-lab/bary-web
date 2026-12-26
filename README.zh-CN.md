@@ -4,7 +4,7 @@
 
 **AI 原生、WebGPU 优先的高性能 3D 引擎：零外部依赖 Rust WebAssembly 内核（仅 `78.00 KB` gzip，内置 SoA ECS + 3D 刚体物理 + 关键帧动画 + 骨骼蒙皮 + Khronos 级 glTF 2.0/Draco 解析器）+ 双向 `bary.scene.v1` 场景 IR + 确定性 `verify-3d` 几何审计与自动修复 + 内置零依赖 `bary-mcp` 服务 + `35.84 KB`（`10.08 KB` gzip）单文件零 CDN HTML 导出 + 生产级 `bary/three` 一行迁移兼容层。**
 
-> **隶属 [Bary Lab](https://github.com/bary-lab) 三层 Open-Core 生态**（详见 [`ARCHITECTURE.md`](./ARCHITECTURE.md)）—— 在 Layer 2 纯 Rust `wgpu` 桌面工作台 [**Bary Studio**](https://github.com/bary-lab/bary-studio) 中用 AI 与可视化界面双向创作，并通过 Layer 1 MIT 运行时 **Bary** 完成确定性验证、语义 Patch 与零依赖 Web 交付。
+> **隶属 [Bary Lab](https://github.com/bary-lab) 开源生态**（详见 [`ARCHITECTURE.md`](./ARCHITECTURE.md)）—— 在纯 Rust 无头引擎与 GPU 路径追踪器 [**Bary**](https://github.com/bary-lab/bary)（MIT/Apache-2.0）中由 AI 极速创作与渲染，并通过 **Bary Web**（`bary-lab/bary-web`，MIT WebGPU/WASM 运行时）完成确定性验证、浏览器审片与零依赖 Web 交付。
 
 ---
 
