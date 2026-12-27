@@ -2,6 +2,16 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.11] - 2026-12-27
+
+### Added — glTF 2.0 `KHR_materials_specular` (Exact Dielectric F0/F90 Tinting & Intensity) & `bary/three` `MeshPhysicalMaterial` Sheen/Specular Parity
+- **Rust WASM glTF Parser & Material Table (`crates/bary-core/src/gltf.rs`, `crates/bary-wasm/src/lib.rs`, `scene/material.ts`, `wasm/kernel.ts`)**:
+  - Parsed `KHR_materials_specular` (`specularFactor`, `specularColorFactor`) in the Rust WASM glTF kernel and expanded `MaterialGPU` cleanly to `112 B` (`7 × vec4<f32>`, 16-byte aligned).
+- **Exact Khronos Specular F0/F90 BRDF & IBL (`packages/engine/src/renderer/shaders.ts`)**:
+  - Implemented `fresnelSchlickF90` with `dielectricF0 = min(iorF0 * specularColor, 1.0) * specularFactor` and `F90 = mix(specularFactor, 1.0, metallic)` across both direct lighting and Fdez-Agüera split-sum PMREM IBL — accurately reproducing Blender 5.3.1 Principled BSDF `Specular IOR Level` & `Specular Tint` (including `specularFactor = 0` ultra-matte dielectrics with zero grazing plastic rim).
+- **`bary/three` Drop-In Layer (`packages/engine/src/compat/three.ts`)**:
+  - Wired `MeshPhysicalMaterial.specularIntensity`, `specularColor`, `sheen`, `sheenColor`, and `sheenRoughness` directly into `toBaryDescriptor()`.
+
 ## [2.4.10] - 2026-12-27
 
 ### Added & Fixed — Official 10th-Patch Release: Full KHR PBR & SpotLight `BarySceneIR v1` Bridge + Cumulative `v2.4.1 → v2.4.10` Milestone

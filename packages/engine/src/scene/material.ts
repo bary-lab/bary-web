@@ -1,7 +1,7 @@
 import type { ColorRGB, ColorRGBA } from '../math/types.js';
 import { ALPHA_BLEND, ALPHA_MASK, ALPHA_OPAQUE } from '../wasm/kernel.js';
 
-export const MATERIAL_FLOATS = 24; // 96 bytes = 6 x vec4f (16-byte WGSL aligned)
+export const MATERIAL_FLOATS = 28; // 112 bytes = 7 x vec4f (16-byte WGSL aligned)
 export const MATERIAL_STRIDE_BYTES = MATERIAL_FLOATS * 4;
 export const MAX_MATERIALS = 4096;
 
@@ -55,6 +55,10 @@ export interface PBRMaterialDescriptor {
   sheenColor?: ColorRGB;
   /** `KHR_materials_sheen` microfiber roughness (`0..1`, default `0.5`). */
   sheenRoughness?: number;
+  /** `KHR_materials_specular` dielectric specular intensity (`0..1`, default `1.0`). */
+  specularFactor?: number;
+  /** `KHR_materials_specular` dielectric specular RGB tint (`>= 0`, default `[1, 1, 1]`). */
+  specularColor?: ColorRGB;
   normalScale?: number;
   aoStrength?: number;
   /** `'opaque' | 'mask' | 'blend'` or numeric `0 = OPAQUE, 1 = MASK, 2 = BLEND`. */
@@ -175,6 +179,16 @@ export class MaterialTable {
         ? Math.min(1.0, Math.max(0.0, desc.sheenRoughness))
         : 0.5;
     }
+    if (desc.specularColor) {
+      this.buffer[o + 24] = Math.max(0.0, desc.specularColor[0]);
+      this.buffer[o + 25] = Math.max(0.0, desc.specularColor[1]);
+      this.buffer[o + 26] = Math.max(0.0, desc.specularColor[2]);
+    }
+    if (desc.specularFactor !== undefined) {
+      this.buffer[o + 27] = Number.isFinite(desc.specularFactor)
+        ? Math.min(1.0, Math.max(0.0, desc.specularFactor))
+        : 1.0;
+    }
     if (desc.textureGroupId !== undefined) this.textureGroups[id] = desc.textureGroupId >>> 0;
     this.dirty = true;
   }
@@ -229,6 +243,16 @@ export class MaterialTable {
     return id >= 0 && id < this.count ? this.buffer[id * MATERIAL_FLOATS + 23] : 0.5;
   }
 
+  specularColorOf(id: number): ColorRGB {
+    if (id < 0 || id >= this.count) return [1, 1, 1];
+    const o = id * MATERIAL_FLOATS + 24;
+    return [this.buffer[o], this.buffer[o + 1], this.buffer[o + 2]];
+  }
+
+  specularFactorOf(id: number): number {
+    return id >= 0 && id < this.count ? this.buffer[id * MATERIAL_FLOATS + 27] : 1.0;
+  }
+
   private write(id: number, desc: PBRMaterialDescriptor): void {
     const o = id * MATERIAL_FLOATS;
     const bc = desc.baseColor ?? [1, 1, 1, 1];
@@ -275,6 +299,14 @@ export class MaterialTable {
       desc.sheenRoughness !== undefined && Number.isFinite(desc.sheenRoughness)
         ? Math.min(1.0, Math.max(0.0, desc.sheenRoughness))
         : 0.5;
+    const spc = desc.specularColor ?? [1, 1, 1];
+    this.buffer[o + 24] = Math.max(0.0, spc[0]);
+    this.buffer[o + 25] = Math.max(0.0, spc[1]);
+    this.buffer[o + 26] = Math.max(0.0, spc[2]);
+    this.buffer[o + 27] =
+      desc.specularFactor !== undefined && Number.isFinite(desc.specularFactor)
+        ? Math.min(1.0, Math.max(0.0, desc.specularFactor))
+        : 1.0;
 
     this.textureGroups[id] = (desc.textureGroupId ?? 0) >>> 0;
     this.alphaModes[id] = alphaMode;

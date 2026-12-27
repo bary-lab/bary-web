@@ -25,6 +25,8 @@ function buildSyntheticKhrGlb(): Uint8Array {
       'KHR_materials_ior',
       'KHR_materials_unlit',
       'KHR_materials_clearcoat',
+      'KHR_materials_sheen',
+      'KHR_materials_specular',
     ],
     buffers: [{ byteLength: bin.byteLength }],
     bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: binRaw.byteLength }],
@@ -42,6 +44,8 @@ function buildSyntheticKhrGlb(): Uint8Array {
           KHR_materials_emissive_strength: { emissiveStrength: 15.0 },
           KHR_materials_ior: { ior: 2.417 },
           KHR_materials_clearcoat: { clearcoatFactor: 0.85, clearcoatRoughnessFactor: 0.07 },
+          KHR_materials_sheen: { sheenColorFactor: [0.85, 0.35, 0.9], sheenRoughnessFactor: 0.38 },
+          KHR_materials_specular: { specularFactor: 0.62, specularColorFactor: [1.0, 0.55, 0.25] },
         },
       },
       {
@@ -109,7 +113,7 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
     });
 
     const data = table.dataView();
-    expect(MATERIAL_FLOATS).toBe(24);
+    expect(MATERIAL_FLOATS).toBe(28);
     expect(data[id * MATERIAL_FLOATS + 14]).toBe(1.0); // doubleSided preserved at offset 14
     expect(data[id * MATERIAL_FLOATS + 16]).toBeCloseTo(2.1, 5);
     expect(data[id * MATERIAL_FLOATS + 17]).toBeCloseTo(9.5, 5);
@@ -124,6 +128,8 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
       unlit: false,
       sheenColor: [0.85, 0.6, 0.95],
       sheenRoughness: 0.42,
+      specularFactor: 0.65,
+      specularColor: [1.0, 0.45, 0.2],
     });
     expect(table.iorOf(id)).toBe(0.0);
     expect(table.emissiveStrengthOf(id)).toBeCloseTo(2.0, 5);
@@ -131,20 +137,30 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
     expect(table.sheenColorOf(id)[0]).toBeCloseTo(0.85, 5);
     expect(table.sheenColorOf(id)[2]).toBeCloseTo(0.95, 5);
     expect(table.sheenRoughnessOf(id)).toBeCloseTo(0.42, 5);
+    expect(table.specularFactorOf(id)).toBeCloseTo(0.65, 5);
+    expect(table.specularColorOf(id)[1]).toBeCloseTo(0.45, 5);
   });
 
-  it('forwards MeshPhysicalMaterial.ior and MeshBasicMaterial unlit in bary/three compat layer', () => {
+  it('forwards MeshPhysicalMaterial.ior, clearcoat, sheen, specular & MeshBasicMaterial unlit in bary/three compat layer', () => {
     const diamond = new THREE.MeshPhysicalMaterial({
       color: 0xffffff,
       ior: 2.42,
       roughness: 0.05,
       clearcoat: 0.9,
       clearcoatRoughness: 0.08,
+      sheen: 0.5,
+      sheenColor: 0xff80ff,
+      sheenRoughness: 0.35,
+      specularIntensity: 0.7,
+      specularColor: 0xffaa66,
     });
     const dDesc = diamond.toBaryDescriptor();
     expect(dDesc.ior).toBeCloseTo(2.42, 5);
     expect(dDesc.clearcoat).toBeCloseTo(0.9, 5);
     expect(dDesc.clearcoatRoughness).toBeCloseTo(0.08, 5);
+    expect(dDesc.sheenRoughness).toBeCloseTo(0.35, 5);
+    expect(dDesc.specularFactor).toBeCloseTo(0.7, 5);
+    expect(dDesc.specularColor[0]).toBeGreaterThan(0.9);
 
     const sign = new THREE.MeshBasicMaterial({ color: 0x00ffaa, side: THREE.DoubleSide });
     const signDesc = sign.toBaryDescriptor();
@@ -164,25 +180,39 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
       expect(parsed.materials[0].unlit).toBe(false);
       expect(parsed.materials[0].clearcoat).toBeCloseTo(0.85, 4);
       expect(parsed.materials[0].clearcoatRoughness).toBeCloseTo(0.07, 4);
+      expect(parsed.materials[0].sheenColor[0]).toBeCloseTo(0.85, 4);
+      expect(parsed.materials[0].sheenColor[1]).toBeCloseTo(0.35, 4);
+      expect(parsed.materials[0].sheenColor[2]).toBeCloseTo(0.9, 4);
+      expect(parsed.materials[0].sheenRoughness).toBeCloseTo(0.38, 4);
+      expect(parsed.materials[0].specularFactor).toBeCloseTo(0.62, 4);
+      expect(parsed.materials[0].specularColor[0]).toBeCloseTo(1.0, 4);
+      expect(parsed.materials[0].specularColor[1]).toBeCloseTo(0.55, 4);
+      expect(parsed.materials[0].specularColor[2]).toBeCloseTo(0.25, 4);
 
       expect(parsed.materials[1].emissiveStrength).toBeCloseTo(1.0, 4);
       expect(parsed.materials[1].ior).toBeCloseTo(0.0, 4);
       expect(parsed.materials[1].unlit).toBe(true);
       expect(parsed.materials[1].clearcoat).toBeCloseTo(0.0, 4);
+      expect(parsed.materials[1].specularFactor).toBeCloseTo(1.0, 4);
+      expect(parsed.materials[1].specularColor).toEqual([1, 1, 1]);
 
       expect(parsed.materials[2].emissiveStrength).toBeCloseTo(1.0, 4);
       expect(parsed.materials[2].ior).toBeCloseTo(1.5, 4);
       expect(parsed.materials[2].unlit).toBe(false);
       expect(parsed.materials[2].clearcoat).toBeCloseTo(0.0, 4);
+      expect(parsed.materials[2].specularFactor).toBeCloseTo(1.0, 4);
+      expect(parsed.materials[2].specularColor).toEqual([1, 1, 1]);
     } finally {
       world.dispose();
     }
   });
 
-  it('embeds multi-scatter GGX, Charlie sheen, dielectricF0FromIor, clearcoat BRDF/IBL, and unlit bypass across all WebGPU PBR shaders', () => {
+  it('embeds multi-scatter GGX, Charlie sheen, KHR specular F90, dielectricF0FromIor, clearcoat BRDF/IBL, and unlit bypass across all WebGPU PBR shaders', () => {
     for (const src of [PBR_UNTEXTURED_WGSL, PBR_WGSL, PBR_SKINNED_WGSL]) {
       expect(src).toContain('extParams: vec4<f32>');
       expect(src).toContain('sheenParams: vec4<f32>');
+      expect(src).toContain('specularParams: vec4<f32>');
+      expect(src).toContain('fn fresnelSchlickF90(');
       expect(src).toContain('fn ggxMultiscatterComp(');
       expect(src).toContain('fn evaluateSheenBRDF(');
       expect(src).toContain('fn charlieSheenAlbedo(');

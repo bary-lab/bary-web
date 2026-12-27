@@ -156,6 +156,10 @@ pub struct ParsedMaterial {
     pub sheen_color: [f32; 3],
     /// `KHR_materials_sheen` microfiber roughness (`0.0..=1.0`, default `0.0`).
     pub sheen_roughness: f32,
+    /// `KHR_materials_specular` dielectric specular intensity multiplier (`0.0..=1.0`, default `1.0`).
+    pub specular_factor: f32,
+    /// `KHR_materials_specular` dielectric specular RGB tint (`>= 0.0`, default `[1, 1, 1]`).
+    pub specular_color: [f32; 3],
     pub alpha_mode: u8,
     pub alpha_cutoff: f32,
     pub double_sided: bool,
@@ -1710,6 +1714,24 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
                 .filter(|v| v.is_finite())
                 .map(|v| v.clamp(0.0, 1.0))
                 .unwrap_or(0.0);
+            let spec_ext = mat_exts.and_then(|e| e.get("KHR_materials_specular"));
+            let specular_factor = spec_ext
+                .and_then(|k| k.get("specularFactor"))
+                .and_then(Json::as_f32)
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(0.0, 1.0))
+                .unwrap_or(1.0);
+            let specular_color = spec_ext
+                .and_then(|k| k.get("specularColorFactor"))
+                .and_then(Json::as_arr)
+                .map(|a| {
+                    [
+                        a.first().and_then(Json::as_f32).filter(|v| v.is_finite()).unwrap_or(1.0).max(0.0),
+                        a.get(1).and_then(Json::as_f32).filter(|v| v.is_finite()).unwrap_or(1.0).max(0.0),
+                        a.get(2).and_then(Json::as_f32).filter(|v| v.is_finite()).unwrap_or(1.0).max(0.0),
+                    ]
+                })
+                .unwrap_or([1.0, 1.0, 1.0]);
 
             let alpha_mode = match mat.get("alphaMode").and_then(Json::as_str).unwrap_or("OPAQUE") {
                 "MASK" => ALPHA_MASK,
@@ -1753,6 +1775,8 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
                 clearcoat_roughness,
                 sheen_color,
                 sheen_roughness,
+                specular_factor,
+                specular_color,
                 alpha_mode,
                 alpha_cutoff,
                 double_sided,
@@ -3271,5 +3295,28 @@ mod tests {
         assert!((parsed.materials[0].sheen_color[1] - 0.72).abs() < 1e-4);
         assert!((parsed.materials[0].sheen_color[2] - 0.96).abs() < 1e-4);
         assert!((parsed.materials[0].sheen_roughness - 0.48).abs() < 1e-4);
+    }
+
+    #[test]
+    fn parses_khr_materials_specular() {
+        let json = r#"{
+          "asset": { "version": "2.0" },
+          "extensionsUsed": ["KHR_materials_specular"],
+          "materials": [
+            {
+              "name": "TintedDielectric",
+              "pbrMetallicRoughness": { "baseColorFactor": [0.4, 0.4, 0.4, 1.0], "roughnessFactor": 0.25 },
+              "extensions": {
+                "KHR_materials_specular": { "specularFactor": 0.65, "specularColorFactor": [1.0, 0.45, 0.2] }
+              }
+            }
+          ]
+        }"#;
+        let glb = build_test_glb(json, &[]);
+        let parsed = parse_glb(&glb).expect("KHR_materials_specular GLB must parse");
+        assert!((parsed.materials[0].specular_factor - 0.65).abs() < 1e-4);
+        assert!((parsed.materials[0].specular_color[0] - 1.0).abs() < 1e-4);
+        assert!((parsed.materials[0].specular_color[1] - 0.45).abs() < 1e-4);
+        assert!((parsed.materials[0].specular_color[2] - 0.2).abs() < 1e-4);
     }
 }

@@ -250,12 +250,13 @@ ${SCENE_UNIFORMS_WGSL}
 ${TONE_MAP_WGSL}
 
 struct MaterialGPU {
-  baseColor: vec4<f32>,   // r, g, b, alpha
-  pbrParams: vec4<f32>,   // x: metallic, y: roughness, z: texFlags (bit 5 = KHR_materials_unlit), w: normalScale
-  emissive: vec4<f32>,    // rgb: emissive factor, w: aoStrength
-  extra: vec4<f32>,       // x: alphaCutoff, y: occTexCoord, z: doubleSided, w: alphaMode
-  extParams: vec4<f32>,   // x: ior (KHR_materials_ior), y: emissiveStrength, z: clearcoat, w: clearcoatRoughness
-  sheenParams: vec4<f32>, // rgb: linear sheenColor (KHR_materials_sheen), w: sheenRoughness
+  baseColor: vec4<f32>,      // r, g, b, alpha
+  pbrParams: vec4<f32>,      // x: metallic, y: roughness, z: texFlags (bit 5 = KHR_materials_unlit), w: normalScale
+  emissive: vec4<f32>,       // rgb: emissive factor, w: aoStrength
+  extra: vec4<f32>,          // x: alphaCutoff, y: occTexCoord, z: doubleSided, w: alphaMode
+  extParams: vec4<f32>,      // x: ior (KHR_materials_ior), y: emissiveStrength, z: clearcoat, w: clearcoatRoughness
+  sheenParams: vec4<f32>,    // rgb: linear sheenColor (KHR_materials_sheen), w: sheenRoughness
+  specularParams: vec4<f32>, // rgb: linear specularColor (KHR_materials_specular), w: specularFactor
 };
 
 struct PointLightGPU {
@@ -341,6 +342,12 @@ fn fresnelSchlick(cosTheta: f32, F0: vec3<f32>) -> vec3<f32> {
   return F0 + (vec3<f32>(1.0) - F0) * (x2 * x2 * x);
 }
 
+fn fresnelSchlickF90(cosTheta: f32, F0: vec3<f32>, F90: vec3<f32>) -> vec3<f32> {
+  let x = clamp(1.0 - cosTheta, 0.0, 1.0);
+  let x2 = x * x;
+  return F0 + (F90 - F0) * (x2 * x2 * x);
+}
+
 fn fresnelSchlickRoughness(cosTheta: f32, F0: vec3<f32>, roughness: f32) -> vec3<f32> {
   let x = clamp(1.0 - cosTheta, 0.0, 1.0);
   let x2 = x * x;
@@ -408,6 +415,7 @@ fn evaluateBRDF(
   metallic: f32,
   roughness: f32,
   F0: vec3<f32>,
+  F90: vec3<f32>,
   msComp: vec3<f32>
 ) -> vec3<f32> {
   let NdotL = max(dot(N, L), 0.0);
@@ -418,7 +426,7 @@ fn evaluateBRDF(
   let NdotV = max(dot(N, V), 0.001);
   let D = distributionGGX(N, H, roughness);
   let G = geometrySmith(N, V, L, roughness);
-  let F = fresnelSchlick(max(dot(H, V), 0.0), F0);
+  let F = fresnelSchlickF90(max(dot(H, V), 0.0), F0, F90);
 
   let specular = ((D * G * F) / max(4.0 * NdotV * NdotL, 1e-5)) * msComp;
   let kD = (vec3<f32>(1.0) - F) * (1.0 - metallic);
@@ -518,6 +526,8 @@ fn shadePBR_HDR(
   ccRoughIn: f32,
   sheenColorIn: vec3<f32>,
   sheenRoughIn: f32,
+  specColorIn: vec3<f32>,
+  specFactorIn: f32,
   isUnlit: bool,
   softShadows: bool
 ) -> vec4<f32> {
@@ -560,7 +570,11 @@ fn shadePBR_HDR(
 
   let V = safeNormalize3(scene.cameraPos.xyz - worldPos, vec3<f32>(0.0, 0.0, 1.0));
   let NdotV = max(dot(N, V), 0.001);
-  let F0 = mix(vec3<f32>(dielectricF0FromIor(ior)), albedo, metallic);
+  // Khronos KHR_materials_ior + KHR_materials_specular exact dielectric F0 & F90
+  let specFactor = clamp(specFactorIn, 0.0, 1.0);
+  let dielectricF0 = min(vec3<f32>(dielectricF0FromIor(ior)) * max(specColorIn, vec3<f32>(0.0)), vec3<f32>(1.0)) * specFactor;
+  let F0 = mix(dielectricF0, albedo, metallic);
+  let F90 = mix(vec3<f32>(specFactor), vec3<f32>(1.0), metallic);
   let clearcoat = clamp(clearcoatIn, 0.0, 1.0);
   let ccRough = clamp(ccRoughIn, 0.03, 1.0);
   let ccFresnelV = fresnelSchlick(NdotV, vec3<f32>(0.04)).x;
@@ -585,7 +599,7 @@ fn shadePBR_HDR(
   let NdotL = max(dot(N, Ldir), 0.0);
   let shadowCoord = computeNormalBiasedShadowCoord(worldPos, N, Ldir);
   let shadow = select(sampleShadowPCF4(shadowCoord, NdotL), sampleShadowVogel12(shadowCoord, NdotL, fragXY), softShadows);
-  let dirBase = evaluateBRDF(N, V, Ldir, scene.dirLightColor.rgb, albedo, metallic, roughness, F0, msComp) * sheenScale
+  let dirBase = evaluateBRDF(N, V, Ldir, scene.dirLightColor.rgb, albedo, metallic, roughness, F0, F90, msComp) * sheenScale
               + evaluateSheenBRDF(N, V, Ldir, scene.dirLightColor.rgb, sheenColor, sheenRough);
   var Lo = (dirBase * coatAtten + evaluateClearcoatBRDF(N, V, Ldir, scene.dirLightColor.rgb, clearcoat, ccRough)) * shadow;
 
@@ -612,15 +626,15 @@ fn shadePBR_HDR(
       }
       if (atten > 1e-5) {
         let rad = pl.colorInt.rgb * (pl.colorInt.w * atten);
-        let ptBase = evaluateBRDF(N, V, L, rad, albedo, metallic, roughness, F0, msComp) * sheenScale
+        let ptBase = evaluateBRDF(N, V, L, rad, albedo, metallic, roughness, F0, F90, msComp) * sheenScale
                    + evaluateSheenBRDF(N, V, L, rad, sheenColor, sheenRough);
         Lo = Lo + ptBase * coatAtten + evaluateClearcoatBRDF(N, V, L, rad, clearcoat, ccRough);
       }
     }
   }
 
-  // 3. Fdez-Aguera (2019) Multi-Scattering Split-Sum PMREM Cubemap IBL (+ Sheen + Clearcoat lobes)
-  let FssEss = F0 * brdf.x + vec3<f32>(brdf.y);
+  // 3. Fdez-Aguera (2019) Multi-Scattering Split-Sum PMREM Cubemap IBL (+ Sheen + Clearcoat + Specular F90)
+  let FssEss = F0 * brdf.x + F90 * brdf.y;
   let Favg = F0 + (vec3<f32>(1.0) - F0) * (1.0 / 21.0);
   let Fms = FssEss * Favg / max(vec3<f32>(1.0) - Favg * Ems, vec3<f32>(0.01));
   let FmsEms = Fms * Ems;
@@ -735,6 +749,8 @@ fn fs_main(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @location
     mat.extParams.w,
     mat.sheenParams.rgb,
     mat.sheenParams.w,
+    mat.specularParams.rgb,
+    mat.specularParams.w,
     isUnlit,
     false
   );
@@ -766,7 +782,10 @@ fn fs_main_sdr(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @loca
   let albedo = mat.baseColor.rgb;
   let metallic = clamp(mat.pbrParams.x, 0.0, 1.0);
   let roughness = clamp(mat.pbrParams.y, 0.04, 1.0);
-  let F0 = mix(vec3<f32>(dielectricF0FromIor(mat.extParams.x)), albedo, metallic);
+  let specFactor = clamp(mat.specularParams.w, 0.0, 1.0);
+  let dielectricF0 = min(vec3<f32>(dielectricF0FromIor(mat.extParams.x)) * max(mat.specularParams.rgb, vec3<f32>(0.0)), vec3<f32>(1.0)) * specFactor;
+  let F0 = mix(dielectricF0, albedo, metallic);
+  let F90 = mix(vec3<f32>(specFactor), vec3<f32>(1.0), metallic);
   let clearcoat = clamp(mat.extParams.z, 0.0, 1.0);
   let ccRough = clamp(mat.extParams.w, 0.03, 1.0);
   let ccFresnelV = fresnelSchlick(NdotV, vec3<f32>(0.04)).x;
@@ -783,7 +802,7 @@ fn fs_main_sdr(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @loca
   let NdotL = max(dot(N, Ldir), 0.0);
   let shadowCoord = computeNormalBiasedShadowCoord(in.worldPos, N, Ldir);
   let shadow = sampleShadowPCF4(shadowCoord, NdotL);
-  let dirBase = evaluateBRDF(N, V, Ldir, scene.dirLightColor.rgb, albedo, metallic, roughness, F0, msComp) * sheenScale
+  let dirBase = evaluateBRDF(N, V, Ldir, scene.dirLightColor.rgb, albedo, metallic, roughness, F0, F90, msComp) * sheenScale
               + evaluateSheenBRDF(N, V, Ldir, scene.dirLightColor.rgb, sheenColor, sheenRough);
   var Lo = (dirBase * coatAtten + evaluateClearcoatBRDF(N, V, Ldir, scene.dirLightColor.rgb, clearcoat, ccRough)) * shadow;
 
@@ -809,7 +828,7 @@ fn fs_main_sdr(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @loca
       }
       if (atten > 1e-5) {
         let rad = pl.colorInt.rgb * (pl.colorInt.w * atten);
-        let ptBase = evaluateBRDF(N, V, L, rad, albedo, metallic, roughness, F0, msComp) * sheenScale
+        let ptBase = evaluateBRDF(N, V, L, rad, albedo, metallic, roughness, F0, F90, msComp) * sheenScale
                    + evaluateSheenBRDF(N, V, L, rad, sheenColor, sheenRough);
         Lo = Lo + ptBase * coatAtten + evaluateClearcoatBRDF(N, V, L, rad, clearcoat, ccRough);
       }
@@ -819,7 +838,7 @@ fn fs_main_sdr(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @loca
   let R = reflect(-V, N);
   let hemiDiff = mix(scene.hemiGround.rgb, scene.hemiSky.rgb, N.y * 0.5 + 0.5) * scene.hemiSky.w;
   let hemiSpec = mix(scene.hemiGround.rgb * 1.4, scene.skyHorizon.rgb * 1.8, clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
-  let F = fresnelSchlickRoughness(NdotV, F0, roughness);
+  let F = fresnelSchlickF90(NdotV, F0, F90 * vec3<f32>(1.0 - roughness * 0.5));
   let ccEnv = select(vec3<f32>(0.0), hemiSpec * (clearcoat * ccFresnelV * (1.0 - ccRough * 0.72)), clearcoat > 0.001);
   let sheenEnv = select(vec3<f32>(0.0), hemiSpec * sheenColor * sheenAlbedoV, maxSheen > 0.001);
   let ambient = ((((1.0 - metallic) * albedo * hemiDiff + F * msComp * hemiSpec * (1.0 - roughness * 0.72)) * sheenScale + sheenEnv) * coatAtten + ccEnv) * mat.emissive.w;
@@ -908,6 +927,8 @@ fn evalTexturedHDR(in: VertexOut, isFront: bool, softShadows: bool) -> vec4<f32>
     mat.extParams.w,
     mat.sheenParams.rgb,
     mat.sheenParams.w,
+    mat.specularParams.rgb,
+    mat.specularParams.w,
     isUnlit,
     softShadows
   );

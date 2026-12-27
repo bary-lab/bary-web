@@ -989,6 +989,11 @@ export interface MeshPhysicalMaterialParameters extends MeshStandardMaterialPara
   thickness?: number;
   clearcoat?: number;
   clearcoatRoughness?: number;
+  sheen?: number;
+  sheenColor?: number | string | Color;
+  sheenRoughness?: number;
+  specularIntensity?: number;
+  specularColor?: number | string | Color;
   attenuationDistance?: number;
   attenuationColor?: number | string | Color;
 }
@@ -999,6 +1004,11 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
   thickness: number;
   clearcoat: number;
   clearcoatRoughness: number;
+  sheen: number;
+  readonly sheenColor: Color;
+  sheenRoughness: number;
+  specularIntensity: number;
+  readonly specularColor: Color;
   attenuationDistance: number;
   readonly attenuationColor: Color;
 
@@ -1009,6 +1019,11 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
     this.thickness = Math.max(0, params.thickness ?? 0.0);
     this.clearcoat = Math.max(0, Math.min(1, params.clearcoat ?? 0.0));
     this.clearcoatRoughness = Math.max(0, Math.min(1, params.clearcoatRoughness ?? 0.0));
+    this.sheen = Math.max(0, Math.min(1, params.sheen ?? 0.0));
+    this.sheenColor = new Color(params.sheenColor ?? 0x000000);
+    this.sheenRoughness = Math.max(0, Math.min(1, params.sheenRoughness ?? 1.0));
+    this.specularIntensity = Math.max(0, Math.min(1, params.specularIntensity ?? 1.0));
+    this.specularColor = new Color(params.specularColor ?? 0xffffff);
     this.attenuationDistance = params.attenuationDistance ?? Infinity;
     this.attenuationColor = new Color(params.attenuationColor ?? 0xffffff);
   }
@@ -1028,11 +1043,18 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
   }
 
   override toBaryDescriptor(tintColor?: Color) {
+    const s = this.sheen;
     return {
       ...super.toBaryDescriptor(tintColor),
       ior: this.ior,
       clearcoat: this.clearcoat,
       clearcoatRoughness: this.clearcoatRoughness,
+      sheenColor: s > 0
+        ? ([this.sheenColor.r * s, this.sheenColor.g * s, this.sheenColor.b * s] as [number, number, number])
+        : ([0, 0, 0] as [number, number, number]),
+      sheenRoughness: this.sheenRoughness,
+      specularFactor: this.specularIntensity,
+      specularColor: [this.specularColor.r, this.specularColor.g, this.specularColor.b] as [number, number, number],
     };
   }
 }
