@@ -295,6 +295,69 @@ describe('bary v2.2.0 — BarySceneIR v1, verify-3d, HTML exporter & MCP server'
       const syncResult = exportSceneToHTML(ir);
       expect(syncResult.rawBytes).toBe(exported.rawBytes);
     });
+
+    it('embeds Cook-Torrance GGX, Blender 5.3.1 AgX Punchy, multi-light (point/spot) & KHR PBR shaders within compact budget', async () => {
+      const ir = generateDemoSceneIR('clean');
+      ir.lights.push(
+        {
+          id: 'pt_accent',
+          name: 'Accent Point',
+          kind: 'point',
+          color: [1.0, 0.72, 0.35],
+          intensity: 4.5,
+          position: [1.5, 2.2, 1.5],
+          range: 12,
+        },
+        {
+          id: 'spot_hero',
+          name: 'Hero Spot',
+          kind: 'spot',
+          color: [0.4, 0.85, 1.0],
+          intensity: 6.0,
+          position: [-1.8, 3.0, 1.2],
+          direction: [0.4, -0.8, -0.4],
+          range: 18,
+          innerConeDeg: 18,
+          outerConeDeg: 34,
+        },
+      );
+      ir.materials.push(
+        {
+          id: 'mat_glass_coat',
+          name: 'Crystal Coated Glass',
+          baseColor: [0.92, 0.97, 1.0, 1.0],
+          metallic: 0.0,
+          roughness: 0.08,
+          ior: 1.52,
+          transmission: 0.9,
+          clearcoat: 0.85,
+          clearcoatRoughness: 0.05,
+          doubleSided: true,
+        },
+        {
+          id: 'mat_velvet_hud',
+          name: 'Velvet Trim',
+          baseColor: [0.65, 0.08, 0.14, 1.0],
+          metallic: 0.0,
+          roughness: 0.82,
+          sheenColor: [0.95, 0.55, 0.6],
+          sheenRoughness: 0.32,
+          alphaMode: 'mask',
+          alphaCutoff: 0.5,
+        },
+      );
+
+      const res = await exportSceneToHTMLWithMetrics(ir);
+      expect(res.html).toContain('WebGPU GGX·AgX');
+      expect(res.html).toContain('fn agxPunchy(');
+      expect(res.html).toContain('fn lin2srgb(');
+      expect(res.html).toContain('fn evalPbr(');
+      expect(res.html).toContain('lights: array<Lgt, 8>');
+      expect(res.html).toContain('refract(-V, N, eta)');
+      expect(res.html).not.toContain('specPow');
+      expect(res.rawBytes).toBeLessThan(40_000);
+      expect(res.gzipBytes).toBeLessThan(15_000);
+    });
   });
 
   describe('Zero-dependency MCP JSON-RPC 2.0 server & stdio round-trip', () => {

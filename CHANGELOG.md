@@ -2,6 +2,15 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.16] - 2026-12-28
+
+### Upgraded — Standalone Zero-CDN HTML Viewer Cinema Upgrade (`Cook-Torrance GGX` + `AgX Punchy` + Multi-Light + Full KHR PBR)
+- **Physical WebGPU PBR Pipeline in Single-File HTML Exporter (`packages/engine/src/export/htmlExporter.ts`)**:
+  - Replaced legacy Blinn-Phong (`specPow`) + ACES + `pow(1/2.2)` single-directional shader with **Cook-Torrance GGX PBR + Multi-Scatter GGX** energy compensation, **exact Blender 5.3.1 25-Stop AgX Punchy + IEC 61966-2-1 sRGB** tone mapping, and an analytical studio softbox dome IBL (`envDome`).
+  - Added **multi-light shading** supporting the primary directional key light plus up to **8 local `point` and `spot` lights** with Khronos smooth inverse-square distance attenuation and spotlight cone falloff (`innerConeDeg`/`outerConeDeg`).
+  - Added full standalone Khronos material support: `KHR_materials_unlit`, `KHR_materials_clearcoat` dual-lobe with base attenuation, `KHR_materials_sheen` (Charlie microfiber), `KHR_materials_specular` + `KHR_materials_ior`, `KHR_materials_transmission` (Snell `refract` glass pass with separate alpha-blended pipeline & Fresnel edge alpha), `alphaMode: 'mask'` (`discard`), and `doubleSided` normal flipping.
+  - Upgraded the **Canvas3D fallback** with exact IEC sRGB, AgX tone mapping, `unlit`, `alphaMode: 'mask'`, `doubleSided`, transmission transparency, and multi-light point/spot shading — **0 B WASM growth** while keeping exported single-file HTML comfortably `< 40 KB` raw (`< 15 KB` gzip).
+
 ## [2.4.15] - 2026-12-28
 
 ### Added — Official 15th-Patch Release: `KHR_materials_transmission` (Snell-Refracted PMREM Glass IBL) + Cumulative `v2.4.11 → v2.4.15` Milestone
