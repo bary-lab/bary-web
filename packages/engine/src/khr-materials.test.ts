@@ -109,7 +109,7 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
     });
 
     const data = table.dataView();
-    expect(MATERIAL_FLOATS).toBe(20);
+    expect(MATERIAL_FLOATS).toBe(24);
     expect(data[id * MATERIAL_FLOATS + 14]).toBe(1.0); // doubleSided preserved at offset 14
     expect(data[id * MATERIAL_FLOATS + 16]).toBeCloseTo(2.1, 5);
     expect(data[id * MATERIAL_FLOATS + 17]).toBeCloseTo(9.5, 5);
@@ -118,10 +118,19 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
     expect(table.emissiveStrengthOf(id)).toBeCloseTo(9.5, 5);
     expect(table.isUnlit(id)).toBe(true);
 
-    table.update(id, { ior: 0.0, emissiveStrength: 2.0, unlit: false });
+    table.update(id, {
+      ior: 0.0,
+      emissiveStrength: 2.0,
+      unlit: false,
+      sheenColor: [0.85, 0.6, 0.95],
+      sheenRoughness: 0.42,
+    });
     expect(table.iorOf(id)).toBe(0.0);
     expect(table.emissiveStrengthOf(id)).toBeCloseTo(2.0, 5);
     expect(table.isUnlit(id)).toBe(false);
+    expect(table.sheenColorOf(id)[0]).toBeCloseTo(0.85, 5);
+    expect(table.sheenColorOf(id)[2]).toBeCloseTo(0.95, 5);
+    expect(table.sheenRoughnessOf(id)).toBeCloseTo(0.42, 5);
   });
 
   it('forwards MeshPhysicalMaterial.ior and MeshBasicMaterial unlit in bary/three compat layer', () => {
@@ -170,9 +179,14 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
     }
   });
 
-  it('embeds dielectricF0FromIor, clearcoat BRDF/IBL, extParams, and unlit bypass across all WebGPU PBR shaders', () => {
+  it('embeds multi-scatter GGX, Charlie sheen, dielectricF0FromIor, clearcoat BRDF/IBL, and unlit bypass across all WebGPU PBR shaders', () => {
     for (const src of [PBR_UNTEXTURED_WGSL, PBR_WGSL, PBR_SKINNED_WGSL]) {
       expect(src).toContain('extParams: vec4<f32>');
+      expect(src).toContain('sheenParams: vec4<f32>');
+      expect(src).toContain('fn ggxMultiscatterComp(');
+      expect(src).toContain('fn evaluateSheenBRDF(');
+      expect(src).toContain('fn charlieSheenAlbedo(');
+      expect(src).toContain('let FmsEms = Fms * Ems;');
       expect(src).toContain('fn dielectricF0FromIor(ior: f32) -> f32');
       expect(src).toContain('fn evaluateClearcoatBRDF');
       expect(src).toContain('coatAtten');

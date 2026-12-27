@@ -499,6 +499,8 @@ export async function loadGLBAssetIntoScene(
       unlit: m.unlit,
       clearcoat: m.clearcoat,
       clearcoatRoughness: m.clearcoatRoughness,
+      sheenColor: m.sheenColor,
+      sheenRoughness: m.sheenRoughness,
       aoStrength: m.occlusionStrength,
       alphaMode: m.alphaMode,
       alphaCutoff: m.alphaCutoff,

@@ -1,7 +1,7 @@
 import type { ColorRGB, ColorRGBA } from '../math/types.js';
 import { ALPHA_BLEND, ALPHA_MASK, ALPHA_OPAQUE } from '../wasm/kernel.js';
 
-export const MATERIAL_FLOATS = 20; // 80 bytes = 5 x vec4f (16-byte WGSL aligned)
+export const MATERIAL_FLOATS = 24; // 96 bytes = 6 x vec4f (16-byte WGSL aligned)
 export const MATERIAL_STRIDE_BYTES = MATERIAL_FLOATS * 4;
 export const MAX_MATERIALS = 4096;
 
@@ -51,6 +51,10 @@ export interface PBRMaterialDescriptor {
   clearcoat?: number;
   /** `KHR_materials_clearcoat` clearcoat roughness (`0..1`, default `0.04`). */
   clearcoatRoughness?: number;
+  /** `KHR_materials_sheen` linear microfiber sheen color (`[0, 0, 0]` = disabled). */
+  sheenColor?: ColorRGB;
+  /** `KHR_materials_sheen` microfiber roughness (`0..1`, default `0.5`). */
+  sheenRoughness?: number;
   normalScale?: number;
   aoStrength?: number;
   /** `'opaque' | 'mask' | 'blend'` or numeric `0 = OPAQUE, 1 = MASK, 2 = BLEND`. */
@@ -161,6 +165,16 @@ export class MaterialTable {
         ? Math.min(1.0, Math.max(0.03, desc.clearcoatRoughness))
         : 0.04;
     }
+    if (desc.sheenColor) {
+      this.buffer[o + 20] = Math.min(1.0, Math.max(0.0, desc.sheenColor[0]));
+      this.buffer[o + 21] = Math.min(1.0, Math.max(0.0, desc.sheenColor[1]));
+      this.buffer[o + 22] = Math.min(1.0, Math.max(0.0, desc.sheenColor[2]));
+    }
+    if (desc.sheenRoughness !== undefined) {
+      this.buffer[o + 23] = Number.isFinite(desc.sheenRoughness)
+        ? Math.min(1.0, Math.max(0.0, desc.sheenRoughness))
+        : 0.5;
+    }
     if (desc.textureGroupId !== undefined) this.textureGroups[id] = desc.textureGroupId >>> 0;
     this.dirty = true;
   }
@@ -205,6 +219,16 @@ export class MaterialTable {
     return id >= 0 && id < this.count ? this.buffer[id * MATERIAL_FLOATS + 19] : 0.04;
   }
 
+  sheenColorOf(id: number): ColorRGB {
+    if (id < 0 || id >= this.count) return [0, 0, 0];
+    const o = id * MATERIAL_FLOATS + 20;
+    return [this.buffer[o], this.buffer[o + 1], this.buffer[o + 2]];
+  }
+
+  sheenRoughnessOf(id: number): number {
+    return id >= 0 && id < this.count ? this.buffer[id * MATERIAL_FLOATS + 23] : 0.5;
+  }
+
   private write(id: number, desc: PBRMaterialDescriptor): void {
     const o = id * MATERIAL_FLOATS;
     const bc = desc.baseColor ?? [1, 1, 1, 1];
@@ -243,6 +267,14 @@ export class MaterialTable {
       desc.clearcoatRoughness !== undefined && Number.isFinite(desc.clearcoatRoughness)
         ? Math.min(1.0, Math.max(0.03, desc.clearcoatRoughness))
         : 0.04;
+    const sc = desc.sheenColor ?? [0, 0, 0];
+    this.buffer[o + 20] = Math.min(1.0, Math.max(0.0, sc[0]));
+    this.buffer[o + 21] = Math.min(1.0, Math.max(0.0, sc[1]));
+    this.buffer[o + 22] = Math.min(1.0, Math.max(0.0, sc[2]));
+    this.buffer[o + 23] =
+      desc.sheenRoughness !== undefined && Number.isFinite(desc.sheenRoughness)
+        ? Math.min(1.0, Math.max(0.0, desc.sheenRoughness))
+        : 0.5;
 
     this.textureGroups[id] = (desc.textureGroupId ?? 0) >>> 0;
     this.alphaModes[id] = alphaMode;

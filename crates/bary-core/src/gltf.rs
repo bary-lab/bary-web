@@ -152,6 +152,10 @@ pub struct ParsedMaterial {
     pub clearcoat: f32,
     /// `KHR_materials_clearcoat` clearcoat layer roughness (`0.0..=1.0`, default `0.0`).
     pub clearcoat_roughness: f32,
+    /// `KHR_materials_sheen` linear microfiber sheen color (`[0,0,0]` = disabled).
+    pub sheen_color: [f32; 3],
+    /// `KHR_materials_sheen` microfiber roughness (`0.0..=1.0`, default `0.0`).
+    pub sheen_roughness: f32,
     pub alpha_mode: u8,
     pub alpha_cutoff: f32,
     pub double_sided: bool,
@@ -1688,6 +1692,24 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
                 .filter(|v| v.is_finite())
                 .map(|v| v.clamp(0.0, 1.0))
                 .unwrap_or(0.0);
+            let sheen_ext = mat_exts.and_then(|e| e.get("KHR_materials_sheen"));
+            let sheen_color = sheen_ext
+                .and_then(|k| k.get("sheenColorFactor"))
+                .and_then(Json::as_arr)
+                .map(|a| {
+                    [
+                        a.first().and_then(Json::as_f32).filter(|v| v.is_finite()).unwrap_or(0.0).clamp(0.0, 1.0),
+                        a.get(1).and_then(Json::as_f32).filter(|v| v.is_finite()).unwrap_or(0.0).clamp(0.0, 1.0),
+                        a.get(2).and_then(Json::as_f32).filter(|v| v.is_finite()).unwrap_or(0.0).clamp(0.0, 1.0),
+                    ]
+                })
+                .unwrap_or([0.0, 0.0, 0.0]);
+            let sheen_roughness = sheen_ext
+                .and_then(|k| k.get("sheenRoughnessFactor"))
+                .and_then(Json::as_f32)
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(0.0, 1.0))
+                .unwrap_or(0.0);
 
             let alpha_mode = match mat.get("alphaMode").and_then(Json::as_str).unwrap_or("OPAQUE") {
                 "MASK" => ALPHA_MASK,
@@ -1729,6 +1751,8 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
                 unlit,
                 clearcoat,
                 clearcoat_roughness,
+                sheen_color,
+                sheen_roughness,
                 alpha_mode,
                 alpha_cutoff,
                 double_sided,
@@ -3224,5 +3248,28 @@ mod tests {
         assert_eq!(parsed.nodes[1].light_index, 1);
         assert_eq!(parsed.nodes[2].light_index, 2);
         assert_eq!(parsed.nodes[3].light_index, -1); // out-of-bounds clamped safely to -1
+    }
+
+    #[test]
+    fn parses_khr_materials_sheen() {
+        let json = r#"{
+          "asset": { "version": "2.0" },
+          "extensionsUsed": ["KHR_materials_sheen"],
+          "materials": [
+            {
+              "name": "RoyalVelvet",
+              "pbrMetallicRoughness": { "baseColorFactor": [0.12, 0.03, 0.18, 1.0], "roughnessFactor": 0.82 },
+              "extensions": {
+                "KHR_materials_sheen": { "sheenColorFactor": [0.88, 0.72, 0.96], "sheenRoughnessFactor": 0.48 }
+              }
+            }
+          ]
+        }"#;
+        let glb = build_test_glb(json, &[]);
+        let parsed = parse_glb(&glb).expect("KHR_materials_sheen GLB must parse");
+        assert!((parsed.materials[0].sheen_color[0] - 0.88).abs() < 1e-4);
+        assert!((parsed.materials[0].sheen_color[1] - 0.72).abs() < 1e-4);
+        assert!((parsed.materials[0].sheen_color[2] - 0.96).abs() < 1e-4);
+        assert!((parsed.materials[0].sheen_roughness - 0.48).abs() < 1e-4);
     }
 }

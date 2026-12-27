@@ -2,6 +2,16 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.9] - 2026-12-27
+
+### Added & Fixed — Fdez-Agüera Multi-Scattering GGX Energy Compensation, `KHR_materials_sheen` (Charlie Microfiber) & Direct-SDR SpotLight Parity
+- **Fdez-Agüera (2019) / Turquin Multi-Scattering GGX Energy Compensation (`packages/engine/src/renderer/shaders.ts`)**:
+  - Upgraded Split-Sum PMREM IBL and direct-light GGX BRDF across all WebGPU PBR shaders to reuse the exact `brdfLut` single-scattering directional albedo `Ess = brdf.x + brdf.y` with zero extra texture fetches (`FmsEms = Fms * (1 - Ess)`), eliminating the ~40% dark-metal energy loss on rough gold, titanium, and copper surfaces (1:1 parity with `bary v2.5.9` and Blender Cycles).
+- **glTF 2.0 `KHR_materials_sheen` (`crates/bary-core/src/gltf.rs`, `crates/bary-wasm/src/lib.rs`, `scene/material.ts`, `renderer/shaders.ts`)**:
+  - Parsed `KHR_materials_sheen` (`sheenColorFactor`, `sheenRoughnessFactor`) in the Rust WASM glTF kernel, expanded `MaterialGPU` cleanly to `96 B` (`6 × vec4<f32>`, 16-byte aligned), and implemented the Estevez & Kulla (SIGGRAPH 2017) Charlie microfiber NDF + Neubelt visibility + directional-albedo energy conservation (`sheenScale`) across direct lights & PMREM IBL.
+- **Direct-SDR Fast-Path `SpotLight` Fix (`packages/engine/src/renderer/shaders.ts`)**:
+  - Fixed `PBR_UNTEXTURED_WGSL` `fs_main_sdr` omitting `KHR_lights_punctual` spot cone angular attenuation (`pl.spotParams.y > 0.5`).
+
 ## [2.4.8] - 2026-12-27
 
 ### Added & Optimized — Resolution-Independent Adaptive Cinema Bloom Pyramid (Karis + 13-Tap Jimenez) & Rust WASM Size Diet

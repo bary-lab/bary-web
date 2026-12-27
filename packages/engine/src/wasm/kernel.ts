@@ -218,6 +218,10 @@ export interface ParsedGlbMaterial {
   clearcoat: number;
   /** `KHR_materials_clearcoat` clearcoat roughness (`0..1`, default `0`). */
   clearcoatRoughness: number;
+  /** `KHR_materials_sheen` linear microfiber sheen color (`[0,0,0]` = disabled). */
+  sheenColor: ColorRGB;
+  /** `KHR_materials_sheen` microfiber roughness (`0..1`, default `0`). */
+  sheenRoughness: number;
   alphaMode: number;
   alphaCutoff: number;
   doubleSided: boolean;
@@ -837,11 +841,11 @@ export class WasmWorld {
       const matCount = this.exports.glb_material_count(glbPtr) >>> 0;
       const materials: ParsedGlbMaterial[] = [];
       const f32Out = this.scratchPtr;
-      const i32Out = this.scratchPtr + 64;
+      const i32Out = this.scratchPtr + 80;
       for (let i = 0; i < matCount; i++) {
         this.exports.glb_material_copy_f32(glbPtr, i, f32Out);
         this.exports.glb_material_copy_i32(glbPtr, i, i32Out);
-        const f = this.guard.sliceF32(f32Out, 16);
+        const f = this.guard.sliceF32(f32Out, 20);
         const im = this.guard.i32.subarray(i32Out >>> 2, (i32Out >>> 2) + 8);
         materials.push({
           baseColor: [f[0], f[1], f[2], f[3]],
@@ -855,6 +859,8 @@ export class WasmWorld {
           ior: f[13],
           clearcoat: f[14],
           clearcoatRoughness: f[15],
+          sheenColor: [f[16], f[17], f[18]],
+          sheenRoughness: f[19],
           baseColorImage: im[0],
           normalImage: im[1],
           metallicRoughnessImage: im[2],
