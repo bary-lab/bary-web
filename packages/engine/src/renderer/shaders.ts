@@ -9,6 +9,8 @@
  * 7. PBR_SKINNED_WGSL:      World-space 4-bone GPU-skinned full 5-texture glTF 2.0 PBR
  */
 
+import { TONE_MAP_WGSL_LIB } from './tonemap.js';
+
 export const CULL_WGSL = /* wgsl */ `
 struct CullUniforms {
   planes: array<vec4<f32>, 6>,
@@ -86,23 +88,16 @@ struct SceneUniforms {
   invViewProj: mat4x4<f32>,
   weather: vec4<f32>,        // x: wetness (0..1), y: nightGlow (0..1), z: exposure (for direct SDR), w: timeSec
   fogParams: vec4<f32>,      // rgb: fogColor, w: fogDensity
-  shadowParams: vec4<f32>,   // x: normalBias, y: texelScale, z: slopeBiasScale, w: pad
+  shadowParams: vec4<f32>,   // x: normalBias, y: texelScale, z: slopeBiasScale, w: toneMapMode (0=AgxPunchy,1=Agx,2=Aces,3=Neutral)
 };
 `;
 
 const TONE_MAP_WGSL = /* wgsl */ `
-fn acesFilmicInline(x: vec3<f32>) -> vec3<f32> {
-  let a = 2.51;
-  let b = 0.03;
-  let c = 2.43;
-  let d = 0.59;
-  let e = 0.14;
-  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
-}
+${TONE_MAP_WGSL_LIB}
 
 fn toSdrDisplay(hdr: vec3<f32>, alpha: f32) -> vec4<f32> {
-  let mapped = acesFilmicInline(hdr * scene.weather.z);
-  return vec4<f32>(pow(mapped, vec3<f32>(1.0 / 2.2)), alpha);
+  let mapped = applyToneMap(hdr * scene.weather.z, scene.shadowParams.w);
+  return vec4<f32>(linearToSrgb(mapped), alpha);
 }
 `;
 

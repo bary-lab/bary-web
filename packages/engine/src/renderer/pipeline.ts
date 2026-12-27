@@ -7,6 +7,7 @@ import { MATERIAL_STRIDE_BYTES, MaterialTable, MAX_MATERIALS } from '../scene/ma
 import { ALPHA_BLEND, CHUNK_SIZE, FLAG_ALIVE, FLAG_VISIBLE, type WasmWorld } from '../wasm/kernel.js';
 import { IBLResources } from './ibl.js';
 import { PostProcessor } from './postprocess.js';
+import { toneMapModeToId, type ToneMappingMode } from './tonemap.js';
 import {
   CULL_WGSL,
   PBR_SKINNED_WGSL,
@@ -116,6 +117,7 @@ export interface RendererOptions {
   skyHorizon?: ColorRGB;
   skyZenith?: ColorRGB;
   backdropMode?: 'sky' | 'studio';
+  toneMapping?: ToneMappingMode;
 }
 
 interface PipelineSet {
@@ -168,6 +170,7 @@ export class WebGPURenderer {
   skyHorizon: ColorRGB;
   skyZenith: ColorRGB;
   backdropMode: 'sky' | 'studio';
+  toneMapping: ToneMappingMode;
 
   private readonly gpuParticles = new Set<GPUParticleSystem>();
 
@@ -293,6 +296,7 @@ export class WebGPURenderer {
     this.skyHorizon = options.skyHorizon ? [...options.skyHorizon] : [0.16, 0.21, 0.29];
     this.skyZenith = options.skyZenith ? [...options.skyZenith] : [0.03, 0.05, 0.09];
     this.backdropMode = options.backdropMode ?? 'sky';
+    this.toneMapping = options.toneMapping ?? 'agx-punchy';
 
     this.ibl = new IBLResources(device);
     this.post = new PostProcessor(device, format, this.sampleCount);
@@ -611,6 +615,7 @@ export class WebGPURenderer {
       skyHorizon: [...this.skyHorizon],
       skyZenith: [...this.skyZenith],
       backdropMode: this.backdropMode,
+      toneMapping: this.toneMapping,
     };
   }
 
@@ -1164,7 +1169,7 @@ export class WebGPURenderer {
     su[84] = lights.directional.normalBias;
     su[85] = shadowTexelScale;
     su[86] = 1.85;
-    su[87] = 0.0;
+    su[87] = toneMapModeToId(this.toneMapping);
 
     this.device.queue.writeBuffer(this.sceneUniformBuffer, 0, su.buffer, su.byteOffset, su.byteLength);
     uploadedBytes += su.byteLength;
@@ -1547,6 +1552,7 @@ export class WebGPURenderer {
         invViewProj: camera.invViewProjMatrix,
         vignette: this.vignette,
         saturation: this.saturation,
+        toneMapping: this.toneMapping,
       });
     }
 

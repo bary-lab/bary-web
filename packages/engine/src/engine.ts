@@ -3,6 +3,7 @@ import { BaryWebGPUError } from './errors.js';
 import type { ColorRGB } from './math/types.js';
 import { WebGPURenderer, type RendererOptions } from './renderer/pipeline.js';
 import { sanitizeSurfaceDimensions, type SanitizedSurfaceSize } from './renderer/postprocess.js';
+import type { ToneMappingMode } from './renderer/tonemap.js';
 import type { CameraOptions } from './scene/camera.js';
 import { Scene } from './scene/scene.js';
 import { WasmWorld } from './wasm/kernel.js';
@@ -35,6 +36,7 @@ export interface EngineOptions extends WasmLoadOptions {
   skyHorizon?: ColorRGB;
   skyZenith?: ColorRGB;
   backdropMode?: 'sky' | 'studio';
+  toneMapping?: ToneMappingMode;
   powerPreference?: GPUPowerPreference;
   maxPixelRatio?: number;
   initialCapacity?: number;
@@ -473,6 +475,7 @@ export async function createEngine(options: EngineOptions): Promise<BaryEngine> 
     skyHorizon: options.skyHorizon,
     skyZenith: options.skyZenith,
     backdropMode: options.backdropMode,
+    toneMapping: options.toneMapping,
   });
 
   const world = new WasmWorld(wasmModule, options.initialCapacity ?? 1024);

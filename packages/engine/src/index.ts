@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.0';
+export const BARY_VERSION = '2.4.1';
 
 export {
   createEngine,
@@ -57,6 +57,18 @@ export {
   isSrgbTextureSemantic,
   type PBRTextureSemantic,
 } from './renderer/textures.js';
+export {
+  applyToneMapping,
+  linearToSrgb,
+  linearToSrgbChannel,
+  toneMapModeToId,
+  TONE_MAP_ID_AGX_PUNCHY,
+  TONE_MAP_ID_AGX,
+  TONE_MAP_ID_ACES,
+  TONE_MAP_ID_NEUTRAL,
+  TONE_MAP_WGSL_LIB,
+  type ToneMappingMode,
+} from './renderer/tonemap.js';
 export {
   sortTransparentDrawablesBackToFront,
   SHADOW_MAP_SIZE,

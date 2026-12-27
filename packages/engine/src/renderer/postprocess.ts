@@ -4,9 +4,11 @@
  * - Real-Time Screen-Space Reflections (SSR) for rain-slicked roads & glossy floors
  * - Volumetric Sun Shafts (Screen-Space Radial Crepuscular God Rays)
  * - Dual-Filter Multi-Mip HDR Bloom (bright threshold -> 4-level downsample -> additive tent upsample)
- * - ACES Filmic Tone Mapping + Color Grading + Subtle Vignette + sRGB output
+ * - Exact Blender 5.3.1 25-Stop AgX (Punchy/Base) / ACES Filmic / Neutral Tone Mapping + IEC sRGB output
  * - Zero-overhead Direct-SDR MSAA target support when all post-FX are disabled!
  */
+
+import { TONE_MAP_WGSL_LIB, toneMapModeToId, type ToneMappingMode } from './tonemap.js';
 
 const FULLSCREEN_VS = /* wgsl */ `
 struct VSOut {
@@ -278,10 +280,11 @@ fn fs_bloom_up(in: VSOut) -> @location(0) vec4<f32> {
 
 const COMPOSITE_WGSL = /* wgsl */ `
 ${FULLSCREEN_VS}
+${TONE_MAP_WGSL_LIB}
 
 struct CompositeParams {
   settings: vec4<f32>, // x: exposure, y: bloomIntensity, z: ssaoStrength, w: vignette
-  extras: vec4<f32>,   // x: atmosStrength, y: contrast, z: saturation, w: pad
+  extras: vec4<f32>,   // x: atmosStrength, y: contrast, z: saturation, w: toneMapMode (0=AgxPunchy,1=Agx,2=Aces,3=Neutral)
 };
 
 @group(0) @binding(0) var<uniform> u: CompositeParams;
@@ -290,15 +293,6 @@ struct CompositeParams {
 @group(0) @binding(3) var aoTex: texture_2d<f32>;
 @group(0) @binding(4) var atmosTex: texture_2d<f32>;
 @group(0) @binding(5) var linSamp: sampler;
-
-fn acesFilmic(x: vec3<f32>) -> vec3<f32> {
-  let a = 2.51;
-  let b = 0.03;
-  let c = 2.43;
-  let d = 0.59;
-  let e = 0.14;
-  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
-}
 
 @fragment
 fn fs_composite(in: VSOut) -> @location(0) vec4<f32> {
@@ -313,11 +307,11 @@ fn fs_composite(in: VSOut) -> @location(0) vec4<f32> {
   let vig = 1.0 - dot(d, d) * u.settings.w;
   col = col * max(vig, 0.70);
 
-  let mapped = acesFilmic(col * u.settings.x);
+  let mapped = applyToneMap(col * u.settings.x, u.extras.w);
   // Subtle cinematic saturation lift
   let luma = dot(mapped, vec3<f32>(0.2126, 0.7152, 0.0722));
   let graded = clamp(mix(vec3<f32>(luma), mapped, u.extras.z), vec3<f32>(0.0), vec3<f32>(1.0));
-  return vec4<f32>(pow(graded, vec3<f32>(1.0 / 2.2)), 1.0);
+  return vec4<f32>(linearToSrgb(graded), 1.0);
 }
 `;
 
@@ -377,6 +371,7 @@ export interface PostProcessConfig {
   invViewProj: Float32Array;
   vignette: number;
   saturation: number;
+  toneMapping?: ToneMappingMode;
 }
 
 export class PostProcessor {
@@ -820,7 +815,7 @@ export class PostProcessor {
       }
     }
 
-    // 4. Final ACES Filmic Tone Mapping + Color Grading Composite -> Swapchain
+    // 4. Final Blender AgX / ACES / Neutral Tone Mapping + IEC sRGB Composite -> Swapchain
     this.compositeData[0] = cfg.exposure;
     this.compositeData[1] = cfg.bloomEnabled ? cfg.bloomIntensity : 0.0;
     this.compositeData[2] = cfg.ssaoEnabled ? 1.0 : 0.0;
@@ -828,7 +823,7 @@ export class PostProcessor {
     this.compositeData[4] = runAtmos ? 1.0 : 0.0;
     this.compositeData[5] = 1.0;
     this.compositeData[6] = cfg.saturation;
-    this.compositeData[7] = 0.0;
+    this.compositeData[7] = toneMapModeToId(cfg.toneMapping);
     this.device.queue.writeBuffer(this.compositeUniformBuf, 0, this.compositeData);
 
     const pComp = encoder.beginRenderPass({

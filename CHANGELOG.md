@@ -2,6 +2,15 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.1] - 2026-12-27
+
+### Added — Blender 5.3.1 25-Stop AgX / AgX Punchy Tone Mapping & IEC sRGB Parity with `bary`
+- **Unified Tone Mapping Library (`packages/engine/src/renderer/tonemap.ts`)**:
+  - Implemented the exact 25-stop Blender 5.3.1 calibrated **AgX Punchy** (`0`), **AgX Base** (`1`), **ACES Filmic** (`2`), and **Neutral** (`3`) tone mappers + IEEE-754 finite radiance guards + exact **IEC 61966-2-1 sRGB** transfer function (replacing approximate `pow(x, 1/2.2)`), matching headless `bary` (`postprocess.wgsl` / `cpu_pathtrace.rs`) 1:1.
+  - Wired `toneMapping: 'agx-punchy' | 'agx' | 'aces' | 'neutral'` cleanly through zero-overhead padding slots (`SceneUniforms.shadowParams.w` for Direct SDR Fast-Path and `CompositeParams.extras.w` for HDR Cinema PostProcess) with `agx-punchy` as default.
+  - Exposed official Three.js tone mapping constants (`NoToneMapping`, `LinearToneMapping`, `ReinhardToneMapping`, `CineonToneMapping`, `ACESFilmicToneMapping`, `CustomToneMapping`, `AgXToneMapping`, `NeutralToneMapping`) in `bary/three` (`compat/three.ts`) synced automatically into `WebGPURenderer`.
+  - Added 7 unit tests in `packages/engine/src/tonemap.test.ts` verifying 25-stop monotonicity, achromatic balance (`< 1e-4`), HDR primary highlight desaturation, NaN/Inf resilience, IEC sRGB continuity, and WGSL embedding.
+
 ## [2.4.0] - 2026-12-25
 
 Public Release-Ready milestone — production-hardening the `bary/three` Three.js drop-in compatibility layer, locking 100% field-by-field `bary-studio` ↔ `bary` (`bary.scene.v1`) cross-repo interoperability, shipping the reproducible 5-stage 30-second Killer Demo CLI, adding GitHub Actions CI with automated WASM size gates, and publishing bilingual (`EN` / `zh-CN`) release documentation.

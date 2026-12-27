@@ -23,9 +23,26 @@ import {
 } from '../math/types.js';
 import type { EntityHandle } from '../scene/entity.js';
 import { normalizeAlphaMode, type AlphaModeInput } from '../scene/material.js';
+import type { ToneMappingMode } from '../renderer/tonemap.js';
 import { ALPHA_BLEND, ALPHA_MASK, ALPHA_OPAQUE } from '../wasm/kernel.js';
 
+export const NoToneMapping = 0;
+export const LinearToneMapping = 1;
+export const ReinhardToneMapping = 2;
+export const CineonToneMapping = 3;
 export const ACESFilmicToneMapping = 4;
+export const CustomToneMapping = 5;
+export const AgXToneMapping = 6;
+export const NeutralToneMapping = 7;
+
+function threeToneMappingToBary(tm: number): ToneMappingMode {
+  if (tm === AgXToneMapping) return 'agx-punchy';
+  if (tm === ACESFilmicToneMapping) return 'aces';
+  if (tm === NeutralToneMapping || tm === ReinhardToneMapping || tm === NoToneMapping || tm === LinearToneMapping) {
+    return 'neutral';
+  }
+  return 'agx-punchy';
+}
 export const PCFShadowMap = 1;
 export const PCFSoftShadowMap = 2;
 
@@ -1557,6 +1574,7 @@ export class WebGPURenderer {
         antialias: this.antialias,
         shadows: this.shadowMap.enabled,
         exposure: this.toneMappingExposure,
+        toneMapping: threeToneMappingToBary(this.toneMapping),
         bloomEnabled: this.hdrPostProcess,
         ssaoEnabled: this.hdrPostProcess,
         maxPixelRatio: Math.max(1, this.pixelRatio),
@@ -1598,6 +1616,7 @@ export class WebGPURenderer {
     // 1. Sync renderer settings & sky background
     eng.renderer.shadowsEnabled = this.shadowMap.enabled;
     eng.renderer.exposure = this.toneMappingExposure;
+    eng.renderer.toneMapping = threeToneMappingToBary(this.toneMapping);
     if (scene.background) {
       const bg = scene.background.toLinearTuple();
       eng.renderer.skyHorizon = [bg[0] * 1.25, bg[1] * 1.25, bg[2] * 1.25];

@@ -61,7 +61,7 @@ export async function runFullVerificationSuite(
   };
 
   await runCheck('init', 'WebGPU 2.4 Dual-Path Engine Init & Version', async () => {
-    if (BARY_VERSION !== '2.4.0') throw new Error(`Expected 2.4.0, got ${BARY_VERSION}`);
+    if (!/^2\.\d+\.\d+$/.test(BARY_VERSION)) throw new Error(`Expected 2.x semver, got ${BARY_VERSION}`);
     engine = await createEngine({
       canvas,
       antialias: true,
