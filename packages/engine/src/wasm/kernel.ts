@@ -131,6 +131,8 @@ export interface BaryWasmExports extends WebAssembly.Exports {
   glb_node_count(ptr: number): number;
   glb_node_copy_meta(ptr: number, idx: number, outI32Ptr: number, outF32Ptr: number): void;
   glb_node_world_det(ptr: number, idx: number): number;
+  glb_light_count(ptr: number): number;
+  glb_light_copy_f32(ptr: number, idx: number, outPtr: number): void;
   glb_animation_count(ptr: number): number;
   glb_animation_name_ptr(ptr: number, idx: number): number;
   glb_animation_name_len(ptr: number, idx: number): number;
@@ -219,11 +221,26 @@ export interface ParsedGlbImage {
   mimeType: string;
 }
 
+export interface ParsedGlbLight {
+  kind: 'directional' | 'point' | 'spot';
+  color: [number, number, number];
+  /** Raw Khronos `KHR_lights_punctual` photometric intensity (`lx` for directional, `cd` for point/spot). */
+  intensity: number;
+  /** Cutoff range (`0` = unbounded). */
+  range: number;
+  /** Spot inner cone half-angle in radians. */
+  innerConeAngle: number;
+  /** Spot outer cone half-angle in radians. */
+  outerConeAngle: number;
+}
+
 export interface ParsedGlbNode {
   parent: number;
   primitiveStart: number;
   primitiveCount: number;
   skinIndex: number;
+  /** Index into `ParsedGlbAsset.lights` via `KHR_lights_punctual`, or `-1`. */
+  lightIndex: number;
   translation: Vec3Tuple;
   rotation: QuatTuple;
   scale: Vec3Tuple;
@@ -249,6 +266,7 @@ export interface ParsedGlbAsset {
   nodes: ParsedGlbNode[];
   animations: ParsedGlbAnimation[];
   skins: ParsedGlbSkin[];
+  lights: ParsedGlbLight[];
 }
 
 export interface WorldZeroCopyViews {
@@ -809,7 +827,7 @@ export class WasmWorld {
       const nodes: ParsedGlbNode[] = [];
       for (let i = 0; i < nodeCount; i++) {
         this.exports.glb_node_copy_meta(glbPtr, i, i32Out, f32Out);
-        const ni = this.guard.i32.subarray(i32Out >>> 2, (i32Out >>> 2) + 4);
+        const ni = this.guard.i32.subarray(i32Out >>> 2, (i32Out >>> 2) + 5);
         const nf = this.guard.sliceF32(f32Out, 10);
         const worldDet = this.exports.glb_node_world_det(glbPtr, i);
         nodes.push({
@@ -817,11 +835,30 @@ export class WasmWorld {
           primitiveStart: ni[1],
           primitiveCount: ni[2],
           skinIndex: ni[3],
+          lightIndex: ni[4],
           translation: [nf[0], nf[1], nf[2]],
           rotation: [nf[3], nf[4], nf[5], nf[6]],
           scale: [nf[7], nf[8], nf[9]],
           worldDeterminant: worldDet,
           negativeScale: worldDet < 0,
+        });
+      }
+
+      const lightCount = this.exports.glb_light_count(glbPtr) >>> 0;
+      const lights: ParsedGlbLight[] = [];
+      for (let i = 0; i < lightCount; i++) {
+        this.exports.glb_light_copy_f32(glbPtr, i, f32Out);
+        const lf = this.guard.sliceF32(f32Out, 8);
+        const kindCode = Math.round(lf[0]);
+        const kind: ParsedGlbLight['kind'] =
+          kindCode === 0 ? 'directional' : kindCode === 2 ? 'spot' : 'point';
+        lights.push({
+          kind,
+          color: [lf[1], lf[2], lf[3]],
+          intensity: lf[4],
+          range: lf[5],
+          innerConeAngle: lf[6],
+          outerConeAngle: lf[7],
         });
       }
 
@@ -872,7 +909,7 @@ export class WasmWorld {
         }
       }
 
-      return { primitives, materials, images, nodes, animations, skins };
+      return { primitives, materials, images, nodes, animations, skins, lights };
     } finally {
       this.exports.glb_free(glbPtr);
     }

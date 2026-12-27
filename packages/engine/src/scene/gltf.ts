@@ -1,9 +1,10 @@
 import { BaryAssetError } from '../errors.js';
 import { VERTEX_FLOATS, type GeometryData } from '../geometry/primitives.js';
-import type { QuatTuple, Vec3Tuple } from '../math/types.js';
-import type { ParsedGlbAnimation, ParsedGlbAsset } from '../wasm/kernel.js';
+import { normalize3, type QuatTuple, type Vec3Tuple } from '../math/types.js';
+import type { ParsedGlbAnimation, ParsedGlbAsset, ParsedGlbLight } from '../wasm/kernel.js';
 import { decodeDracoPrimitive } from './draco.js';
 import type { EntityHandle } from './entity.js';
+import { khrPunctualToRadiometric, MAX_POINT_LIGHTS } from './lights.js';
 import {
   isSrgbTextureSemantic,
   type PBRTextureSemantic,
@@ -28,6 +29,10 @@ export interface InstantiateGLBOptions {
   /** Optional starting animation time offset in seconds (great for staggered crowds/city blocks). */
   animationTimeOffset?: number;
   castShadow?: boolean;
+  /** Automatically apply `KHR_lights_punctual` directional/point/spot lights into `scene.lights` (default `true`). */
+  applyLights?: boolean;
+  /** Optional linear intensity multiplier applied after CIE 683 lm/W photometric conversion (default `1.0`). */
+  lightIntensityScale?: number;
 }
 
 export type LoadGLBOptions = InstantiateGLBOptions;
@@ -52,6 +57,8 @@ export interface LoadedGLBResult extends GLBInstance {
   readonly dracoPrimitiveCount: number;
   readonly animationCount: number;
   readonly skinCount: number;
+  readonly lightCount: number;
+  readonly lights: readonly ParsedGlbLight[];
   readonly parseTimeMs: number;
   readonly gpuUploadTimeMs: number;
 }
@@ -69,9 +76,11 @@ export class GLBAsset {
   readonly dracoPrimitiveCount: number;
   readonly animationCount: number;
   readonly skinCount: number;
+  readonly lightCount: number;
   readonly parseTimeMs: number;
   readonly gpuUploadTimeMs: number;
   readonly animations: readonly ParsedGlbAnimation[];
+  readonly lights: readonly ParsedGlbLight[];
 
   constructor(
     private readonly scene: Scene,
@@ -92,9 +101,11 @@ export class GLBAsset {
     this.dracoPrimitiveCount = stats.dracoPrimitiveCount;
     this.animationCount = parsed.animations.length;
     this.skinCount = parsed.skins.length;
+    this.lightCount = parsed.lights.length;
     this.parseTimeMs = stats.parseTimeMs;
     this.gpuUploadTimeMs = stats.gpuUploadTimeMs;
     this.animations = parsed.animations;
+    this.lights = parsed.lights;
   }
 
   /**
@@ -210,6 +221,68 @@ export class GLBAsset {
           nodeHandles[i].setParent(nodeHandles[pIdx]);
         } else {
           nodeHandles[i].setParent(root);
+        }
+      }
+
+      // Instantiate KHR_lights_punctual directional / point / spot lights at exact world transforms
+      if (options.applyLights !== false && parsed.lights.length > 0) {
+        const hasNodeLights = parsed.nodes.some((n) => n.lightIndex >= 0);
+        if (hasNodeLights) {
+          scene.world.step();
+          const wm = scene.world.views().worldMatrices;
+          const intensityScale =
+            options.lightIntensityScale !== undefined &&
+            Number.isFinite(options.lightIntensityScale) &&
+            options.lightIntensityScale >= 0
+              ? options.lightIntensityScale
+              : 1.0;
+          let appliedDirectional = false;
+          for (let i = 0; i < parsed.nodes.length; i++) {
+            const li = parsed.nodes[i].lightIndex;
+            if (li < 0 || li >= parsed.lights.length) continue;
+            const lightDef = parsed.lights[li];
+            const slot = nodeEntityIds[i] & 0x000f_ffff;
+            const base = slot * 16;
+            const pos: Vec3Tuple = [wm[base + 12], wm[base + 13], wm[base + 14]];
+            // Khronos KHR_lights_punctual: lights shine along local -Z axis
+            const rawDir = normalize3(-wm[base + 8], -wm[base + 9], -wm[base + 10]);
+            const dir: Vec3Tuple =
+              rawDir[0] === 0 && rawDir[1] === 0 && rawDir[2] === 0 ? [0, -1, 0] : rawDir;
+            const intensity = khrPunctualToRadiometric(lightDef.intensity) * intensityScale;
+            const range = lightDef.range > 0 ? lightDef.range : 60.0;
+
+            if (lightDef.kind === 'directional' && !appliedDirectional) {
+              appliedDirectional = true;
+              scene.lights.setDirectionalLight({
+                direction: dir,
+                color: [...lightDef.color],
+                intensity,
+              });
+            } else if (
+              lightDef.kind === 'spot' &&
+              scene.lights.pointLights.length < MAX_POINT_LIGHTS
+            ) {
+              scene.lights.addSpotLight({
+                position: pos,
+                direction: dir,
+                color: [...lightDef.color],
+                intensity,
+                range,
+                innerConeAngle: lightDef.innerConeAngle,
+                outerConeAngle: lightDef.outerConeAngle,
+              });
+            } else if (
+              lightDef.kind === 'point' &&
+              scene.lights.pointLights.length < MAX_POINT_LIGHTS
+            ) {
+              scene.lights.addPointLight({
+                position: pos,
+                color: [...lightDef.color],
+                intensity,
+                range,
+              });
+            }
+          }
         }
       }
     }
@@ -506,6 +579,8 @@ export async function loadGLBIntoScene(
     dracoPrimitiveCount: asset.dracoPrimitiveCount,
     animationCount: asset.animationCount,
     skinCount: asset.skinCount,
+    lightCount: asset.lightCount,
+    lights: asset.lights,
     parseTimeMs: asset.parseTimeMs,
     gpuUploadTimeMs: asset.gpuUploadTimeMs,
   };

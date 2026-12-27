@@ -9,7 +9,19 @@ import {
 } from '../math/types.js';
 
 export const MAX_POINT_LIGHTS = 32;
-export const POINT_LIGHT_STRIDE_BYTES = 32; // 2 x vec4f
+export const POINT_LIGHT_STRIDE_BYTES = 64; // 4 x vec4f (supports both Point & Spot lights)
+
+/** CIE 1979 luminous efficacy (683 lm/W), matching Khronos `KHR_lights_punctual`, Blender 5.x Cycles, and `bary` v2.5.4+. */
+export const KHR_LUMENS_PER_WATT = 683.0;
+
+/**
+ * Converts a Khronos `KHR_lights_punctual` photometric intensity (`cd` for Point/Spot,
+ * `lx` for Directional) into linear radiometric intensity (`W/sr` or `W/m²`), matching `bary` 1:1.
+ */
+export function khrPunctualToRadiometric(photometricIntensity: number): number {
+  if (!Number.isFinite(photometricIntensity) || photometricIntensity <= 0) return 0;
+  return photometricIntensity / KHR_LUMENS_PER_WATT;
+}
 
 export interface DirectionalLightConfig {
   /** World-space direction FROM light TOWARD scene (normalized internally). */
@@ -35,6 +47,27 @@ export interface PointLightConfig {
   color: ColorRGB;
   intensity: number;
   range: number;
+  /** Optional light subtype (`'point'` default, `'spot'` for directional cone attenuation). */
+  kind?: 'point' | 'spot';
+  /** World-space forward beam direction FROM spot light TOWARD target (normalized internally). */
+  direction?: Vec3Tuple;
+  /** Spot inner cone half-angle in radians (full intensity inside this cone, default `0`). */
+  innerConeAngle?: number;
+  /** Spot outer cone half-angle in radians (zero intensity beyond this cone, default `PI/4`). */
+  outerConeAngle?: number;
+}
+
+export interface SpotLightConfig {
+  position: Vec3Tuple;
+  /** World-space forward beam direction FROM spot light TOWARD target (normalized internally). */
+  direction: Vec3Tuple;
+  color: ColorRGB;
+  intensity: number;
+  range: number;
+  /** Inner cone half-angle in radians (`0..outerConeAngle`, default `0`). */
+  innerConeAngle?: number;
+  /** Outer cone half-angle in radians (`innerConeAngle..PI/2`, default `PI/4`). */
+  outerConeAngle?: number;
 }
 
 export interface TightShadowFrustumResult {
@@ -192,7 +225,7 @@ export class LightRig {
   };
 
   readonly pointLights: PointLightConfig[] = [];
-  readonly pointLightsGPU = new Float32Array(MAX_POINT_LIGHTS * 8);
+  readonly pointLightsGPU = new Float32Array(MAX_POINT_LIGHTS * 16);
   readonly shadowViewMatrix = new Float32Array(16);
   readonly shadowProjMatrix = new Float32Array(16);
   readonly shadowViewProjMatrix = new Float32Array(16);
@@ -256,15 +289,38 @@ export class LightRig {
 
   addPointLight(light: PointLightConfig): number {
     if (this.pointLights.length >= MAX_POINT_LIGHTS) {
-      throw new Error(`Exceeded maximum point lights (${MAX_POINT_LIGHTS})`);
+      throw new Error(`Exceeded maximum point/spot lights (${MAX_POINT_LIGHTS})`);
     }
+    const isSpot = light.kind === 'spot';
+    const rawDir = light.direction ? normalize3(light.direction[0], light.direction[1], light.direction[2]) : [0, -1, 0] as Vec3Tuple;
+    const dir: Vec3Tuple = rawDir[0] === 0 && rawDir[1] === 0 && rawDir[2] === 0 ? [0, -1, 0] : rawDir;
+    const outer = Math.max(1e-3, Math.min(Math.PI * 0.5, light.outerConeAngle ?? Math.PI * 0.25));
+    const inner = Math.max(0, Math.min(outer - 1e-4, light.innerConeAngle ?? 0));
     this.pointLights.push({
       position: [...light.position],
       color: [...light.color],
       intensity: light.intensity,
       range: light.range,
+      kind: isSpot ? 'spot' : 'point',
+      direction: dir,
+      innerConeAngle: inner,
+      outerConeAngle: outer,
     });
     return this.pointLights.length - 1;
+  }
+
+  /** Adds a physical spotlight with Khronos `KHR_lights_punctual` inner/outer cone attenuation. */
+  addSpotLight(light: SpotLightConfig): number {
+    return this.addPointLight({
+      position: light.position,
+      direction: light.direction,
+      color: light.color,
+      intensity: light.intensity,
+      range: light.range,
+      kind: 'spot',
+      innerConeAngle: light.innerConeAngle,
+      outerConeAngle: light.outerConeAngle,
+    });
   }
 
   clearPointLights(): void {
@@ -276,7 +332,11 @@ export class LightRig {
     const n = Math.min(this.pointLights.length, MAX_POINT_LIGHTS);
     for (let i = 0; i < n; i++) {
       const l = this.pointLights[i];
-      const o = i * 8;
+      const o = i * 16;
+      const isSpot = l.kind === 'spot';
+      const dir = l.direction ?? [0, -1, 0];
+      const outer = Math.max(1e-3, Math.min(Math.PI * 0.5, l.outerConeAngle ?? Math.PI * 0.25));
+      const inner = Math.max(0, Math.min(outer - 1e-4, l.innerConeAngle ?? 0));
       this.pointLightsGPU[o] = l.position[0];
       this.pointLightsGPU[o + 1] = l.position[1];
       this.pointLightsGPU[o + 2] = l.position[2];
@@ -285,6 +345,14 @@ export class LightRig {
       this.pointLightsGPU[o + 5] = l.color[1];
       this.pointLightsGPU[o + 6] = l.color[2];
       this.pointLightsGPU[o + 7] = l.intensity;
+      this.pointLightsGPU[o + 8] = dir[0];
+      this.pointLightsGPU[o + 9] = dir[1];
+      this.pointLightsGPU[o + 10] = dir[2];
+      this.pointLightsGPU[o + 11] = Math.cos(inner);
+      this.pointLightsGPU[o + 12] = Math.cos(outer);
+      this.pointLightsGPU[o + 13] = isSpot ? 1.0 : 0.0;
+      this.pointLightsGPU[o + 14] = 0.0;
+      this.pointLightsGPU[o + 15] = 0.0;
     }
     return this.pointLightsGPU;
   }

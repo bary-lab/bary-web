@@ -2,6 +2,21 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.5] - 2026-12-27
+
+### Added — glTF 2.0 `KHR_lights_punctual` Import (`directional`, `point`, `spot`) & Native GPU `SpotLight`
+- **Rust glTF Parser & WASM ABI (`crates/bary-core/src/gltf.rs`, `crates/bary-wasm/src/lib.rs`, `wasm/kernel.ts`)**:
+  - Parsed top-level `extensions.KHR_lights_punctual.lights[]` (`directional`, `point`, `spot`, linear `color`, photometric `intensity`, `range`, `spot.innerConeAngle`, `spot.outerConeAngle`) and per-node `extensions.KHR_lights_punctual.light` references with bounds clamping.
+  - Exposed `glb_light_count`, `glb_light_copy_f32` (8 floats), and node `light_index` in `glb_node_copy_meta` with zero extra heap copies.
+- **Physical CIE `683 lm/W` Unit Parity & GPU `SpotLight` (`packages/engine/src/scene/lights.ts`, `renderer/shaders.ts`, `scene/gltf.ts`)**:
+  - Added `KHR_LUMENS_PER_WATT = 683.0` and `khrPunctualToRadiometric()` aligning Blender 5.3.1 Cycles & `bary v2.5.4+` photometric glTF exports 1:1 with `bary-web`.
+  - Expanded `PointLightGPU` cleanly from `32 B → 64 B` (`4 × vec4<f32>`, 16-byte aligned) to support both omnidirectional point lights and physical `SpotLight`s with exact Khronos `KHR_lights_punctual` inner/outer quadratic cone attenuation across all HDR & SDR PBR shaders.
+  - Wired `GLBAsset.instantiate()` (`applyLights?: boolean`, default `true`) to extract exact world-space positions and rotated local `-Z` beam directions from the Rust SoA hierarchy and automatically populate `scene.lights`.
+- **`bary/three` Drop-In Layer (`packages/engine/src/compat/three.ts`)**:
+  - Added `SpotLight` (`color`, `intensity`, `distance`, `angle`, `penumbra`, `position`, `target`) mapped directly to `LightRig.addSpotLight()`.
+- **Tests (`crates/bary-core/src/gltf.rs`, `packages/engine/src/khr-lights.test.ts`)**:
+  - Added Rust & Vitest end-to-end WASM GLB tests verifying `KHR_lights_punctual` parsing, CIE 683 lm/W conversion, 64-byte `PointLightGPU` packing, `SpotLight` shader codegen, and `bary/three` `SpotLight` mapping.
+
 ## [2.4.4] - 2026-12-27
 
 ### Added — Zero-Dependency Radiance `.hdr` (RGBE) Decoder & GPU Equirectangular-to-PMREM Cubemap IBL

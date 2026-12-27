@@ -30,6 +30,25 @@ pub const ALPHA_OPAQUE: u8 = 0;
 pub const ALPHA_MASK: u8 = 1;
 pub const ALPHA_BLEND: u8 = 2;
 
+pub const LIGHT_DIRECTIONAL: u8 = 0;
+pub const LIGHT_POINT: u8 = 1;
+pub const LIGHT_SPOT: u8 = 2;
+
+#[derive(Debug, Clone)]
+pub struct ParsedLight {
+    /// `LIGHT_DIRECTIONAL` (`0`), `LIGHT_POINT` (`1`), or `LIGHT_SPOT` (`2`).
+    pub kind: u8,
+    pub color: [f32; 3],
+    /// Photometric glTF intensity (`lx` for directional, `cd` for point/spot).
+    pub intensity: f32,
+    /// Cutoff distance (`0.0` = unbounded per `KHR_lights_punctual` spec).
+    pub range: f32,
+    /// Spot inner cone half-angle in radians (`0.0..=PI/2`).
+    pub inner_cone_angle: f32,
+    /// Spot outer cone half-angle in radians (`inner..=PI/2`, default `PI/4`).
+    pub outer_cone_angle: f32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GltfError {
     TooShort,
@@ -159,6 +178,8 @@ pub struct ParsedNode {
     pub primitive_start: u32,
     pub primitive_count: u32,
     pub skin_index: i32,
+    /// Index into `ParsedGlb::lights` via node `extensions.KHR_lights_punctual.light`, or `-1`.
+    pub light_index: i32,
     pub translation: [f32; 3],
     pub rotation: [f32; 4],
     pub scale: [f32; 3],
@@ -183,6 +204,7 @@ pub struct ParsedGlb {
     pub nodes: Vec<ParsedNode>,
     pub animations: Vec<AnimationClip>,
     pub skins: Vec<ParsedSkin>,
+    pub lights: Vec<ParsedLight>,
 }
 
 /// Flips triangle winding order in place (`(i0, i1, i2) -> (i0, i2, i1)`) for static negative-scale meshes.
@@ -1984,6 +2006,60 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
         }
     }
 
+    // 6.5. Parse KHR_lights_punctual top-level light definitions
+    let mut lights = Vec::new();
+    if let Some(light_arr) = root
+        .get("extensions")
+        .and_then(|e| e.get("KHR_lights_punctual"))
+        .and_then(|k| k.get("lights"))
+        .and_then(Json::as_arr)
+    {
+        for lobj in light_arr {
+            let kind = match lobj.get("type").and_then(Json::as_str).unwrap_or("point") {
+                "directional" => LIGHT_DIRECTIONAL,
+                "spot" => LIGHT_SPOT,
+                _ => LIGHT_POINT,
+            };
+            let mut color = [1.0f32; 3];
+            if let Some(carr) = lobj.get("color").and_then(Json::as_arr) {
+                for k in 0..3.min(carr.len()) {
+                    if let Some(v) = carr[k].as_f32() {
+                        color[k] = v.clamp(0.0, 1.0);
+                    }
+                }
+            }
+            let intensity = lobj
+                .get("intensity")
+                .and_then(Json::as_f32)
+                .map(|v| v.max(0.0))
+                .unwrap_or(1.0);
+            let range = lobj
+                .get("range")
+                .and_then(Json::as_f32)
+                .map(|v| if v > 0.0 { v } else { 0.0 })
+                .unwrap_or(0.0);
+            let spot = lobj.get("spot");
+            let inner_cone_angle = spot
+                .and_then(|s| s.get("innerConeAngle"))
+                .and_then(Json::as_f32)
+                .unwrap_or(0.0)
+                .clamp(0.0, core::f32::consts::FRAC_PI_2 - 1e-3);
+            let outer_cone_angle = spot
+                .and_then(|s| s.get("outerConeAngle"))
+                .and_then(Json::as_f32)
+                .unwrap_or(core::f32::consts::FRAC_PI_4)
+                .clamp(inner_cone_angle + 1e-4, core::f32::consts::FRAC_PI_2);
+            lights.push(ParsedLight {
+                kind,
+                color,
+                intensity,
+                range,
+                inner_cone_angle,
+                outer_cone_angle,
+            });
+        }
+    }
+
     // 7. Parse node hierarchy (strict cycle detection + per-node morph weights + world determinant)
     let mut nodes = Vec::new();
     if let Some(node_arr) = root.get("nodes").and_then(Json::as_arr) {
@@ -2077,12 +2153,20 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
             };
 
             let skin_index = n.get("skin").and_then(Json::as_i32).unwrap_or(-1);
+            let light_index = n
+                .get("extensions")
+                .and_then(|e| e.get("KHR_lights_punctual"))
+                .and_then(|k| k.get("light"))
+                .and_then(Json::as_i32)
+                .filter(|&idx| idx >= 0 && (idx as usize) < lights.len())
+                .unwrap_or(-1);
 
             nodes.push(ParsedNode {
                 parent: parents[i],
                 primitive_start,
                 primitive_count,
                 skin_index,
+                light_index,
                 translation,
                 rotation,
                 scale,
@@ -2194,6 +2278,7 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
         nodes,
         animations,
         skins,
+        lights,
     })
 }
 
@@ -3093,5 +3178,51 @@ mod tests {
         let parsed = parse_glb(&glb).expect("clearcoat GLB must parse");
         assert!((parsed.materials[0].clearcoat - 0.92).abs() < 1e-4);
         assert!((parsed.materials[0].clearcoat_roughness - 0.06).abs() < 1e-4);
+    }
+
+    #[test]
+    fn parses_khr_lights_punctual_directional_point_and_spot() {
+        let json = r#"{
+          "asset": { "version": "2.0" },
+          "extensionsUsed": ["KHR_lights_punctual"],
+          "extensions": {
+            "KHR_lights_punctual": {
+              "lights": [
+                { "name": "Sun", "type": "directional", "color": [1.0, 0.95, 0.85], "intensity": 3415.0 },
+                { "name": "Lamp", "type": "point", "color": [0.9, 0.6, 0.2], "intensity": 5435.14, "range": 18.0 },
+                {
+                  "name": "StageSpot",
+                  "type": "spot",
+                  "color": [0.3, 0.7, 1.0],
+                  "intensity": 12000.0,
+                  "range": 35.0,
+                  "spot": { "innerConeAngle": 0.25, "outerConeAngle": 0.65 }
+                }
+              ]
+            }
+          },
+          "nodes": [
+            { "rotation": [-0.3826834, 0.0, 0.0, 0.9238795], "extensions": { "KHR_lights_punctual": { "light": 0 } } },
+            { "translation": [2.0, 4.0, 1.0], "extensions": { "KHR_lights_punctual": { "light": 1 } } },
+            { "translation": [-3.0, 5.0, 2.0], "extensions": { "KHR_lights_punctual": { "light": 2 } } },
+            { "extensions": { "KHR_lights_punctual": { "light": 99 } } }
+          ],
+          "scenes": [{ "nodes": [0, 1, 2, 3] }],
+          "scene": 0
+        }"#;
+        let glb = build_test_glb(json, &[]);
+        let parsed = parse_glb(&glb).expect("KHR_lights_punctual GLB must parse");
+        assert_eq!(parsed.lights.len(), 3);
+        assert_eq!(parsed.lights[0].kind, LIGHT_DIRECTIONAL);
+        assert!((parsed.lights[0].intensity - 3415.0).abs() < 1e-2);
+        assert_eq!(parsed.lights[1].kind, LIGHT_POINT);
+        assert!((parsed.lights[1].range - 18.0).abs() < 1e-4);
+        assert_eq!(parsed.lights[2].kind, LIGHT_SPOT);
+        assert!((parsed.lights[2].inner_cone_angle - 0.25).abs() < 1e-4);
+        assert!((parsed.lights[2].outer_cone_angle - 0.65).abs() < 1e-4);
+        assert_eq!(parsed.nodes[0].light_index, 0);
+        assert_eq!(parsed.nodes[1].light_index, 1);
+        assert_eq!(parsed.nodes[2].light_index, 2);
+        assert_eq!(parsed.nodes[3].light_index, -1); // out-of-bounds clamped safely to -1
     }
 }

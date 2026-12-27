@@ -1356,6 +1356,33 @@ export class PointLight extends Object3D {
   }
 }
 
+export class SpotLight extends Object3D {
+  readonly color: Color;
+  intensity: number;
+  distance: number;
+  angle: number;
+  penumbra: number;
+  decay: number;
+  readonly target = new Object3D();
+
+  constructor(
+    color: number | string | Color = 0xffffff,
+    intensity = 1,
+    distance = 0,
+    angle = Math.PI / 3,
+    penumbra = 0,
+    decay = 2,
+  ) {
+    super();
+    this.color = new Color(color);
+    this.intensity = intensity;
+    this.distance = distance;
+    this.angle = angle;
+    this.penumbra = penumbra;
+    this.decay = decay;
+  }
+}
+
 export class AmbientLight extends HemisphereLight {
   constructor(color: number | string | Color = 0xffffff, intensity = 0.5) {
     super(color, color, intensity);
@@ -1757,6 +1784,24 @@ export class WebGPURenderer {
           groundColor: node.groundColor.toLinearTuple(),
           intensity: node.intensity,
         });
+      } else if (node instanceof SpotLight) {
+        if (eng.scene.lights.pointLights.length < 32) {
+          const dx = node.target.position.x - node.position.x;
+          const dy = node.target.position.y - node.position.y;
+          const dz = node.target.position.z - node.position.z;
+          const outer = Math.max(0.01, Math.min(Math.PI * 0.5, node.angle));
+          const pen = Math.max(0, Math.min(1, node.penumbra));
+          const inner = outer * (1 - pen);
+          eng.scene.lights.addSpotLight({
+            position: [node.position.x, node.position.y, node.position.z],
+            direction: dx * dx + dy * dy + dz * dz > 1e-8 ? [dx, dy, dz] : [0, -1, 0],
+            color: node.color.toLinearTuple(),
+            intensity: node.intensity,
+            range: node.distance > 0 ? node.distance : 60,
+            innerConeAngle: inner,
+            outerConeAngle: outer,
+          });
+        }
       } else if (node instanceof PointLight) {
         if (eng.scene.lights.pointLights.length < 32) {
           eng.scene.lights.addPointLight({

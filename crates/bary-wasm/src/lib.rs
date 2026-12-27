@@ -790,11 +790,12 @@ pub extern "C" fn glb_node_copy_meta(
     if ptr.is_null() || out_i32_ptr.is_null() || out_f32_ptr.is_null() { return; }
     unsafe {
         if let Some(n) = (&*ptr).nodes.get(idx as usize) {
-            let oi = core::slice::from_raw_parts_mut(out_i32_ptr, 4);
+            let oi = core::slice::from_raw_parts_mut(out_i32_ptr, 5);
             oi[0] = n.parent;
             oi[1] = n.primitive_start as i32;
             oi[2] = n.primitive_count as i32;
             oi[3] = n.skin_index;
+            oi[4] = n.light_index;
 
             let of = core::slice::from_raw_parts_mut(out_f32_ptr, 10);
             of[0] = n.translation[0];
@@ -815,6 +816,30 @@ pub extern "C" fn glb_node_copy_meta(
 pub extern "C" fn glb_node_world_det(ptr: *const ParsedGlb, idx: u32) -> f32 {
     if ptr.is_null() { return 1.0; }
     unsafe { (&*ptr).nodes.get(idx as usize).map_or(1.0, |n| n.world_determinant) }
+}
+
+#[no_mangle]
+pub extern "C" fn glb_light_count(ptr: *const ParsedGlb) -> u32 {
+    if ptr.is_null() { return 0; }
+    unsafe { (&*ptr).lights.len() as u32 }
+}
+
+#[no_mangle]
+pub extern "C" fn glb_light_copy_f32(ptr: *const ParsedGlb, idx: u32, out_ptr: *mut f32) {
+    if ptr.is_null() || out_ptr.is_null() { return; }
+    unsafe {
+        if let Some(l) = (&*ptr).lights.get(idx as usize) {
+            let out = core::slice::from_raw_parts_mut(out_ptr, 8);
+            out[0] = l.kind as f32;
+            out[1] = l.color[0];
+            out[2] = l.color[1];
+            out[3] = l.color[2];
+            out[4] = l.intensity;
+            out[5] = l.range;
+            out[6] = l.inner_cone_angle;
+            out[7] = l.outer_cone_angle;
+        }
+    }
 }
 
 #[no_mangle]

@@ -241,8 +241,10 @@ struct MaterialGPU {
 };
 
 struct PointLightGPU {
-  posRange: vec4<f32>,
-  colorInt: vec4<f32>,
+  posRange: vec4<f32>,   // xyz: world position, w: range
+  colorInt: vec4<f32>,   // rgb: linear color, w: intensity
+  dirInner: vec4<f32>,   // xyz: normalized world spot beam dir, w: cos(innerConeAngle)
+  spotParams: vec4<f32>, // x: cos(outerConeAngle), y: kind (0 = point, 1 = spot), z/w: pad
 };
 
 struct NormalFrame3x3 {
@@ -509,7 +511,7 @@ fn shadePBR_HDR(
   var Lo = (evaluateBRDF(N, V, Ldir, scene.dirLightColor.rgb, albedo, metallic, roughness, F0) * coatAtten
           + evaluateClearcoatBRDF(N, V, Ldir, scene.dirLightColor.rgb, clearcoat, ccRough)) * shadow;
 
-  // 2. Dynamic point lights (up to 32)
+  // 2. Dynamic point & spot lights (up to 32; Khronos KHR_lights_punctual cone attenuation)
   let lightCount = u32(scene.hemiGround.w);
   for (var i = 0u; i < lightCount; i = i + 1u) {
     let pl = pointLights[i];
@@ -520,10 +522,21 @@ fn shadePBR_HDR(
       let dist = sqrt(distSq);
       let L = toLight / max(dist, 1e-4);
       let ratio = clamp(1.0 - dist / maxR, 0.0, 1.0);
-      let atten = (ratio * ratio) / (1.0 + distSq * 0.10);
-      let rad = pl.colorInt.rgb * (pl.colorInt.w * atten);
-      Lo = Lo + evaluateBRDF(N, V, L, rad, albedo, metallic, roughness, F0) * coatAtten
-              + evaluateClearcoatBRDF(N, V, L, rad, clearcoat, ccRough);
+      var atten = (ratio * ratio) / (1.0 + distSq * 0.10);
+      if (pl.spotParams.y > 0.5) {
+        let spotDir = safeNormalize3(pl.dirInner.xyz, vec3<f32>(0.0, -1.0, 0.0));
+        let cosInner = pl.dirInner.w;
+        let cosOuter = pl.spotParams.x;
+        let angleScale = 1.0 / max(cosInner - cosOuter, 1e-4);
+        let cd = dot(spotDir, -L);
+        let angular = clamp(cd * angleScale - cosOuter * angleScale, 0.0, 1.0);
+        atten = atten * angular * angular;
+      }
+      if (atten > 1e-5) {
+        let rad = pl.colorInt.rgb * (pl.colorInt.w * atten);
+        Lo = Lo + evaluateBRDF(N, V, L, rad, albedo, metallic, roughness, F0) * coatAtten
+                + evaluateClearcoatBRDF(N, V, L, rad, clearcoat, ccRough);
+      }
     }
   }
 

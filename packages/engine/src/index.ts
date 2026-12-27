@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.4';
+export const BARY_VERSION = '2.4.5';
 
 export {
   createEngine,
@@ -30,10 +30,13 @@ export {
   LightRig,
   MAX_POINT_LIGHTS,
   POINT_LIGHT_STRIDE_BYTES,
+  KHR_LUMENS_PER_WATT,
+  khrPunctualToRadiometric,
   computeTightShadowFrustum,
   type DirectionalLightConfig,
   type HemisphereLightConfig,
   type PointLightConfig,
+  type SpotLightConfig,
   type TightShadowFrustumResult,
 } from './scene/lights.js';
 export {
@@ -147,6 +150,7 @@ export {
   type ParsedGlbMaterial,
   type ParsedGlbImage,
   type ParsedGlbNode,
+  type ParsedGlbLight,
   type ParsedGlbAnimation,
   type ParsedGlbSkin,
   type ParsedDracoInfo,
