@@ -34,6 +34,8 @@ export interface DirectionalLightConfig {
   shadowBias: number;
   /** World-space normal offset bias scaled by slope & shadow texel factor (prevents acne without Peter Panning). */
   normalBias: number;
+  /** PCSS contact-hardening penumbra softness multiplier (`0` = crisp, `1` = natural sun, `2..4` = soft studio, default `1.0`). */
+  shadowSoftness?: number;
 }
 
 export interface HemisphereLightConfig {
@@ -207,6 +209,28 @@ export function computeTightShadowFrustum(
   };
 }
 
+/**
+ * Computes the orthographic PCSS (Percentage-Closer Soft Shadows, Fernando 2005)
+ * variable penumbra radius in shadow-map texels, matching `sampleShadowVogel12` in WGSL 1:1.
+ *
+ * Right at contact (`receiverDepth ≈ avgBlockerDepth`), the filter tightens to `0.85` texels
+ * for crisp contact shadows; as blocker-to-receiver separation grows, the penumbra widens smoothly
+ * up to `max(0.85, 11.0 * softness)` texels.
+ */
+export function computePcssPenumbraTexels(
+  receiverDepth: number,
+  avgBlockerDepth: number,
+  softness = 1.0,
+): number {
+  const s = Number.isFinite(softness) ? Math.max(0.0, Math.min(4.0, softness)) : 1.0;
+  if (s <= 0.0 || !Number.isFinite(receiverDepth) || !Number.isFinite(avgBlockerDepth)) {
+    return 0.85;
+  }
+  const receiverDelta = Math.max(receiverDepth - avgBlockerDepth, 0.0);
+  const maxTexels = Math.max(0.85, 11.0 * s);
+  return Math.max(0.85, Math.min(maxTexels, 0.85 + receiverDelta * 135.0 * s));
+}
+
 export class LightRig {
   directional: DirectionalLightConfig = {
     direction: normalize3(-0.55, -0.85, -0.45),
@@ -216,6 +240,7 @@ export class LightRig {
     shadowExtent: 58,
     shadowBias: 0.0014,
     normalBias: 0.025,
+    shadowSoftness: 1.0,
   };
 
   hemisphere: HemisphereLightConfig = {

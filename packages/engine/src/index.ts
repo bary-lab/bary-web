@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.11';
+export const BARY_VERSION = '2.4.12';
 
 export {
   createEngine,
@@ -32,6 +32,7 @@ export {
   POINT_LIGHT_STRIDE_BYTES,
   KHR_LUMENS_PER_WATT,
   khrPunctualToRadiometric,
+  computePcssPenumbraTexels,
   computeTightShadowFrustum,
   type DirectionalLightConfig,
   type HemisphereLightConfig,

@@ -2,6 +2,13 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.12] - 2026-12-28
+
+### Added — Contact-Hardening PCSS Soft Shadows (Fernando 2005) & `bary/three` `DirectionalLight.shadow.radius`
+- **Contact-Hardening PCSS Pipeline (`packages/engine/src/renderer/shaders.ts`, `pipeline.ts`)**:
+  - Upgraded `sampleShadowVogel12` across `PBR_UNTEXTURED_WGSL`, `PBR_WGSL`, and `PBR_SKINNED_WGSL` from fixed-radius PCF to a 3-stage **Percentage-Closer Soft Shadows (PCSS)** kernel: an 8-tap Interleaved-Gradient-Noise Vogel blocker search via `textureLoad(shadowMap, bCoord, 0)` (zero extra bindings), orthographic blocker-to-receiver penumbra estimation (`0.85` texels razor-sharp at contact, scaling smoothly to `11.0 * softness` texels at distance), and a 12-tap Vogel Disk PCF kept in strict WebGPU uniform control flow.
+  - Added configurable `DirectionalLightConfig.shadowSoftness` (default `1.0`, `0..4`, packed into `dirLightDir.w` with **0 B uniform buffer growth** and **0 B WASM growth**), exported `computePcssPenumbraTexels`, and wired `DirectionalLight.shadow.radius` in `bary/three`.
+
 ## [2.4.11] - 2026-12-27
 
 ### Added — glTF 2.0 `KHR_materials_specular` (Exact Dielectric F0/F90 Tinting & Intensity) & `bary/three` `MeshPhysicalMaterial` Sheen/Specular Parity

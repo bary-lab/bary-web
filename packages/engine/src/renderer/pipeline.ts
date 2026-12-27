@@ -1164,7 +1164,9 @@ export class WebGPURenderer {
     su[36] = lights.directional.direction[0];
     su[37] = lights.directional.direction[1];
     su[38] = lights.directional.direction[2];
-    su[39] = useShadows ? 1.0 : 0.0;
+    const shadowSoft = lights.directional.shadowSoftness;
+    const clampedSoft = Number.isFinite(shadowSoft) ? Math.max(0.05, Math.min(4.0, shadowSoft!)) : 1.0;
+    su[39] = useShadows ? clampedSoft : 0.0;
 
     su[40] = lights.directional.color[0] * lights.directional.intensity;
     su[41] = lights.directional.color[1] * lights.directional.intensity;

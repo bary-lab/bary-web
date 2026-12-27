@@ -79,7 +79,7 @@ struct SceneUniforms {
   viewProj: mat4x4<f32>,
   shadowViewProj: mat4x4<f32>,
   cameraPos: vec4<f32>,      // xyz: pos, w: iblIntensity
-  dirLightDir: vec4<f32>,    // xyz: dir from light, w: shadowEnabled
+  dirLightDir: vec4<f32>,    // xyz: dir from light, w: 0 = shadows off, >0 = PCSS softness (0.05..4.0, default 1.0)
   dirLightColor: vec4<f32>,  // rgb * intensity, w: shadowBias
   hemiSky: vec4<f32>,        // rgb, w: hemiIntensity
   hemiGround: vec4<f32>,     // rgb, w: pointLightCount
@@ -447,17 +447,21 @@ fn sampleShadowPCF4(shadowCoord: vec4<f32>, NdotL: f32) -> f32 {
   let depth = clamp(proj.z - bias, 0.0, 1.0);
   let t = scene.skyZenith.w * 1.1;
 
+  let shadowEnabled = step(0.001, scene.dirLightDir.w);
   let s0 = textureSampleCompare(shadowMap, shadowSampler, clampedUV + vec2<f32>(-t, -t * 0.5), depth);
   let s1 = textureSampleCompare(shadowMap, shadowSampler, clampedUV + vec2<f32>( t,  t * 0.5), depth);
   let s2 = textureSampleCompare(shadowMap, shadowSampler, clampedUV + vec2<f32>(-t * 0.5,  t), depth);
   let s3 = textureSampleCompare(shadowMap, shadowSampler, clampedUV + vec2<f32>( t * 0.5, -t), depth);
-  return mix(1.0, (s0 + s1 + s2 + s3) * 0.25, inBounds * scene.dirLightDir.w);
+  return mix(1.0, (s0 + s1 + s2 + s3) * 0.25, inBounds * shadowEnabled);
 }
 
-// Film-grade 12-tap Interleaved-Gradient-Noise Vogel Disk Soft Shadows
+// Film-grade Contact-Hardening PCSS (Fernando 2005):
+// 8-tap IGN-rotated Vogel blocker search + orthographic variable penumbra + 12-tap Vogel Disk PCF.
+// Keeps all textureSampleCompare calls in strict WebGPU uniform control flow.
 fn sampleShadowVogel12(shadowCoord: vec4<f32>, NdotL: f32, fragXY: vec2<f32>) -> f32 {
   let proj = shadowCoord.xyz / max(shadowCoord.w, 1e-5);
   let uv = vec2<f32>(proj.x * 0.5 + 0.5, 0.5 - proj.y * 0.5);
+  let shadowEnabled = step(0.001, scene.dirLightDir.w);
   let inBounds =
       step(0.002, uv.x) * step(uv.x, 0.998)
     * step(0.002, uv.y) * step(uv.y, 0.998)
@@ -466,18 +470,46 @@ fn sampleShadowVogel12(shadowCoord: vec4<f32>, NdotL: f32, fragXY: vec2<f32>) ->
   let clampedUV = clamp(uv, vec2<f32>(0.002), vec2<f32>(0.998));
   let bias = scene.dirLightColor.w * (0.50 + (1.0 - NdotL) * scene.shadowParams.z);
   let depth = clamp(proj.z - bias, 0.0, 1.0);
-  let radius = scene.skyZenith.w * 2.4;
+  let texel = scene.skyZenith.w;
+  let softness = clamp(scene.dirLightDir.w, 0.05, 4.0);
   let noise = fract(52.9829189 * fract(dot(fragXY, vec2<f32>(0.06711056, 0.00583715))));
   let baseAngle = noise * 6.2831853;
 
+  // Stage 1: 8-tap IGN-rotated Vogel blocker search on depth texture
+  let mapDims = vec2<i32>(textureDimensions(shadowMap));
+  let maxCoord = max(mapDims - vec2<i32>(1, 1), vec2<i32>(0, 0));
+  let searchRadius = texel * (8.0 * softness);
+  var blockerSum = 0.0;
+  var blockerCount = 0.0;
+  for (var b = 0; b < 8; b = b + 1) {
+    let br = sqrt((f32(b) + 0.5) / 8.0) * searchRadius;
+    let bTheta = f32(b) * 2.39996323 + baseAngle;
+    let bUV = clamp(clampedUV + vec2<f32>(cos(bTheta), sin(bTheta)) * br, vec2<f32>(0.001), vec2<f32>(0.999));
+    let bCoord = clamp(vec2<i32>(bUV * vec2<f32>(mapDims)), vec2<i32>(0, 0), maxCoord);
+    let bDepth = textureLoad(shadowMap, bCoord, 0);
+    if (bDepth < depth) {
+      blockerSum = blockerSum + bDepth;
+      blockerCount = blockerCount + 1.0;
+    }
+  }
+
+  // Stage 2: Contact-hardening orthographic penumbra radius (matches computePcssPenumbraTexels)
+  let avgBlocker = select(depth, blockerSum / max(blockerCount, 1.0), blockerCount > 0.5);
+  let receiverDelta = max(depth - avgBlocker, 0.0);
+  let maxPenumbraTexels = max(0.85, 11.0 * softness);
+  let penumbraTexels = clamp(0.85 + receiverDelta * 135.0 * softness, 0.85, maxPenumbraTexels);
+  let radius = texel * penumbraTexels;
+
+  // Stage 3: 12-tap IGN-rotated Vogel Disk PCF in uniform control flow
   var sum = 0.0;
   for (var i = 0; i < 12; i = i + 1) {
     let r = sqrt((f32(i) + 0.5) / 12.0) * radius;
-    let theta = f32(i) * 2.39996323 + baseAngle;
+    let theta = f32(i) * 2.39996323 + baseAngle + 1.1999816;
     let offset = vec2<f32>(cos(theta), sin(theta)) * r;
     sum = sum + textureSampleCompare(shadowMap, shadowSampler, clamp(clampedUV + offset, vec2<f32>(0.001), vec2<f32>(0.999)), depth);
   }
-  return mix(1.0, sum / 12.0, inBounds * scene.dirLightDir.w);
+  let pcss = select(1.0, sum / 12.0, blockerCount > 0.5);
+  return mix(1.0, pcss, inBounds * shadowEnabled);
 }
 
 fn puddleNoise(p: vec2<f32>) -> f32 {

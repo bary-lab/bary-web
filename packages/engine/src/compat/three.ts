@@ -1337,6 +1337,7 @@ export class DirectionalLight extends Object3D {
     camera: { left: -50, right: 50, top: 50, bottom: -50, near: 1, far: 200 },
     bias: -0.0014,
     normalBias: 0.025,
+    radius: 1.0,
   };
 
   constructor(color: number | string | Color = 0xffffff, intensity = 1) {
@@ -1799,6 +1800,7 @@ export class WebGPURenderer {
           shadowExtent: Math.max(Math.abs(node.shadow.camera.right), Math.abs(node.shadow.camera.top), 12),
           shadowBias: Math.abs(node.shadow.bias),
           normalBias: node.shadow.normalBias,
+          shadowSoftness: Math.max(0.0, Math.min(4.0, node.shadow.radius)),
         });
       } else if (node instanceof HemisphereLight) {
         eng.scene.lights.setHemisphereLight({
