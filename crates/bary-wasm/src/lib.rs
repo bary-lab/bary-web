@@ -844,12 +844,13 @@ pub extern "C" fn glb_node_copy_meta(
     if ptr.is_null() || out_i32_ptr.is_null() || out_f32_ptr.is_null() { return; }
     unsafe {
         if let Some(n) = (&*ptr).nodes.get(idx as usize) {
-            let oi = core::slice::from_raw_parts_mut(out_i32_ptr, 5);
+            let oi = core::slice::from_raw_parts_mut(out_i32_ptr, 6);
             oi[0] = n.parent;
             oi[1] = n.primitive_start as i32;
             oi[2] = n.primitive_count as i32;
             oi[3] = n.skin_index;
             oi[4] = n.light_index;
+            oi[5] = n.camera_index;
 
             let of = core::slice::from_raw_parts_mut(out_f32_ptr, 10);
             of[0] = n.translation[0];
@@ -894,6 +895,39 @@ pub extern "C" fn glb_light_copy_f32(ptr: *const ParsedGlb, idx: u32, out_ptr: *
             out[7] = l.outer_cone_angle;
         }
     }
+}
+
+#[no_mangle]
+pub extern "C" fn glb_camera_count(ptr: *const ParsedGlb) -> u32 {
+    if ptr.is_null() { return 0; }
+    unsafe { (&*ptr).cameras.len() as u32 }
+}
+
+#[no_mangle]
+pub extern "C" fn glb_camera_copy_f32(ptr: *const ParsedGlb, idx: u32, out_ptr: *mut f32) {
+    if ptr.is_null() || out_ptr.is_null() { return; }
+    unsafe {
+        if let Some(c) = (&*ptr).cameras.get(idx as usize) {
+            let out = core::slice::from_raw_parts_mut(out_ptr, 5);
+            out[0] = c.kind as f32;
+            out[1] = c.yfov;
+            out[2] = c.aspect_or_xmag;
+            out[3] = c.znear;
+            out[4] = c.zfar;
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn glb_camera_name_ptr(ptr: *const ParsedGlb, idx: u32) -> *const u8 {
+    if ptr.is_null() { return core::ptr::null(); }
+    unsafe { (&*ptr).cameras.get(idx as usize).map_or(core::ptr::null(), |c| c.name.as_ptr()) }
+}
+
+#[no_mangle]
+pub extern "C" fn glb_camera_name_len(ptr: *const ParsedGlb, idx: u32) -> u32 {
+    if ptr.is_null() { return 0; }
+    unsafe { (&*ptr).cameras.get(idx as usize).map_or(0, |c| c.name.len() as u32) }
 }
 
 #[no_mangle]

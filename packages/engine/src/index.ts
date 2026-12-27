@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.15';
+export const BARY_VERSION = '2.4.17';
 
 export {
   createEngine,
@@ -126,8 +126,10 @@ export {
 } from './scene/scene.js';
 export {
   GLBAsset,
+  applyGlbCamera,
   type GLBInstance,
   type InstantiateGLBOptions,
+  type LoadedGlbCamera,
   type LoadedGLBResult,
   type LoadGLBOptions,
 } from './scene/gltf.js';
@@ -163,6 +165,7 @@ export {
   type ParsedGlbImage,
   type ParsedGlbNode,
   type ParsedGlbLight,
+  type ParsedGlbCamera,
   type ParsedGlbAnimation,
   type ParsedGlbSkin,
   type ParsedDracoInfo,

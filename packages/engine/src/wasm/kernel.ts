@@ -143,6 +143,10 @@ export interface BaryWasmExports extends WebAssembly.Exports {
   glb_node_world_det(ptr: number, idx: number): number;
   glb_light_count(ptr: number): number;
   glb_light_copy_f32(ptr: number, idx: number, outPtr: number): void;
+  glb_camera_count(ptr: number): number;
+  glb_camera_copy_f32(ptr: number, idx: number, outPtr: number): void;
+  glb_camera_name_ptr(ptr: number, idx: number): number;
+  glb_camera_name_len(ptr: number, idx: number): number;
   glb_animation_count(ptr: number): number;
   glb_animation_name_ptr(ptr: number, idx: number): number;
   glb_animation_name_len(ptr: number, idx: number): number;
@@ -268,6 +272,24 @@ export interface ParsedGlbLight {
   outerConeAngle: number;
 }
 
+export interface ParsedGlbCamera {
+  name: string;
+  type: 'perspective' | 'orthographic';
+  /** Vertical FOV in radians (`perspective.yfov`) or `orthographic.ymag`. */
+  yfov: number;
+  /** Vertical FOV in degrees for perspective cameras. */
+  fovDeg: number;
+  /** Explicit aspect ratio (`0` = inherit viewport aspect) for perspective cameras. */
+  aspectRatio: number;
+  /** Horizontal magnification (`xmag`) for orthographic cameras. */
+  xmag: number;
+  /** Vertical magnification (`ymag`) for orthographic cameras. */
+  ymag: number;
+  znear: number;
+  /** Far clip plane (`0` indicates glTF 2.0 infinite perspective far plane). */
+  zfar: number;
+}
+
 export interface ParsedGlbNode {
   parent: number;
   primitiveStart: number;
@@ -275,6 +297,8 @@ export interface ParsedGlbNode {
   skinIndex: number;
   /** Index into `ParsedGlbAsset.lights` via `KHR_lights_punctual`, or `-1`. */
   lightIndex: number;
+  /** Index into `ParsedGlbAsset.cameras` via glTF 2.0 node `camera`, or `-1`. */
+  cameraIndex: number;
   translation: Vec3Tuple;
   rotation: QuatTuple;
   scale: Vec3Tuple;
@@ -301,6 +325,7 @@ export interface ParsedGlbAsset {
   animations: ParsedGlbAnimation[];
   skins: ParsedGlbSkin[];
   lights: ParsedGlbLight[];
+  cameras: ParsedGlbCamera[];
 }
 
 export interface WorldZeroCopyViews {
@@ -913,7 +938,7 @@ export class WasmWorld {
       const nodes: ParsedGlbNode[] = [];
       for (let i = 0; i < nodeCount; i++) {
         this.exports.glb_node_copy_meta(glbPtr, i, i32Out, f32Out);
-        const ni = this.guard.i32.subarray(i32Out >>> 2, (i32Out >>> 2) + 5);
+        const ni = this.guard.i32.subarray(i32Out >>> 2, (i32Out >>> 2) + 6);
         const nf = this.guard.sliceF32(f32Out, 10);
         const worldDet = this.exports.glb_node_world_det(glbPtr, i);
         nodes.push({
@@ -922,6 +947,7 @@ export class WasmWorld {
           primitiveCount: ni[2],
           skinIndex: ni[3],
           lightIndex: ni[4],
+          cameraIndex: ni[5],
           translation: [nf[0], nf[1], nf[2]],
           rotation: [nf[3], nf[4], nf[5], nf[6]],
           scale: [nf[7], nf[8], nf[9]],
@@ -945,6 +971,29 @@ export class WasmWorld {
           range: lf[5],
           innerConeAngle: lf[6],
           outerConeAngle: lf[7],
+        });
+      }
+
+      const camCount = this.exports.glb_camera_count(glbPtr) >>> 0;
+      const cameras: ParsedGlbCamera[] = [];
+      for (let i = 0; i < camCount; i++) {
+        this.exports.glb_camera_copy_f32(glbPtr, i, f32Out);
+        const cf = this.guard.sliceF32(f32Out, 5);
+        const nPtr = this.exports.glb_camera_name_ptr(glbPtr, i) >>> 0;
+        const nLen = this.exports.glb_camera_name_len(glbPtr, i) >>> 0;
+        const name =
+          nLen > 0 ? decoder.decode(this.guard.u8.subarray(nPtr, nPtr + nLen)) : `camera_${i}`;
+        const isOrtho = Math.round(cf[0]) === 1;
+        cameras.push({
+          name,
+          type: isOrtho ? 'orthographic' : 'perspective',
+          yfov: cf[1],
+          fovDeg: isOrtho ? 45 : (cf[1] * 180) / Math.PI,
+          aspectRatio: isOrtho ? 0 : cf[2],
+          xmag: isOrtho ? cf[2] : 0,
+          ymag: isOrtho ? cf[1] : 0,
+          znear: cf[3],
+          zfar: cf[4],
         });
       }
 
@@ -995,7 +1044,7 @@ export class WasmWorld {
         }
       }
 
-      return { primitives, materials, images, nodes, animations, skins, lights };
+      return { primitives, materials, images, nodes, animations, skins, lights, cameras };
     } finally {
       this.exports.glb_free(glbPtr);
     }

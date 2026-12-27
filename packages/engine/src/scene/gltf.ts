@@ -1,7 +1,13 @@
 import { BaryAssetError } from '../errors.js';
 import { VERTEX_FLOATS, type GeometryData } from '../geometry/primitives.js';
 import { normalize3, type QuatTuple, type Vec3Tuple } from '../math/types.js';
-import type { ParsedGlbAnimation, ParsedGlbAsset, ParsedGlbLight } from '../wasm/kernel.js';
+import type {
+  ParsedGlbAnimation,
+  ParsedGlbAsset,
+  ParsedGlbCamera,
+  ParsedGlbLight,
+} from '../wasm/kernel.js';
+import type { PerspectiveCamera } from './camera.js';
 import { decodeDracoPrimitive } from './draco.js';
 import type { EntityHandle } from './entity.js';
 import { khrPunctualToRadiometric, MAX_POINT_LIGHTS } from './lights.js';
@@ -33,14 +39,60 @@ export interface InstantiateGLBOptions {
   applyLights?: boolean;
   /** Optional linear intensity multiplier applied after CIE 683 lm/W photometric conversion (default `1.0`). */
   lightIntensityScale?: number;
+  /**
+   * Automatically apply a glTF 2.0 `cameras` node transform & lens onto `scene.camera`
+   * (`true` applies camera 0, a number selects a specific camera index, default `false`).
+   */
+  applyCamera?: boolean | number;
 }
 
 export type LoadGLBOptions = InstantiateGLBOptions;
+
+export interface LoadedGlbCamera extends ParsedGlbCamera {
+  /** Owning glTF node index, or `-1` if unattached. */
+  nodeIndex: number;
+  /** World-space eye position of the camera node. */
+  position: Vec3Tuple;
+  /** World-space forward vector (`-Z` of the camera node's world transform, per glTF 2.0 §3.7.3.1). */
+  forward: Vec3Tuple;
+  /** World-space up vector (`+Y` of the camera node's world transform). */
+  up: Vec3Tuple;
+  /** Derived look-at target (`position + forward * targetDistance`). */
+  target: Vec3Tuple;
+}
+
+/**
+ * Applies a world-space `LoadedGlbCamera` (from a `.glb` exported by Blender, `bary`, or Three.js)
+ * cleanly onto a `PerspectiveCamera` and recomputes its view/projection/frustum matrices.
+ */
+export function applyGlbCamera(camera: PerspectiveCamera, glbCam: LoadedGlbCamera): void {
+  camera.setPosition(glbCam.position[0], glbCam.position[1], glbCam.position[2]);
+  camera.lookAt(glbCam.target[0], glbCam.target[1], glbCam.target[2]);
+  camera.up[0] = glbCam.up[0];
+  camera.up[1] = glbCam.up[1];
+  camera.up[2] = glbCam.up[2];
+  if (glbCam.type === 'perspective' && Number.isFinite(glbCam.fovDeg) && glbCam.fovDeg > 1 && glbCam.fovDeg < 179) {
+    camera.fov = glbCam.fovDeg;
+  }
+  if (Number.isFinite(glbCam.znear) && glbCam.znear > 1e-4) {
+    camera.near = glbCam.znear;
+  }
+  if (Number.isFinite(glbCam.zfar) && glbCam.zfar > camera.near + 1e-3) {
+    camera.far = glbCam.zfar;
+  } else if (glbCam.zfar === 0) {
+    camera.far = Math.max(camera.far, 500);
+  }
+  if (glbCam.type === 'perspective' && Number.isFinite(glbCam.aspectRatio) && glbCam.aspectRatio > 1e-3) {
+    camera.aspect = glbCam.aspectRatio;
+  }
+  camera.updateMatrices();
+}
 
 export interface GLBInstance {
   readonly root: EntityHandle;
   readonly entities: EntityHandle[];
   readonly animations: readonly ParsedGlbAnimation[];
+  readonly cameras: readonly LoadedGlbCamera[];
   readonly currentClipIndex: number;
   setClip(indexOrName: number | string, resetTime?: boolean): void;
   setTime(timeSec: number): void;
@@ -59,6 +111,8 @@ export interface LoadedGLBResult extends GLBInstance {
   readonly skinCount: number;
   readonly lightCount: number;
   readonly lights: readonly ParsedGlbLight[];
+  readonly cameraCount: number;
+  readonly cameras: readonly LoadedGlbCamera[];
   readonly parseTimeMs: number;
   readonly gpuUploadTimeMs: number;
 }
@@ -77,10 +131,12 @@ export class GLBAsset {
   readonly animationCount: number;
   readonly skinCount: number;
   readonly lightCount: number;
+  readonly cameraCount: number;
   readonly parseTimeMs: number;
   readonly gpuUploadTimeMs: number;
   readonly animations: readonly ParsedGlbAnimation[];
   readonly lights: readonly ParsedGlbLight[];
+  readonly cameras: readonly ParsedGlbCamera[];
 
   constructor(
     private readonly scene: Scene,
@@ -102,10 +158,12 @@ export class GLBAsset {
     this.animationCount = parsed.animations.length;
     this.skinCount = parsed.skins.length;
     this.lightCount = parsed.lights.length;
+    this.cameraCount = parsed.cameras.length;
     this.parseTimeMs = stats.parseTimeMs;
     this.gpuUploadTimeMs = stats.gpuUploadTimeMs;
     this.animations = parsed.animations;
     this.lights = parsed.lights;
+    this.cameras = parsed.cameras;
   }
 
   /**
@@ -133,6 +191,7 @@ export class GLBAsset {
     });
 
     const entities: EntityHandle[] = [root];
+    const loadedCameras: LoadedGlbCamera[] = [];
     const nodeHandles: EntityHandle[] = [];
     const nodeEntityIds = new Uint32Array(parsed.nodes.length);
     const skinnedNodeTargets: { nodeIndex: number; skinIndex: number; meshEntityIds: number[] }[] = [];
@@ -224,12 +283,14 @@ export class GLBAsset {
         }
       }
 
-      // Instantiate KHR_lights_punctual directional / point / spot lights at exact world transforms
-      if (options.applyLights !== false && parsed.lights.length > 0) {
-        const hasNodeLights = parsed.nodes.some((n) => n.lightIndex >= 0);
+      // Instantiate KHR_lights_punctual lights & extract world-space glTF 2.0 cameras
+      const hasNodeLights = options.applyLights !== false && parsed.lights.length > 0 && parsed.nodes.some((n) => n.lightIndex >= 0);
+      const hasNodeCameras = parsed.cameras.length > 0 && parsed.nodes.some((n) => n.cameraIndex >= 0);
+      if (hasNodeLights || hasNodeCameras) {
+        scene.world.step();
+        const wm = scene.world.views().worldMatrices;
+
         if (hasNodeLights) {
-          scene.world.step();
-          const wm = scene.world.views().worldMatrices;
           const intensityScale =
             options.lightIntensityScale !== undefined &&
             Number.isFinite(options.lightIntensityScale) &&
@@ -284,7 +345,39 @@ export class GLBAsset {
             }
           }
         }
+
+        if (hasNodeCameras) {
+          for (let i = 0; i < parsed.nodes.length; i++) {
+            const ci = parsed.nodes[i].cameraIndex;
+            if (ci < 0 || ci >= parsed.cameras.length) continue;
+            const cDef = parsed.cameras[ci];
+            const slot = nodeEntityIds[i] & 0x000f_ffff;
+            const base = slot * 16;
+            const pos: Vec3Tuple = [wm[base + 12], wm[base + 13], wm[base + 14]];
+            // glTF 2.0 §3.7.3.1: cameras look down local -Z with +Y up
+            const rawFwd = normalize3(-wm[base + 8], -wm[base + 9], -wm[base + 10]);
+            const forward: Vec3Tuple =
+              rawFwd[0] === 0 && rawFwd[1] === 0 && rawFwd[2] === 0 ? [0, 0, -1] : rawFwd;
+            const rawUp = normalize3(wm[base + 4], wm[base + 5], wm[base + 6]);
+            const up: Vec3Tuple =
+              rawUp[0] === 0 && rawUp[1] === 0 && rawUp[2] === 0 ? [0, 1, 0] : rawUp;
+            const dist = Math.max(1.0, Math.hypot(pos[0], pos[1], pos[2]));
+            const target: Vec3Tuple = [
+              pos[0] + forward[0] * dist,
+              pos[1] + forward[1] * dist,
+              pos[2] + forward[2] * dist,
+            ];
+            loadedCameras.push({ ...cDef, nodeIndex: i, position: pos, forward, up, target });
+          }
+        }
       }
+    }
+
+    if (options.applyCamera !== undefined && options.applyCamera !== false && loadedCameras.length > 0) {
+      const camIdx = typeof options.applyCamera === 'number'
+        ? Math.max(0, Math.min(options.applyCamera, loadedCameras.length - 1))
+        : 0;
+      applyGlbCamera(scene.camera, loadedCameras[camIdx]);
     }
 
     // Bind deduplicated skeletal skin instances inside Rust AnimationSystem.
@@ -352,6 +445,7 @@ export class GLBAsset {
       root,
       entities,
       animations: parsed.animations,
+      cameras: loadedCameras,
       get currentClipIndex() {
         return currentClipIndex;
       },
@@ -591,6 +685,8 @@ export async function loadGLBIntoScene(
     skinCount: asset.skinCount,
     lightCount: asset.lightCount,
     lights: asset.lights,
+    cameraCount: inst.cameras.length,
+    cameras: inst.cameras,
     parseTimeMs: asset.parseTimeMs,
     gpuUploadTimeMs: asset.gpuUploadTimeMs,
   };

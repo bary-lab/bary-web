@@ -2,6 +2,14 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.17] - 2026-12-28
+
+### Added — Standard glTF 2.0 `cameras` Bidirectional Interop (`perspective` & `orthographic`) + `applyCamera` Framing
+- **Rust WASM glTF 2.0 Camera Parser (`crates/bary-core/src/gltf.rs`, `crates/bary-wasm/src/lib.rs`, `packages/engine/src/wasm/kernel.ts`)**:
+  - Parsed standard glTF 2.0 `"cameras"` definitions (`perspective` `yfov`/`aspectRatio`/`znear`/`zfar` including infinite `zfar = 0`, and `orthographic` `xmag`/`ymag`/`znear`/`zfar`) plus per-node `"camera"` bindings with out-of-bounds index clamping (`cameraIndex`).
+- **Scene GLB Camera Extraction & Framing (`packages/engine/src/scene/gltf.ts`, `packages/engine/src/index.ts`)**:
+  - Extracted world-space `LoadedGlbCamera` poses (eye `position`, glTF 2.0 §3.7.3.1 `-Z` `forward`, `+Y` `up`, and `target`) on `GLBInstance.cameras` & `LoadedGLBResult.cameras`, exported `applyGlbCamera(camera, glbCam)`, and added `InstantiateGLBOptions.applyCamera?: boolean | number` for seamless 1:1 shot framing when importing `.glb` scenes exported from Blender, headless `bary v2.5.15+`, or Three.js.
+
 ## [2.4.16] - 2026-12-28
 
 ### Upgraded — Standalone Zero-CDN HTML Viewer Cinema Upgrade (`Cook-Torrance GGX` + `AgX Punchy` + Multi-Light + Full KHR PBR)

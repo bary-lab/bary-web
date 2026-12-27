@@ -34,6 +34,23 @@ pub const LIGHT_DIRECTIONAL: u8 = 0;
 pub const LIGHT_POINT: u8 = 1;
 pub const LIGHT_SPOT: u8 = 2;
 
+pub const CAMERA_PERSPECTIVE: u8 = 0;
+pub const CAMERA_ORTHOGRAPHIC: u8 = 1;
+
+#[derive(Debug, Clone)]
+pub struct ParsedCamera {
+    pub name: String,
+    /// `CAMERA_PERSPECTIVE` (`0`) or `CAMERA_ORTHOGRAPHIC` (`1`).
+    pub kind: u8,
+    /// Vertical FOV in radians (`perspective.yfov`) or `orthographic.ymag`.
+    pub yfov: f32,
+    /// Optional aspect ratio (`0.0` = viewport aspect) or `orthographic.xmag`.
+    pub aspect_or_xmag: f32,
+    pub znear: f32,
+    /// Far clip plane (`0.0` = glTF 2.0 infinite perspective projection).
+    pub zfar: f32,
+}
+
 #[derive(Debug, Clone)]
 pub struct ParsedLight {
     /// `LIGHT_DIRECTIONAL` (`0`), `LIGHT_POINT` (`1`), or `LIGHT_SPOT` (`2`).
@@ -200,6 +217,8 @@ pub struct ParsedNode {
     pub skin_index: i32,
     /// Index into `ParsedGlb::lights` via node `extensions.KHR_lights_punctual.light`, or `-1`.
     pub light_index: i32,
+    /// Index into `ParsedGlb::cameras` via node `camera`, or `-1`.
+    pub camera_index: i32,
     pub translation: [f32; 3],
     pub rotation: [f32; 4],
     pub scale: [f32; 3],
@@ -225,6 +244,7 @@ pub struct ParsedGlb {
     pub animations: Vec<AnimationClip>,
     pub skins: Vec<ParsedSkin>,
     pub lights: Vec<ParsedLight>,
+    pub cameras: Vec<ParsedCamera>,
 }
 
 /// Flips triangle winding order in place (`(i0, i1, i2) -> (i0, i2, i1)`) for static negative-scale meshes.
@@ -2174,6 +2194,80 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
         }
     }
 
+    // 6b. Parse standard glTF 2.0 cameras (perspective & orthographic)
+    let mut cameras = Vec::new();
+    if let Some(cam_arr) = root.get("cameras").and_then(Json::as_arr) {
+        for (ci, cobj) in cam_arr.iter().enumerate() {
+            let name = cobj
+                .get("name")
+                .and_then(Json::as_str)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| format!("camera_{ci}"));
+            let is_ortho = cobj.get("type").and_then(Json::as_str) == Some("orthographic");
+            if is_ortho {
+                let o = cobj.get("orthographic");
+                let xmag = o
+                    .and_then(|v| v.get("xmag"))
+                    .and_then(Json::as_f32)
+                    .filter(|&x| x > 1e-4)
+                    .unwrap_or(1.0);
+                let ymag = o
+                    .and_then(|v| v.get("ymag"))
+                    .and_then(Json::as_f32)
+                    .filter(|&y| y > 1e-4)
+                    .unwrap_or(1.0);
+                let znear = o
+                    .and_then(|v| v.get("znear"))
+                    .and_then(Json::as_f32)
+                    .unwrap_or(0.01);
+                let zfar = o
+                    .and_then(|v| v.get("zfar"))
+                    .and_then(Json::as_f32)
+                    .filter(|&z| z > znear + 1e-4)
+                    .unwrap_or(znear + 500.0);
+                cameras.push(ParsedCamera {
+                    name,
+                    kind: CAMERA_ORTHOGRAPHIC,
+                    yfov: ymag,
+                    aspect_or_xmag: xmag,
+                    znear,
+                    zfar,
+                });
+            } else {
+                let p = cobj.get("perspective");
+                let yfov = p
+                    .and_then(|v| v.get("yfov"))
+                    .and_then(Json::as_f32)
+                    .unwrap_or(core::f32::consts::FRAC_PI_4)
+                    .clamp(0.01, core::f32::consts::PI - 0.01);
+                let aspect = p
+                    .and_then(|v| v.get("aspectRatio"))
+                    .and_then(Json::as_f32)
+                    .filter(|&a| a > 1e-4)
+                    .unwrap_or(0.0);
+                let znear = p
+                    .and_then(|v| v.get("znear"))
+                    .and_then(Json::as_f32)
+                    .map(|z| z.max(1e-4))
+                    .unwrap_or(0.05);
+                let zfar = p
+                    .and_then(|v| v.get("zfar"))
+                    .and_then(Json::as_f32)
+                    .filter(|&z| z > znear + 1e-4)
+                    .unwrap_or(0.0);
+                cameras.push(ParsedCamera {
+                    name,
+                    kind: CAMERA_PERSPECTIVE,
+                    yfov,
+                    aspect_or_xmag: aspect,
+                    znear,
+                    zfar,
+                });
+            }
+        }
+    }
+
     // 7. Parse node hierarchy (strict cycle detection + per-node morph weights + world determinant)
     let mut nodes = Vec::new();
     if let Some(node_arr) = root.get("nodes").and_then(Json::as_arr) {
@@ -2274,6 +2368,11 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
                 .and_then(Json::as_i32)
                 .filter(|&idx| idx >= 0 && (idx as usize) < lights.len())
                 .unwrap_or(-1);
+            let camera_index = n
+                .get("camera")
+                .and_then(Json::as_i32)
+                .filter(|&idx| idx >= 0 && (idx as usize) < cameras.len())
+                .unwrap_or(-1);
 
             nodes.push(ParsedNode {
                 parent: parents[i],
@@ -2281,6 +2380,7 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
                 primitive_count,
                 skin_index,
                 light_index,
+                camera_index,
                 translation,
                 rotation,
                 scale,
@@ -2393,6 +2493,7 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
         animations,
         skins,
         lights,
+        cameras,
     })
 }
 
@@ -3455,5 +3556,54 @@ mod tests {
         assert!((parsed.materials[0].transmission - 0.94).abs() < 1e-4);
         assert!((parsed.materials[0].ior - 1.77).abs() < 1e-4);
         assert_eq!(parsed.materials[0].alpha_mode, ALPHA_BLEND);
+    }
+
+    #[test]
+    fn parses_gltf_cameras_perspective_orthographic_and_node_bindings() {
+        let json = r#"{
+          "asset": { "version": "2.0" },
+          "cameras": [
+            {
+              "name": "HeroShot",
+              "type": "perspective",
+              "perspective": { "aspectRatio": 1.7777778, "yfov": 0.7853982, "znear": 0.1, "zfar": 250.0 }
+            },
+            {
+              "name": "InfinitePersp",
+              "type": "perspective",
+              "perspective": { "yfov": 0.9, "znear": 0.05 }
+            },
+            {
+              "name": "IsoDraft",
+              "type": "orthographic",
+              "orthographic": { "xmag": 4.0, "ymag": 2.25, "znear": 0.01, "zfar": 100.0 }
+            }
+          ],
+          "nodes": [
+            { "name": "HeroCamNode", "translation": [0.0, 2.5, 6.0], "camera": 0 },
+            { "name": "OrthoCamNode", "translation": [10.0, 10.0, 10.0], "camera": 2 },
+            { "name": "InvalidCamNode", "camera": 99 }
+          ],
+          "scenes": [{ "nodes": [0, 1, 2] }],
+          "scene": 0
+        }"#;
+        let glb = build_test_glb(json, &[]);
+        let parsed = parse_glb(&glb).expect("glTF cameras GLB must parse");
+        assert_eq!(parsed.cameras.len(), 3);
+        assert_eq!(parsed.cameras[0].name, "HeroShot");
+        assert_eq!(parsed.cameras[0].kind, CAMERA_PERSPECTIVE);
+        assert!((parsed.cameras[0].yfov - core::f32::consts::FRAC_PI_4).abs() < 1e-4);
+        assert!((parsed.cameras[0].aspect_or_xmag - 1.777_777_8).abs() < 1e-4);
+        assert!((parsed.cameras[0].znear - 0.1).abs() < 1e-4);
+        assert!((parsed.cameras[0].zfar - 250.0).abs() < 1e-3);
+
+        assert_eq!(parsed.cameras[1].zfar, 0.0); // infinite perspective
+        assert_eq!(parsed.cameras[2].kind, CAMERA_ORTHOGRAPHIC);
+        assert!((parsed.cameras[2].aspect_or_xmag - 4.0).abs() < 1e-4);
+        assert!((parsed.cameras[2].yfov - 2.25).abs() < 1e-4);
+
+        assert_eq!(parsed.nodes[0].camera_index, 0);
+        assert_eq!(parsed.nodes[1].camera_index, 2);
+        assert_eq!(parsed.nodes[2].camera_index, -1); // out-of-bounds clamped safely
     }
 }
