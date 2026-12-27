@@ -2,6 +2,15 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.19] - 2026-12-28
+
+### Upgraded — Tangent-Plane 12-Tap Horizon SSAO & 3×3 Joint Bilateral Depth-Aware Filter (Zero Halo Bleeding)
+- **Min-Slope Tangent-Plane 12-Tap Golden-Angle SSAO (`packages/engine/src/renderer/postprocess.ts`)**:
+  - Upgraded `fs_ssao` (both single-sample and MSAA depth targets) from an 8-tap flat depth-step check to a **12-tap Golden-Angle spiral** horizon estimator with **one-sided min-slope tangent-plane reconstruction** (`zPlane = z0 + dzdx * ox + dzdy * oy`), eliminating self-occlusion striping on sloped floors/ramps while preserving crisp interior crevices.
+  - Upgraded the half-resolution intermediate SSAO target (`ssaoTex`) to `rgba16float` packing `(ao, linearDepthMeters)` with zero extra bind-group slots and **0 B WASM growth**.
+- **3×3 Joint Bilateral Depth-Aware Filter (`packages/engine/src/renderer/postprocess.ts`, `index.ts`)**:
+  - Replaced the blind 5-tap box blur in `fs_ssao_blur` with an exact `textureLoad` **3×3 Gaussian-spatial × exponential-depth bilateral filter** (`exp(-|z_i - z_0| / max(|z_0| * 0.045, 0.08))`), eliminating dark SSAO halo bleeding across sharp foreground/background silhouettes, and exported `computeBilateralDepthWeight`.
+
 ## [2.4.18] - 2026-12-28
 
 ### Added — glTF 2.0 `KHR_materials_volume` (Beer-Lambert Volumetric Colored Glass Absorption) & `bary/three` Volume Parity

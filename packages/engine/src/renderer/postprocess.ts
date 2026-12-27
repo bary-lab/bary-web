@@ -15,6 +15,18 @@ export const MIN_BLOOM_MIPS = 4;
 export const MAX_BLOOM_MIPS = 7;
 
 /**
+ * Edge-stopping depth weight for the 3x3 Joint Bilateral SSAO filter:
+ * `exp(-|zSample - zCenter| / max(zCenter * 0.045, 0.08))`.
+ * Preserves crisp silhouette edges between foreground objects and background/sky.
+ */
+export function computeBilateralDepthWeight(zCenter: number, zSample: number): number {
+  if (!Number.isFinite(zCenter) || !Number.isFinite(zSample)) return 0.0;
+  const dz = Math.abs(zSample - zCenter);
+  const sigma = Math.max(Math.abs(zCenter) * 0.045, 0.08);
+  return Math.exp(-dz / sigma);
+}
+
+/**
  * Computes the adaptive bloom mipmap pyramid depth (`4..7`) so the coarsest mip
  * converges to the same ~`60×33` physical grid across 1080p, 4K Retina, and 8K displays,
  * keeping bloom halo radius resolution-independent.
@@ -84,32 +96,45 @@ fn fs_ssao(in: VSOut) -> @location(0) vec4<f32> {
 
   let d0 = ${loadDepth('baseCoord')};
   if (d0 >= 0.9998) {
-    return vec4<f32>(1.0, 1.0, 1.0, 1.0);
+    return vec4<f32>(1.0, u.params.w, 0.0, 1.0);
   }
   let z0 = linearizeDepth(d0);
 
+  // One-sided min-slope tangent-plane reconstruction prevents self-occlusion on tilted floors/ramps
+  // while remaining immune to depth jumps across silhouette edges.
+  let zL = linearizeDepth(${loadDepth('baseCoord + vec2<i32>(-2, 0)')});
+  let zR = linearizeDepth(${loadDepth('baseCoord + vec2<i32>( 2, 0)')});
+  let zU = linearizeDepth(${loadDepth('baseCoord + vec2<i32>( 0,-2)')});
+  let zD = linearizeDepth(${loadDepth('baseCoord + vec2<i32>( 0, 2)')});
+  let dzdx = select(zR - z0, z0 - zL, abs(z0 - zL) < abs(zR - z0)) * 0.5;
+  let dzdy = select(zD - z0, z0 - zU, abs(z0 - zU) < abs(zD - z0)) * 0.5;
+
   let noise = fract(52.9829189 * fract(dot(in.pos.xy, vec2<f32>(0.06711056, 0.00583715))));
   let baseAngle = noise * 6.2831853;
-  let radiusPx = clamp(u.tuning.x * (8.0 / max(z0, 1.5)), 4.0, 26.0);
+  let radiusPx = clamp(u.tuning.x * (8.0 / max(z0, 1.5)), 4.0, 28.0);
+  let bias = u.tuning.z * max(z0 * 0.015, 0.012);
+  let maxRange = max(z0 * 0.16, 0.45);
 
   var occ = 0.0;
-  const TAPS: i32 = 8;
+  const TAPS: i32 = 12;
   for (var i = 0; i < TAPS; i = i + 1) {
     let fi = (f32(i) + 0.5) / f32(TAPS);
-    let ang = baseAngle + fi * 15.07964;
+    let ang = baseAngle + f32(i) * 2.39996323;
     let r = radiusPx * sqrt(fi);
-    let off = vec2<i32>(i32(cos(ang) * r), i32(sin(ang) * r));
-    let coord = baseCoord + off;
+    let ox = cos(ang) * r;
+    let oy = sin(ang) * r;
+    let coord = baseCoord + vec2<i32>(i32(ox), i32(oy));
     let ds = ${loadDepth('coord')};
     let zs = linearizeDepth(ds);
-    let dz = z0 - zs;
-    let rangeFade = smoothstep(0.0, 1.0, 1.0 - abs(dz) / max(z0 * 0.18, 0.45));
-    let occluded = step(u.tuning.z * max(z0 * 0.02, 0.01), dz);
-    occ = occ + occluded * rangeFade;
+    let zPlane = z0 + dzdx * ox + dzdy * oy;
+    let dz = zPlane - zs;
+    let rangeFade = smoothstep(0.0, 1.0, 1.0 - abs(z0 - zs) / maxRange);
+    let horizon = smoothstep(bias, bias + maxRange * 0.35, dz);
+    occ = occ + horizon * rangeFade;
   }
 
-  let ao = clamp(1.0 - (occ / f32(TAPS)) * u.tuning.y, 0.25, 1.0);
-  return vec4<f32>(ao, ao, ao, 1.0);
+  let ao = clamp(1.0 - (occ / f32(TAPS)) * u.tuning.y * 1.25, 0.22, 1.0);
+  return vec4<f32>(ao, z0, 0.0, 1.0);
 }
 `;
 }
@@ -243,13 +268,29 @@ struct BlurParams {
 
 @fragment
 fn fs_ssao_blur(in: VSOut) -> @location(0) vec4<f32> {
-  let t = u.texelSize.xy;
-  var sum = textureSample(srcTex, linSamp, in.uv).r * 0.25;
-  sum = sum + textureSample(srcTex, linSamp, in.uv + vec2<f32>( t.x,  t.y)).r * 0.1875;
-  sum = sum + textureSample(srcTex, linSamp, in.uv + vec2<f32>(-t.x,  t.y)).r * 0.1875;
-  sum = sum + textureSample(srcTex, linSamp, in.uv + vec2<f32>( t.x, -t.y)).r * 0.1875;
-  sum = sum + textureSample(srcTex, linSamp, in.uv + vec2<f32>(-t.x, -t.y)).r * 0.1875;
-  return vec4<f32>(sum, sum, sum, 1.0);
+  // 3x3 Joint Bilateral Depth-Aware Filter (eliminates SSAO halo bleeding across silhouettes)
+  let dims = vec2<i32>(textureDimensions(srcTex));
+  let maxCoord = max(dims - vec2<i32>(1), vec2<i32>(0));
+  let pix = clamp(vec2<i32>(in.uv * vec2<f32>(dims)), vec2<i32>(0), maxCoord);
+  let center = textureLoad(srcTex, pix, 0);
+  let z0 = center.g;
+  let invSigma = 1.0 / max(abs(z0) * 0.045, 0.08);
+
+  var sumAo = center.r * 4.0;
+  var sumW = 4.0;
+  for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
+    for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
+      if (dx == 0 && dy == 0) { continue; }
+      let c = clamp(pix + vec2<i32>(dx, dy), vec2<i32>(0), maxCoord);
+      let s = textureLoad(srcTex, c, 0);
+      let spatial = select(1.0, 2.0, dx == 0 || dy == 0);
+      let w = spatial * exp(-abs(s.g - z0) * invSigma);
+      sumAo = sumAo + s.r * w;
+      sumW = sumW + w;
+    }
+  }
+  let ao = sumAo / max(sumW, 1e-4);
+  return vec4<f32>(ao, ao, ao, 1.0);
 }
 
 fn karisWeight(c: vec3<f32>) -> f32 {
@@ -533,7 +574,7 @@ export class PostProcessor {
     this.ssaoPipe = device.createRenderPipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [this.ssaoLayout] }),
       vertex: { module: ssaoMod, entryPoint: 'vs_fs' },
-      fragment: { module: ssaoMod, entryPoint: 'fs_ssao', targets: [{ format: 'rgba8unorm' }] },
+      fragment: { module: ssaoMod, entryPoint: 'fs_ssao', targets: [{ format: 'rgba16float' }] },
       primitive: { topology: 'triangle-list' },
     });
 
@@ -647,7 +688,7 @@ export class PostProcessor {
     const hh = Math.max(1, h >> 1);
     this.ssaoTex = this.device.createTexture({
       size: [hw, hh, 1],
-      format: 'rgba8unorm',
+      format: 'rgba16float',
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     });
     this.ssaoBlurTex = this.device.createTexture({
