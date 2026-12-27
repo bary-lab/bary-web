@@ -323,6 +323,13 @@ body,
   font-weight: 600;
 }
 
+.rail-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .pill-stat {
   font-family: var(--font-mono);
   font-size: 11px;
@@ -331,6 +338,35 @@ body,
   border-radius: 999px;
   border: 1px solid var(--border);
   background: rgba(8, 10, 14, 0.55);
+}
+
+.pill-link {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-primary);
+  text-decoration: none;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(8, 10, 14, 0.55);
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+
+.pill-link:hover {
+  border-color: var(--border-strong);
+  color: var(--accent-bary);
+}
+
+.pill-link-accent {
+  border-color: var(--border-strong);
+  background: var(--accent-bary-soft);
+  color: var(--accent-bary);
+  font-weight: 600;
+}
+
+.pill-link-accent:hover {
+  background: var(--accent-bary);
+  color: #0b0d10;
 }
 
 /* Left Live Telemetry Instrument */

@@ -11,6 +11,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+import { assetUrl } from '../assets.js';
 
 export type TokyoViewMode = 'split' | 'bary' | 'three';
 export type TokyoBlockCount = 1 | 4 | 9 | 16 | 36;
@@ -67,7 +68,7 @@ export interface TokyoComparisonController {
   dispose(): void;
 }
 
-const TOKYO_MODEL_URL = '/models/LittlestTokyo.glb';
+const TOKYO_MODEL_URL = assetUrl('models/LittlestTokyo.glb');
 const BLOCK_SPACING = 6.4;
 
 function computeBlockPositions(blocks: TokyoBlockCount): [number, number, number][] {
@@ -127,7 +128,7 @@ export async function createTokyoComparison(
   initialMood: TokyoMood = 'tokyo-night',
   onStatus?: (msg: string) => void,
 ): Promise<TokyoComparisonController> {
-  configureDracoDecoder({ decoderPath: '/draco/' });
+  configureDracoDecoder({ decoderPath: assetUrl('draco/') });
 
   host.innerHTML = '';
   const root = document.createElement('div');
@@ -154,7 +155,7 @@ export async function createTokyoComparison(
   const rightTag = document.createElement('div');
   rightTag.className = 'pane-badge bary';
   rightTag.innerHTML = `
-    <span class="pane-title" id="tokyo-bary-title">Bary 2.1 — Cyber Tokyo Rain Night</span>
+    <span class="pane-title" id="tokyo-bary-title">Bary Web 2.4 — Cyber Tokyo Rain Night</span>
     <span class="pane-sub" id="tokyo-bary-meta">Loading LittlestTokyo.glb…</span>
   `;
   rightPane.appendChild(rightCanvas);
@@ -219,7 +220,7 @@ export async function createTokyoComparison(
   threeCamera.lookAt(0, 0.5, 0);
 
   const dracoLoader = new DRACOLoader();
-  dracoLoader.setDecoderPath('/draco/');
+  dracoLoader.setDecoderPath(assetUrl('draco/'));
   const gltfLoader = new GLTFLoader();
   gltfLoader.setDRACOLoader(dracoLoader);
 
@@ -289,7 +290,7 @@ export async function createTokyoComparison(
         groundColor: [0.32, 0.30, 0.28],
         intensity: 0.95,
       });
-      elBaryTitle.textContent = 'Bary 2.1 — Direct-SDR Parity (Same Pipeline)';
+      elBaryTitle.textContent = 'Bary Web 2.4 — Direct-SDR Parity (Same Pipeline)';
     } else if (nextMood === 'tokyo-night') {
       sc.setMood('tokyo-night');
       r.shadowsEnabled = true;
@@ -320,7 +321,7 @@ export async function createTokyoComparison(
         });
         rainParticles.attractor = [0.6, 1.4, 0.8];
       }
-      elBaryTitle.textContent = 'Bary 2.1 — Cyber Tokyo Rain Night (Wet SSR + 8 Neon Lights + Bloom)';
+      elBaryTitle.textContent = 'Bary Web 2.4 — Cyber Tokyo Rain Night (Wet SSR + 8 Neon Lights + Bloom)';
     } else if (nextMood === 'sunset') {
       sc.setMood('sunset');
       r.shadowsEnabled = true;
@@ -330,7 +331,7 @@ export async function createTokyoComparison(
         sc.lights.addPointLight({ position: [0.85, 0.55, 2.05], color: [1.0, 0.60, 0.22], intensity: 3.2, range: 4.6 });
         sc.lights.addPointLight({ position: [-0.95, 1.45, 1.85], color: [1.0, 0.72, 0.36], intensity: 2.2, range: 4.2 });
       }
-      elBaryTitle.textContent = 'Bary 2.1 — Golden Sunset (God Rays + 12-Tap Soft Shadows + Wet SSR)';
+      elBaryTitle.textContent = 'Bary Web 2.4 — Golden Sunset (God Rays + 12-Tap Soft Shadows + Wet SSR)';
     } else {
       sc.setMood('day');
       r.shadowsEnabled = true;
@@ -340,7 +341,7 @@ export async function createTokyoComparison(
         sc.lights.addPointLight({ position: [0.85, 0.55, 1.85], color: [1.0, 0.68, 0.30], intensity: 3.4, range: 4.5 });
         sc.lights.addPointLight({ position: [-0.95, 1.35, 1.55], color: [1.0, 0.76, 0.42], intensity: 2.6, range: 4.2 });
       }
-      elBaryTitle.textContent = 'Bary 2.1 — Daylight HDR (Vogel Soft Shadows + SSAO + Bloom)';
+      elBaryTitle.textContent = 'Bary Web 2.4 — Daylight HDR (Vogel Soft Shadows + SSAO + Bloom)';
     }
   }
 
@@ -660,7 +661,7 @@ export async function createTokyoComparison(
 
           root.className = 'tokyo-stage view-bary';
           syncSizes();
-          onProgress?.(`Benchmarking Bary 2.1 Direct-SDR (${blocks}× LittlestTokyo)...`);
+          onProgress?.(`Benchmarking Bary Web 2.4 Direct-SDR (${blocks}× LittlestTokyo)...`);
           const fRes = await measureEngine(
             (dt) => {
               baryEngine.render(dt);

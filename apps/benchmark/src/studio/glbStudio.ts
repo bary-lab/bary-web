@@ -7,6 +7,7 @@ import {
 } from 'bary';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { BenchmarkLiveStats } from '../benchmarks/palette.js';
+import { assetUrl } from '../assets.js';
 
 export interface GlbParseComparison {
   fileName: string;
@@ -83,7 +84,7 @@ export async function createGlbStudio(
   });
 
   // Load real multi-node textured PBR binary GLB via Rust WASM parser
-  const loaded = await scene.loadGLB('/models/bary-foundry-core.glb', { position: [0, 0, 0] });
+  const loaded = await scene.loadGLB(assetUrl('models/bary-foundry-core.glb'), { position: [0, 0, 0] });
   onLoaded(
     `Loaded bary-foundry-core.glb — ${loaded.meshCount} meshes, ${loaded.materialCount} PBR materials, ${loaded.textureCount} PNG textures (Rust parse: ${loaded.parseTimeMs.toFixed(2)} ms)`,
   );
@@ -185,7 +186,7 @@ export async function createGlbStudio(
       autoSpin = enabled;
     },
     async runGlbParseBenchmark(): Promise<GlbParseComparison> {
-      const res = await fetch('/models/benchmark-complex.glb');
+      const res = await fetch(assetUrl('models/benchmark-complex.glb'));
       const arrayBuf = await res.arrayBuffer();
       const u8 = new Uint8Array(arrayBuf);
       const runs = 5;

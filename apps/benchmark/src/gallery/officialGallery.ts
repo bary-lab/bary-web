@@ -11,6 +11,7 @@ import {
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { BenchmarkLiveStats } from '../benchmarks/palette.js';
 import type { GlbParseComparison } from '../studio/glbStudio.js';
+import { assetUrl } from '../assets.js';
 
 export type OfficialModelId = 'helmet' | 'robot' | 'foundry';
 
@@ -39,7 +40,7 @@ export async function createOfficialGallery(
   initialModel: OfficialModelId = 'helmet',
   onUpdate?: (state: GalleryState) => void,
 ): Promise<OfficialGalleryController> {
-  configureDracoDecoder({ decoderPath: '/draco/' });
+  configureDracoDecoder({ decoderPath: assetUrl('draco/') });
 
   host.innerHTML = '';
   const canvas = document.createElement('canvas');
@@ -114,10 +115,10 @@ export async function createOfficialGallery(
     if (existing) return existing;
     const url =
       id === 'helmet'
-        ? '/models/DamagedHelmet.glb'
+        ? assetUrl('models/DamagedHelmet.glb')
         : id === 'robot'
-          ? '/models/RobotExpressive.glb'
-          : '/models/bary-foundry-core.glb';
+          ? assetUrl('models/RobotExpressive.glb')
+          : assetUrl('models/bary-foundry-core.glb');
     const asset = await engine.scene.loadGLBAsset(url);
     cachedAssets.set(id, asset);
     return asset;
@@ -327,7 +328,7 @@ export async function createOfficialGallery(
       }
     },
     async runGlbParseBenchmark(): Promise<GlbParseComparison> {
-      const res = await fetch('/models/benchmark-complex.glb');
+      const res = await fetch(assetUrl('models/benchmark-complex.glb'));
       const arrayBuf = await res.arrayBuffer();
       const u8 = new Uint8Array(arrayBuf);
       const runs = 5;

@@ -98,7 +98,7 @@ export async function createBaryBenchmarkRunner(
   });
 
   return {
-    label: `Bary 2.1 (WebGPU + Rust)`,
+    label: `Bary Web 2.4 (WebGPU + Rust)`,
     isThree: false,
     getStats(): BenchmarkLiveStats {
       return {

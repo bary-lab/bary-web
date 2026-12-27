@@ -317,7 +317,7 @@ async function triggerTokyoBenchmark(counts: TokyoBlockCount[]): Promise<TokyoBe
 async function enterTokyoMode(): Promise<void> {
   cleanupActive();
   engineStatusDot.className = 'status-dot';
-  activeEngineLabel.textContent = 'Bary 2.1 vs Three.js 0.188';
+  activeEngineLabel.textContent = 'Bary Web 2.4 vs Three.js 0.188';
   telemetryPanel.classList.toggle('compact-hidden', tokyoView === 'split');
   renderTokyoPanel();
 
@@ -413,7 +413,7 @@ async function enterPhysicsMode(): Promise<void> {
   cleanupActive();
   telemetryPanel.classList.remove('compact-hidden');
   engineStatusDot.className = 'status-dot';
-  activeEngineLabel.textContent = 'Bary 2.1 — 500k GPU + Physics';
+  activeEngineLabel.textContent = 'Bary Web 2.4 — 500k GPU + Physics';
 
   activePhysics = await createPhysicsArena(host, physicsBodies, physicsParticles, (st) => {
     renderPhysicsPanel(st);
@@ -637,7 +637,7 @@ async function enterGalleryMode(): Promise<void> {
   cleanupActive();
   telemetryPanel.classList.remove('compact-hidden');
   engineStatusDot.className = 'status-dot';
-  activeEngineLabel.textContent = 'Bary 2.1 — Official Gallery';
+  activeEngineLabel.textContent = 'Bary Web 2.4 — Official Gallery';
 
   activeGallery = await createOfficialGallery(host, galleryModel, (st) => {
     renderGalleryPanel(st);
@@ -700,7 +700,7 @@ function renderBenchmarkPanel(statusMsg = ''): void {
                     : null;
                 return `
                   <tr class="${r.engine === 'bary' ? 'bary-row' : ''}">
-                    <td>${r.label.replace('Three.js 0.188 ', 'Three ').replace('Bary 2.1 ', 'Bary ')}</td>
+                    <td>${r.label.replace('Three.js 0.188 ', 'Three ').replace('Bary Web 2.4 ', 'Bary ')}</td>
                     <td>${r.avgFps.toFixed(1)}</td>
                     <td>${r.avgCpuMs.toFixed(2)}${cpuSpeedup && cpuSpeedup > 1.15 ? ` <span class="badge-win">${cpuSpeedup.toFixed(1)}×</span>` : ''}</td>
                     <td>${r.p99FrameMs.toFixed(1)}</td>
@@ -806,7 +806,7 @@ async function enterVerifyMode(): Promise<VerificationReport> {
   controlPanel.classList.remove('tokyo-dock');
   telemetryPanel.classList.remove('compact-hidden');
   engineStatusDot.className = 'status-dot';
-  activeEngineLabel.textContent = 'Bary 2.1 — Verification';
+  activeEngineLabel.textContent = 'Bary Web 2.4 — Verification';
 
   const liveChecks: VerificationReport['checks'] = [];
   const paintVerify = (finalReport?: VerificationReport) => {
@@ -814,11 +814,11 @@ async function enterVerifyMode(): Promise<VerificationReport> {
       ? `<div class="callout-box" style="border-color:${finalReport.allPassed ? 'rgba(16,185,129,0.55)' : 'rgba(239,68,68,0.55)'};color:${finalReport.allPassed ? '#6ee7b7' : '#fca5a5'}">
           ${finalReport.allPassed ? `ALL ${finalReport.totalCount} CHECKS PASSED` : 'VERIFICATION FAILED'} — ${finalReport.passedCount}/${finalReport.totalCount} · ${finalReport.webgpuValidationErrors.length} WebGPU errors
         </div>`
-      : `<div class="callout-box">Executing 2.1.0 full WebGPU verification suite…</div>`;
+      : `<div class="callout-box">Executing 2.4.0 full WebGPU verification suite…</div>`;
 
     controlPanel.innerHTML = `
       <div>
-        <div class="section-heading">Bary 2.1.0 WebGPU Audit (20 Checks)</div>
+        <div class="section-heading">Bary Web 2.4.0 WebGPU Audit (20 Checks)</div>
         <p class="section-desc">Validates Rust Physics, 500k GPU Particles, SSR, God Rays, Draco, Skinning, bary/three &amp; 0 GPU errors.</p>
       </div>
       ${banner}

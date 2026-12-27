@@ -7,6 +7,7 @@ import {
   type BaryEngine,
 } from 'bary';
 import * as THREE_COMPAT from 'bary/three';
+import { assetUrl } from '../assets.js';
 
 export interface VerificationCheck {
   id: string;
@@ -29,7 +30,7 @@ export async function runFullVerificationSuite(
   host: HTMLElement,
   onCheckDone?: (check: VerificationCheck) => void,
 ): Promise<{ report: VerificationReport; engine: BaryEngine | null }> {
-  configureDracoDecoder({ decoderPath: '/draco/' });
+  configureDracoDecoder({ decoderPath: assetUrl('draco/') });
 
   host.innerHTML = '';
   const canvas = document.createElement('canvas');
@@ -161,21 +162,21 @@ export async function runFullVerificationSuite(
     });
 
     await runCheck('glb-foundry', 'Binary GLB 2.0 Loading (Hierarchy + Mipmapped PNGs)', async () => {
-      const glb = await scene.loadGLB('/models/bary-foundry-core.glb', { position: [0, 0, -2.5], scale: 0.65 });
+      const glb = await scene.loadGLB(assetUrl('models/bary-foundry-core.glb'), { position: [0, 0, -2.5], scale: 0.65 });
       eng.render(0.016);
       glb.dispose();
       return `${glb.meshCount} meshes, ${glb.textureCount} mipmapped PNGs in ${glb.parseTimeMs.toFixed(2)}ms`;
     });
 
     await runCheck('glb-helmet', 'Official DamagedHelmet.glb (5-Texture sRGB/Linear PBR + IBL)', async () => {
-      const helmet = await scene.loadGLB('/models/DamagedHelmet.glb', { position: [0, 2, 0] });
+      const helmet = await scene.loadGLB(assetUrl('models/DamagedHelmet.glb'), { position: [0, 2, 0] });
       eng.render(0.016);
       helmet.dispose();
       return `DamagedHelmet rendered (${helmet.textureCount} deduplicated PBR textures)`;
     });
 
     await runCheck('glb-tokyo', 'Official LittlestTokyo.glb (71 Draco + 96ch Anim + 8× Deduplicated Skin)', async () => {
-      const asset = await scene.loadGLBAsset('/models/LittlestTokyo.glb');
+      const asset = await scene.loadGLBAsset(assetUrl('models/LittlestTokyo.glb'));
       const inst = asset.instantiate({ position: [1, 1, 0], scale: 0.01 });
       eng.render(0.016);
       eng.render(0.5);
@@ -188,7 +189,7 @@ export async function runFullVerificationSuite(
     });
 
     await runCheck('glb-tokyo-multi', 'Shared GLBAsset Multi-Instance Batching (4× LittlestTokyo)', async () => {
-      const asset = await scene.loadGLBAsset('/models/LittlestTokyo.glb');
+      const asset = await scene.loadGLBAsset(assetUrl('models/LittlestTokyo.glb'));
       const i1 = asset.instantiate({ position: [-3, 1, 0], scale: 0.01 });
       eng.render(0.016);
       const draws1 = eng.stats.drawCalls;
@@ -206,7 +207,7 @@ export async function runFullVerificationSuite(
     });
 
     await runCheck('glb-robot', 'Official RobotExpressive.glb (14 Named Clips & Live Switching)', async () => {
-      const robot = await scene.loadGLB('/models/RobotExpressive.glb', { position: [0, 0, 0], scale: 0.5 });
+      const robot = await scene.loadGLB(assetUrl('models/RobotExpressive.glb'), { position: [0, 0, 0], scale: 0.5 });
       robot.setClip('Dance');
       eng.render(0.25);
       robot.setClip('Wave');
@@ -315,7 +316,7 @@ export async function runFullVerificationSuite(
       reloaded.scene.setMood('tokyo-night');
       reloaded.scene.lights.directional.shadowExtent = 5.5;
       reloaded.scene.lights.addPointLight({ position: [0.9, 0.6, 1.9], color: [1.0, 0.62, 0.18], intensity: 14, range: 5.5 });
-      await reloaded.scene.loadGLB('/models/LittlestTokyo.glb', { position: [1, 1, 0], scale: 0.01 });
+      await reloaded.scene.loadGLB(assetUrl('models/LittlestTokyo.glb'), { position: [1, 1, 0], scale: 0.01 });
       reloaded.render(0.016);
       const err2 = await reloaded.device.popErrorScope();
       if (err2) {
