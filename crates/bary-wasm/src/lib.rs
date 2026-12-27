@@ -743,7 +743,7 @@ pub extern "C" fn glb_material_copy_f32(ptr: *const ParsedGlb, idx: u32, out_ptr
     if ptr.is_null() || out_ptr.is_null() { return; }
     unsafe {
         if let Some(m) = (&*ptr).materials.get(idx as usize) {
-            let out = core::slice::from_raw_parts_mut(out_ptr, 24);
+            let out = core::slice::from_raw_parts_mut(out_ptr, 28);
             out[0] = m.base_color[0];
             out[1] = m.base_color[1];
             out[2] = m.base_color[2];
@@ -768,6 +768,10 @@ pub extern "C" fn glb_material_copy_f32(ptr: *const ParsedGlb, idx: u32, out_ptr
             out[21] = m.specular_color[1];
             out[22] = m.specular_color[2];
             out[23] = m.specular_factor;
+            out[24] = m.iridescence;
+            out[25] = m.iridescence_ior;
+            out[26] = m.iridescence_thickness;
+            out[27] = 0.0;
         }
     }
 }

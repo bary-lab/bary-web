@@ -226,6 +226,12 @@ export interface ParsedGlbMaterial {
   specularFactor: number;
   /** `KHR_materials_specular` dielectric specular RGB tint (`>= 0`, default `[1, 1, 1]`). */
   specularColor: ColorRGB;
+  /** `KHR_materials_iridescence` thin-film interference strength (`0..1`, default `0`). */
+  iridescence: number;
+  /** `KHR_materials_iridescence` thin-film IOR (`1..3`, default `1.3`). */
+  iridescenceIor: number;
+  /** `KHR_materials_iridescence` film thickness in nanometers (`0..1200`, default `400`). */
+  iridescenceThickness: number;
   alphaMode: number;
   alphaCutoff: number;
   doubleSided: boolean;
@@ -845,11 +851,11 @@ export class WasmWorld {
       const matCount = this.exports.glb_material_count(glbPtr) >>> 0;
       const materials: ParsedGlbMaterial[] = [];
       const f32Out = this.scratchPtr;
-      const i32Out = this.scratchPtr + 96;
+      const i32Out = this.scratchPtr + 112;
       for (let i = 0; i < matCount; i++) {
         this.exports.glb_material_copy_f32(glbPtr, i, f32Out);
         this.exports.glb_material_copy_i32(glbPtr, i, i32Out);
-        const f = this.guard.sliceF32(f32Out, 24);
+        const f = this.guard.sliceF32(f32Out, 28);
         const im = this.guard.i32.subarray(i32Out >>> 2, (i32Out >>> 2) + 8);
         materials.push({
           baseColor: [f[0], f[1], f[2], f[3]],
@@ -867,6 +873,9 @@ export class WasmWorld {
           sheenRoughness: f[19],
           specularColor: [f[20], f[21], f[22]],
           specularFactor: f[23],
+          iridescence: f[24],
+          iridescenceIor: f[25],
+          iridescenceThickness: f[26],
           baseColorImage: im[0],
           normalImage: im[1],
           metallicRoughnessImage: im[2],

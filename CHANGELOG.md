@@ -2,6 +2,16 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.13] - 2026-12-28
+
+### Added — glTF 2.0 `KHR_materials_iridescence` (Belcour & Barla 2017 Thin-Film Interference) & `bary/three` Iridescence Parity
+- **Rust WASM glTF Parser & 128 B Cache-Line Material Table (`crates/bary-core/src/gltf.rs`, `crates/bary-wasm/src/lib.rs`, `scene/material.ts`, `wasm/kernel.ts`)**:
+  - Parsed `KHR_materials_iridescence` (`iridescenceFactor`, `iridescenceIor`, `iridescenceThicknessMinimum/Maximum`) in the Rust WASM kernel and aligned `MaterialGPU` cleanly to `128 B` (`8 × vec4<f32>`, exact 64-byte GPU cache-line multiple).
+- **Belcour & Barla (2017) Analytical Thin-Film Airy Interference (`packages/engine/src/renderer/shaders.ts`)**:
+  - Implemented `evalIridSensitivity` and `evalIridescence` across both direct lighting (`VdotH` half-angle interference) and Fdez-Agüera split-sum PMREM IBL (`NdotV` thin-film reflectance) in all WebGPU PBR shaders (1:1 physical parity with headless `bary v2.5+`).
+- **`bary/three` Drop-In Layer (`packages/engine/src/compat/three.ts`)**:
+  - Added `MeshPhysicalMaterial.iridescence`, `iridescenceIOR`, and `iridescenceThicknessRange` mapped directly to `toBaryDescriptor()`.
+
 ## [2.4.12] - 2026-12-28
 
 ### Added — Contact-Hardening PCSS Soft Shadows (Fernando 2005) & `bary/three` `DirectionalLight.shadow.radius`

@@ -160,6 +160,12 @@ pub struct ParsedMaterial {
     pub specular_factor: f32,
     /// `KHR_materials_specular` dielectric specular RGB tint (`>= 0.0`, default `[1, 1, 1]`).
     pub specular_color: [f32; 3],
+    /// `KHR_materials_iridescence` thin-film interference strength (`0.0..=1.0`, default `0.0`).
+    pub iridescence: f32,
+    /// `KHR_materials_iridescence` thin-film refractive index (`1.0..=3.0`, default `1.3`).
+    pub iridescence_ior: f32,
+    /// `KHR_materials_iridescence` effective film thickness in nm (default `400.0`).
+    pub iridescence_thickness: f32,
     pub alpha_mode: u8,
     pub alpha_cutoff: f32,
     pub double_sided: bool,
@@ -1732,6 +1738,32 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
                     ]
                 })
                 .unwrap_or([1.0, 1.0, 1.0]);
+            let irid_ext = mat_exts.and_then(|e| e.get("KHR_materials_iridescence"));
+            let iridescence = irid_ext
+                .and_then(|k| k.get("iridescenceFactor"))
+                .and_then(Json::as_f32)
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(0.0, 1.0))
+                .unwrap_or(0.0);
+            let iridescence_ior = irid_ext
+                .and_then(|k| k.get("iridescenceIor"))
+                .and_then(Json::as_f32)
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(1.0, 3.0))
+                .unwrap_or(1.3);
+            let irid_tmin = irid_ext
+                .and_then(|k| k.get("iridescenceThicknessMinimum"))
+                .and_then(Json::as_f32)
+                .filter(|v| v.is_finite())
+                .unwrap_or(100.0);
+            let irid_tmax = irid_ext
+                .and_then(|k| k.get("iridescenceThicknessMaximum"))
+                .and_then(Json::as_f32)
+                .filter(|v| v.is_finite())
+                .unwrap_or(400.0);
+            let irid_has_tex = irid_ext.and_then(|k| k.get("iridescenceThicknessTexture")).is_some();
+            let iridescence_thickness = (if irid_has_tex { 0.5 * (irid_tmin + irid_tmax) } else { irid_tmax })
+                .clamp(0.0, 1200.0);
 
             let alpha_mode = match mat.get("alphaMode").and_then(Json::as_str).unwrap_or("OPAQUE") {
                 "MASK" => ALPHA_MASK,
@@ -1777,6 +1809,9 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
                 sheen_roughness,
                 specular_factor,
                 specular_color,
+                iridescence,
+                iridescence_ior,
+                iridescence_thickness,
                 alpha_mode,
                 alpha_cutoff,
                 double_sided,
@@ -3318,5 +3353,32 @@ mod tests {
         assert!((parsed.materials[0].specular_color[0] - 1.0).abs() < 1e-4);
         assert!((parsed.materials[0].specular_color[1] - 0.45).abs() < 1e-4);
         assert!((parsed.materials[0].specular_color[2] - 0.2).abs() < 1e-4);
+    }
+
+    #[test]
+    fn parses_khr_materials_iridescence() {
+        let json = r#"{
+          "asset": { "version": "2.0" },
+          "extensionsUsed": ["KHR_materials_iridescence"],
+          "materials": [
+            {
+              "name": "SoapTitanium",
+              "pbrMetallicRoughness": { "baseColorFactor": [0.8, 0.85, 0.9, 1.0], "metallicFactor": 0.9, "roughnessFactor": 0.12 },
+              "extensions": {
+                "KHR_materials_iridescence": {
+                  "iridescenceFactor": 0.85,
+                  "iridescenceIor": 1.62,
+                  "iridescenceThicknessMinimum": 150.0,
+                  "iridescenceThicknessMaximum": 520.0
+                }
+              }
+            }
+          ]
+        }"#;
+        let glb = build_test_glb(json, &[]);
+        let parsed = parse_glb(&glb).expect("KHR_materials_iridescence GLB must parse");
+        assert!((parsed.materials[0].iridescence - 0.85).abs() < 1e-4);
+        assert!((parsed.materials[0].iridescence_ior - 1.62).abs() < 1e-4);
+        assert!((parsed.materials[0].iridescence_thickness - 520.0).abs() < 1e-3);
     }
 }

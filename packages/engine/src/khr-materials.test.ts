@@ -27,6 +27,7 @@ function buildSyntheticKhrGlb(): Uint8Array {
       'KHR_materials_clearcoat',
       'KHR_materials_sheen',
       'KHR_materials_specular',
+      'KHR_materials_iridescence',
     ],
     buffers: [{ byteLength: bin.byteLength }],
     bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: binRaw.byteLength }],
@@ -46,6 +47,12 @@ function buildSyntheticKhrGlb(): Uint8Array {
           KHR_materials_clearcoat: { clearcoatFactor: 0.85, clearcoatRoughnessFactor: 0.07 },
           KHR_materials_sheen: { sheenColorFactor: [0.85, 0.35, 0.9], sheenRoughnessFactor: 0.38 },
           KHR_materials_specular: { specularFactor: 0.62, specularColorFactor: [1.0, 0.55, 0.25] },
+          KHR_materials_iridescence: {
+            iridescenceFactor: 0.9,
+            iridescenceIor: 1.55,
+            iridescenceThicknessMinimum: 120.0,
+            iridescenceThicknessMaximum: 480.0,
+          },
         },
       },
       {
@@ -113,7 +120,7 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
     });
 
     const data = table.dataView();
-    expect(MATERIAL_FLOATS).toBe(28);
+    expect(MATERIAL_FLOATS).toBe(32);
     expect(data[id * MATERIAL_FLOATS + 14]).toBe(1.0); // doubleSided preserved at offset 14
     expect(data[id * MATERIAL_FLOATS + 16]).toBeCloseTo(2.1, 5);
     expect(data[id * MATERIAL_FLOATS + 17]).toBeCloseTo(9.5, 5);
@@ -130,6 +137,9 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
       sheenRoughness: 0.42,
       specularFactor: 0.65,
       specularColor: [1.0, 0.45, 0.2],
+      iridescence: 0.85,
+      iridescenceIor: 1.65,
+      iridescenceThickness: 460,
     });
     expect(table.iorOf(id)).toBe(0.0);
     expect(table.emissiveStrengthOf(id)).toBeCloseTo(2.0, 5);
@@ -139,6 +149,9 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
     expect(table.sheenRoughnessOf(id)).toBeCloseTo(0.42, 5);
     expect(table.specularFactorOf(id)).toBeCloseTo(0.65, 5);
     expect(table.specularColorOf(id)[1]).toBeCloseTo(0.45, 5);
+    expect(table.iridescenceOf(id)).toBeCloseTo(0.85, 5);
+    expect(table.iridescenceIorOf(id)).toBeCloseTo(1.65, 5);
+    expect(table.iridescenceThicknessOf(id)).toBeCloseTo(460, 4);
   });
 
   it('forwards MeshPhysicalMaterial.ior, clearcoat, sheen, specular & MeshBasicMaterial unlit in bary/three compat layer', () => {
@@ -153,6 +166,9 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
       sheenRoughness: 0.35,
       specularIntensity: 0.7,
       specularColor: 0xffaa66,
+      iridescence: 0.9,
+      iridescenceIOR: 1.5,
+      iridescenceThicknessRange: [150, 520],
     });
     const dDesc = diamond.toBaryDescriptor();
     expect(dDesc.ior).toBeCloseTo(2.42, 5);
@@ -161,6 +177,9 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
     expect(dDesc.sheenRoughness).toBeCloseTo(0.35, 5);
     expect(dDesc.specularFactor).toBeCloseTo(0.7, 5);
     expect(dDesc.specularColor[0]).toBeGreaterThan(0.9);
+    expect(dDesc.iridescence).toBeCloseTo(0.9, 5);
+    expect(dDesc.iridescenceIor).toBeCloseTo(1.5, 5);
+    expect(dDesc.iridescenceThickness).toBeCloseTo(520, 4);
 
     const sign = new THREE.MeshBasicMaterial({ color: 0x00ffaa, side: THREE.DoubleSide });
     const signDesc = sign.toBaryDescriptor();
@@ -188,6 +207,9 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
       expect(parsed.materials[0].specularColor[0]).toBeCloseTo(1.0, 4);
       expect(parsed.materials[0].specularColor[1]).toBeCloseTo(0.55, 4);
       expect(parsed.materials[0].specularColor[2]).toBeCloseTo(0.25, 4);
+      expect(parsed.materials[0].iridescence).toBeCloseTo(0.9, 4);
+      expect(parsed.materials[0].iridescenceIor).toBeCloseTo(1.55, 4);
+      expect(parsed.materials[0].iridescenceThickness).toBeCloseTo(480.0, 3);
 
       expect(parsed.materials[1].emissiveStrength).toBeCloseTo(1.0, 4);
       expect(parsed.materials[1].ior).toBeCloseTo(0.0, 4);
@@ -212,6 +234,9 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
       expect(src).toContain('extParams: vec4<f32>');
       expect(src).toContain('sheenParams: vec4<f32>');
       expect(src).toContain('specularParams: vec4<f32>');
+      expect(src).toContain('iridescenceParams: vec4<f32>');
+      expect(src).toContain('fn evalIridSensitivity(');
+      expect(src).toContain('fn evalIridescence(');
       expect(src).toContain('fn fresnelSchlickF90(');
       expect(src).toContain('fn ggxMultiscatterComp(');
       expect(src).toContain('fn evaluateSheenBRDF(');

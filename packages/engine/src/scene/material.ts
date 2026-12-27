@@ -1,7 +1,7 @@
 import type { ColorRGB, ColorRGBA } from '../math/types.js';
 import { ALPHA_BLEND, ALPHA_MASK, ALPHA_OPAQUE } from '../wasm/kernel.js';
 
-export const MATERIAL_FLOATS = 28; // 112 bytes = 7 x vec4f (16-byte WGSL aligned)
+export const MATERIAL_FLOATS = 32; // 128 bytes = 8 x vec4f (exact 64-byte cache-line aligned)
 export const MATERIAL_STRIDE_BYTES = MATERIAL_FLOATS * 4;
 export const MAX_MATERIALS = 4096;
 
@@ -59,6 +59,12 @@ export interface PBRMaterialDescriptor {
   specularFactor?: number;
   /** `KHR_materials_specular` dielectric specular RGB tint (`>= 0`, default `[1, 1, 1]`). */
   specularColor?: ColorRGB;
+  /** `KHR_materials_iridescence` thin-film interference strength (`0..1`, default `0`). */
+  iridescence?: number;
+  /** `KHR_materials_iridescence` thin-film refractive index (`1..3`, default `1.3`). */
+  iridescenceIor?: number;
+  /** `KHR_materials_iridescence` thin-film thickness in nanometers (`0..1200`, default `400`). */
+  iridescenceThickness?: number;
   normalScale?: number;
   aoStrength?: number;
   /** `'opaque' | 'mask' | 'blend'` or numeric `0 = OPAQUE, 1 = MASK, 2 = BLEND`. */
@@ -189,6 +195,21 @@ export class MaterialTable {
         ? Math.min(1.0, Math.max(0.0, desc.specularFactor))
         : 1.0;
     }
+    if (desc.iridescence !== undefined) {
+      this.buffer[o + 28] = Number.isFinite(desc.iridescence)
+        ? Math.min(1.0, Math.max(0.0, desc.iridescence))
+        : 0.0;
+    }
+    if (desc.iridescenceIor !== undefined) {
+      this.buffer[o + 29] = Number.isFinite(desc.iridescenceIor)
+        ? Math.min(3.0, Math.max(1.0, desc.iridescenceIor))
+        : 1.3;
+    }
+    if (desc.iridescenceThickness !== undefined) {
+      this.buffer[o + 30] = Number.isFinite(desc.iridescenceThickness)
+        ? Math.min(1200.0, Math.max(0.0, desc.iridescenceThickness))
+        : 400.0;
+    }
     if (desc.textureGroupId !== undefined) this.textureGroups[id] = desc.textureGroupId >>> 0;
     this.dirty = true;
   }
@@ -253,6 +274,18 @@ export class MaterialTable {
     return id >= 0 && id < this.count ? this.buffer[id * MATERIAL_FLOATS + 27] : 1.0;
   }
 
+  iridescenceOf(id: number): number {
+    return id >= 0 && id < this.count ? this.buffer[id * MATERIAL_FLOATS + 28] : 0.0;
+  }
+
+  iridescenceIorOf(id: number): number {
+    return id >= 0 && id < this.count ? this.buffer[id * MATERIAL_FLOATS + 29] : 1.3;
+  }
+
+  iridescenceThicknessOf(id: number): number {
+    return id >= 0 && id < this.count ? this.buffer[id * MATERIAL_FLOATS + 30] : 400.0;
+  }
+
   private write(id: number, desc: PBRMaterialDescriptor): void {
     const o = id * MATERIAL_FLOATS;
     const bc = desc.baseColor ?? [1, 1, 1, 1];
@@ -307,6 +340,19 @@ export class MaterialTable {
       desc.specularFactor !== undefined && Number.isFinite(desc.specularFactor)
         ? Math.min(1.0, Math.max(0.0, desc.specularFactor))
         : 1.0;
+    this.buffer[o + 28] =
+      desc.iridescence !== undefined && Number.isFinite(desc.iridescence)
+        ? Math.min(1.0, Math.max(0.0, desc.iridescence))
+        : 0.0;
+    this.buffer[o + 29] =
+      desc.iridescenceIor !== undefined && Number.isFinite(desc.iridescenceIor)
+        ? Math.min(3.0, Math.max(1.0, desc.iridescenceIor))
+        : 1.3;
+    this.buffer[o + 30] =
+      desc.iridescenceThickness !== undefined && Number.isFinite(desc.iridescenceThickness)
+        ? Math.min(1200.0, Math.max(0.0, desc.iridescenceThickness))
+        : 400.0;
+    this.buffer[o + 31] = 0.0;
 
     this.textureGroups[id] = (desc.textureGroupId ?? 0) >>> 0;
     this.alphaModes[id] = alphaMode;

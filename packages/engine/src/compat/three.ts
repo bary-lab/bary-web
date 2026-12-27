@@ -994,6 +994,9 @@ export interface MeshPhysicalMaterialParameters extends MeshStandardMaterialPara
   sheenRoughness?: number;
   specularIntensity?: number;
   specularColor?: number | string | Color;
+  iridescence?: number;
+  iridescenceIOR?: number;
+  iridescenceThicknessRange?: [number, number];
   attenuationDistance?: number;
   attenuationColor?: number | string | Color;
 }
@@ -1009,6 +1012,9 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
   sheenRoughness: number;
   specularIntensity: number;
   readonly specularColor: Color;
+  iridescence: number;
+  iridescenceIOR: number;
+  iridescenceThicknessRange: [number, number];
   attenuationDistance: number;
   readonly attenuationColor: Color;
 
@@ -1024,6 +1030,11 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
     this.sheenRoughness = Math.max(0, Math.min(1, params.sheenRoughness ?? 1.0));
     this.specularIntensity = Math.max(0, Math.min(1, params.specularIntensity ?? 1.0));
     this.specularColor = new Color(params.specularColor ?? 0xffffff);
+    this.iridescence = Math.max(0, Math.min(1, params.iridescence ?? 0.0));
+    this.iridescenceIOR = Math.max(1.0, Math.min(3.0, params.iridescenceIOR ?? 1.3));
+    this.iridescenceThicknessRange = params.iridescenceThicknessRange
+      ? [params.iridescenceThicknessRange[0], params.iridescenceThicknessRange[1]]
+      : [100, 400];
     this.attenuationDistance = params.attenuationDistance ?? Infinity;
     this.attenuationColor = new Color(params.attenuationColor ?? 0xffffff);
   }
@@ -1055,6 +1066,9 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
       sheenRoughness: this.sheenRoughness,
       specularFactor: this.specularIntensity,
       specularColor: [this.specularColor.r, this.specularColor.g, this.specularColor.b] as [number, number, number],
+      iridescence: this.iridescence,
+      iridescenceIor: this.iridescenceIOR,
+      iridescenceThickness: this.iridescenceThicknessRange[1],
     };
   }
 }
