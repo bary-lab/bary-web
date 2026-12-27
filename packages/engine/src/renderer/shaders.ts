@@ -234,9 +234,10 @@ ${TONE_MAP_WGSL}
 
 struct MaterialGPU {
   baseColor: vec4<f32>, // r, g, b, alpha
-  pbrParams: vec4<f32>, // x: metallic, y: roughness, z: texFlags, w: normalScale
-  emissive: vec4<f32>,  // rgb: emissive, w: aoStrength
+  pbrParams: vec4<f32>, // x: metallic, y: roughness, z: texFlags (bit 5 = KHR_materials_unlit), w: normalScale
+  emissive: vec4<f32>,  // rgb: emissive factor, w: aoStrength
   extra: vec4<f32>,     // x: alphaCutoff, y: occTexCoord, z: doubleSided, w: alphaMode
+  extParams: vec4<f32>, // x: ior (KHR_materials_ior), y: emissiveStrength, z: clearcoat, w: clearcoatRoughness
 };
 
 struct PointLightGPU {
@@ -324,6 +325,16 @@ fn fresnelSchlickRoughness(cosTheta: f32, F0: vec3<f32>, roughness: f32) -> vec3
   let x = clamp(1.0 - cosTheta, 0.0, 1.0);
   let x2 = x * x;
   return F0 + (max(vec3<f32>(1.0 - roughness), F0) - F0) * (x2 * x2 * x);
+}
+
+// Khronos KHR_materials_ior: F0 = ((ior - 1) / (ior + 1))^2, with special ior == 0 -> F0 = 0.
+fn dielectricF0FromIor(ior: f32) -> f32 {
+  if (ior <= 0.001) {
+    return 0.0;
+  }
+  let c = max(ior, 1.0);
+  let r = (c - 1.0) / (c + 1.0);
+  return clamp(r * r, 0.0, 1.0);
 }
 
 fn evaluateBRDF(
@@ -414,8 +425,20 @@ fn shadePBR_HDR(
   emissiveIn: vec3<f32>,
   ao: f32,
   alpha: f32,
+  ior: f32,
+  isUnlit: bool,
   softShadows: bool
 ) -> vec4<f32> {
+  if (isUnlit) {
+    var unlitColor = albedoIn + emissiveIn;
+    if (scene.fogParams.w > 0.0001) {
+      let dist = length(scene.cameraPos.xyz - worldPos);
+      let fogFactor = 1.0 - exp(-dist * dist * scene.fogParams.w * scene.fogParams.w);
+      unlitColor = mix(unlitColor, scene.fogParams.rgb, clamp(fogFactor, 0.0, 0.85));
+    }
+    return vec4<f32>(unlitColor, alpha);
+  }
+
   var albedo = albedoIn;
   var metallic = metallicIn;
   var roughness = roughnessIn;
@@ -445,7 +468,7 @@ fn shadePBR_HDR(
 
   let V = safeNormalize3(scene.cameraPos.xyz - worldPos, vec3<f32>(0.0, 0.0, 1.0));
   let NdotV = max(dot(N, V), 0.001);
-  let F0 = mix(vec3<f32>(0.04), albedo, metallic);
+  let F0 = mix(vec3<f32>(dielectricF0FromIor(ior)), albedo, metallic);
 
   // 1. Directional sun/moon light + normal-biased Soft Vogel Disk or fast PCF shadows
   let Ldir = safeNormalize3(-scene.dirLightDir.xyz, vec3<f32>(0.0, 1.0, 0.0));
@@ -553,6 +576,7 @@ fn fs_main(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @location
   let effectiveFront = select(!isFront, isFront, in.detParity > 0.0);
   let isDoubleSided = mat.extra.z > 0.5;
   let N = select(rawN, -rawN, isDoubleSided && !effectiveFront);
+  let isUnlit = (u32(mat.pbrParams.z) & 32u) != 0u;
 
   return shadePBR_HDR(
     in.worldPos,
@@ -561,9 +585,11 @@ fn fs_main(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @location
     mat.baseColor.rgb,
     clamp(mat.pbrParams.x, 0.0, 1.0),
     clamp(mat.pbrParams.y, 0.04, 1.0),
-    mat.emissive.rgb,
+    mat.emissive.rgb * mat.extParams.y,
     mat.emissive.w,
     select(1.0, alpha, alphaMode == 2u),
+    mat.extParams.x,
+    isUnlit,
     false
   );
 }
@@ -577,6 +603,13 @@ fn fs_main_sdr(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @loca
     discard;
   }
 
+  let outAlpha = select(1.0, alpha, alphaMode == 2u);
+  let emissive = mat.emissive.rgb * mat.extParams.y;
+  let isUnlit = (u32(mat.pbrParams.z) & 32u) != 0u;
+  if (isUnlit) {
+    return toSdrDisplay(mat.baseColor.rgb + emissive, outAlpha);
+  }
+
   let rawN = safeNormalize3(in.worldNormal, vec3<f32>(0.0, 1.0, 0.0));
   let effectiveFront = select(!isFront, isFront, in.detParity > 0.0);
   let isDoubleSided = mat.extra.z > 0.5;
@@ -586,7 +619,7 @@ fn fs_main_sdr(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @loca
   let albedo = mat.baseColor.rgb;
   let metallic = clamp(mat.pbrParams.x, 0.0, 1.0);
   let roughness = clamp(mat.pbrParams.y, 0.04, 1.0);
-  let F0 = mix(vec3<f32>(0.04), albedo, metallic);
+  let F0 = mix(vec3<f32>(dielectricF0FromIor(mat.extParams.x)), albedo, metallic);
 
   let Ldir = safeNormalize3(-scene.dirLightDir.xyz, vec3<f32>(0.0, 1.0, 0.0));
   let NdotL = max(dot(N, Ldir), 0.0);
@@ -615,7 +648,7 @@ fn fs_main_sdr(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @loca
   let F = fresnelSchlickRoughness(max(dot(N, V), 0.001), F0, roughness);
   let ambient = ((1.0 - metallic) * albedo * hemiDiff + F * hemiSpec * (1.0 - roughness * 0.72)) * mat.emissive.w;
 
-  return toSdrDisplay(ambient + Lo + mat.emissive.rgb, select(1.0, alpha, alphaMode == 2u));
+  return toSdrDisplay(ambient + Lo + emissive, outAlpha);
 }
 `;
 
@@ -655,6 +688,7 @@ fn evalTexturedHDR(in: VertexOut, isFront: bool, softShadows: bool) -> vec4<f32>
   let useMrTex   = (texFlags & 4u) != 0u;
   let useOccTex  = (texFlags & 8u) != 0u;
   let useEmisTex = (texFlags & 16u) != 0u;
+  let isUnlit    = (texFlags & 32u) != 0u;
 
   let alpha = mat.baseColor.a * select(1.0, bcSample.a, useBaseTex);
   let alphaMode = u32(mat.extra.w);
@@ -666,7 +700,7 @@ fn evalTexturedHDR(in: VertexOut, isFront: bool, softShadows: bool) -> vec4<f32>
   let metallic = clamp(mat.pbrParams.x * select(1.0, mrSample.b, useMrTex), 0.0, 1.0);
   let roughness = clamp(mat.pbrParams.y * select(1.0, mrSample.g, useMrTex), 0.04, 1.0);
   let ao = mix(1.0, select(1.0, occSample.r, useOccTex), mat.emissive.w);
-  let emissive = mat.emissive.rgb * select(vec3<f32>(1.0), emisSample.rgb, useEmisTex);
+  let emissive = mat.emissive.rgb * mat.extParams.y * select(vec3<f32>(1.0), emisSample.rgb, useEmisTex);
 
   // MikkTSpace/glTF 2.0 tangent frame: B = cross(N, T) * tangentSign (tangentSign incorporates tangent.w * detSign)
   let rawN = safeNormalize3(in.worldNormal, vec3<f32>(0.0, 1.0, 0.0));
@@ -693,6 +727,8 @@ fn evalTexturedHDR(in: VertexOut, isFront: bool, softShadows: bool) -> vec4<f32>
     emissive,
     ao,
     select(1.0, alpha, alphaMode == 2u),
+    mat.extParams.x,
+    isUnlit,
     softShadows
   );
 }

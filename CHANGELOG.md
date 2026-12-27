@@ -2,6 +2,19 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.2] - 2026-12-27
+
+### Added — glTF 2.0 Material Extensions: `KHR_materials_emissive_strength`, `KHR_materials_ior` & `KHR_materials_unlit`
+- **Rust glTF Parser & WASM ABI (`crates/bary-core/src/gltf.rs`, `crates/bary-wasm/src/lib.rs`)**:
+  - Parsed `KHR_materials_emissive_strength` (`emissiveStrength >= 0`, default `1.0`), `KHR_materials_ior` (`ior == 0.0` zero-F0 matte or `ior >= 1.0`, default `1.5`), and `KHR_materials_unlit` (constant-color shading flag) directly in the zero-dependency Rust GLB parser and exposed them via `glb_material_copy_f32` / `glb_material_copy_i32`.
+- **WebGPU PBR Pipeline & `MaterialTable` (`packages/engine/src/scene/{material,gltf}.ts`, `renderer/shaders.ts`)**:
+  - Extended `MaterialGPU` backward-compatibly (`16 → 20` floats, preserving offsets `0..15` bit-for-bit) with `extParams = vec4(ior, emissiveStrength, clearcoat, clearcoatRoughness)` and `MAT_FLAG_UNLIT = 1 << 5`.
+  - Computed physical dielectric Fresnel `F0 = ((ior - 1) / (ior + 1))^2` (exact `0.04` at default `ior = 1.5`, `0.0` at `ior = 0`, `0.17` for diamond `ior = 2.417`), HDR emissive scaling `emissive * emissiveStrength`, and `KHR_materials_unlit` lighting bypass across untextured, textured, and skeletal-skinned HDR & SDR shaders.
+- **`bary/three` Drop-In Layer (`packages/engine/src/compat/three.ts`)**:
+  - Forwarded `MeshPhysicalMaterial.ior` into `MaterialTable` and added `MeshBasicMaterial` mapped to `unlit: true`.
+- **Tests (`crates/bary-core/src/gltf.rs`, `packages/engine/src/khr-materials.test.ts`)**:
+  - Added Rust & Vitest end-to-end WASM GLB conformance tests verifying parsing, GPU packing, Fresnel `F0(ior)`, and shader codegen.
+
 ## [2.4.1] - 2026-12-27
 
 ### Added — Blender 5.3.1 25-Stop AgX / AgX Punchy Tone Mapping & IEC sRGB Parity with `bary`

@@ -192,6 +192,12 @@ export interface ParsedGlbMaterial {
   metallic: number;
   roughness: number;
   emissive: ColorRGB;
+  /** `KHR_materials_emissive_strength` multiplier (`>= 0`, default `1.0`). */
+  emissiveStrength: number;
+  /** `KHR_materials_ior` index of refraction (`0` = zero-F0 matte, or `>= 1.0`, default `1.5`). */
+  ior: number;
+  /** `KHR_materials_unlit` constant-color shading flag (default `false`). */
+  unlit: boolean;
   alphaMode: number;
   alphaCutoff: number;
   doubleSided: boolean;
@@ -757,8 +763,8 @@ export class WasmWorld {
       for (let i = 0; i < matCount; i++) {
         this.exports.glb_material_copy_f32(glbPtr, i, f32Out);
         this.exports.glb_material_copy_i32(glbPtr, i, i32Out);
-        const f = this.guard.sliceF32(f32Out, 12);
-        const im = this.guard.i32.subarray(i32Out >>> 2, (i32Out >>> 2) + 7);
+        const f = this.guard.sliceF32(f32Out, 14);
+        const im = this.guard.i32.subarray(i32Out >>> 2, (i32Out >>> 2) + 8);
         materials.push({
           baseColor: [f[0], f[1], f[2], f[3]],
           metallic: f[4],
@@ -767,6 +773,8 @@ export class WasmWorld {
           alphaCutoff: f[9],
           occlusionStrength: f[10],
           doubleSided: f[11] > 0.5,
+          emissiveStrength: f[12],
+          ior: f[13],
           baseColorImage: im[0],
           normalImage: im[1],
           metallicRoughnessImage: im[2],
@@ -774,6 +782,7 @@ export class WasmWorld {
           emissiveImage: im[4],
           alphaMode: im[5],
           occlusionTexCoord: im[6],
+          unlit: im[7] !== 0,
         });
       }
 

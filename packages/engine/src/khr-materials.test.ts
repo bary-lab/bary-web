@@ -1,0 +1,166 @@
+import { describe, expect, it } from 'vitest';
+import {
+  MAT_FLAG_UNLIT,
+  MATERIAL_FLOATS,
+  MaterialTable,
+  dielectricF0FromIor,
+  normalizeIor,
+} from './scene/material.js';
+import { PBR_SKINNED_WGSL, PBR_UNTEXTURED_WGSL, PBR_WGSL } from './renderer/shaders.js';
+import { WasmWorld } from './wasm/kernel.js';
+import { loadBaryWasm } from './wasm/loader.js';
+import * as THREE from './compat/three.js';
+
+function buildSyntheticKhrGlb(): Uint8Array {
+  const pos = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+  const binRaw = new Uint8Array(pos.buffer);
+  const binPad = (4 - (binRaw.byteLength % 4)) % 4;
+  const bin = new Uint8Array(binRaw.byteLength + binPad);
+  bin.set(binRaw);
+
+  const jsonObj = {
+    asset: { version: '2.0' },
+    extensionsUsed: [
+      'KHR_materials_emissive_strength',
+      'KHR_materials_ior',
+      'KHR_materials_unlit',
+    ],
+    buffers: [{ byteLength: bin.byteLength }],
+    bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: binRaw.byteLength }],
+    accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' }],
+    materials: [
+      {
+        name: 'HDRNeonDiamond',
+        pbrMetallicRoughness: {
+          baseColorFactor: [0.95, 0.98, 1.0, 1.0],
+          metallicFactor: 0.0,
+          roughnessFactor: 0.06,
+        },
+        emissiveFactor: [0.25, 0.75, 1.0],
+        extensions: {
+          KHR_materials_emissive_strength: { emissiveStrength: 15.0 },
+          KHR_materials_ior: { ior: 2.417 },
+        },
+      },
+      {
+        name: 'UnlitSignZeroF0',
+        pbrMetallicRoughness: { baseColorFactor: [1.0, 0.5, 0.0, 1.0] },
+        extensions: {
+          KHR_materials_ior: { ior: 0.0 },
+          KHR_materials_unlit: {},
+        },
+      },
+      {
+        name: 'DefaultStandard',
+        pbrMetallicRoughness: { baseColorFactor: [0.6, 0.6, 0.6, 1.0] },
+      },
+    ],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 }, material: 0 }] }],
+    nodes: [{ mesh: 0 }],
+    scenes: [{ nodes: [0] }],
+    scene: 0,
+  };
+
+  const jsonRaw = new TextEncoder().encode(JSON.stringify(jsonObj));
+  const jsonPad = (4 - (jsonRaw.byteLength % 4)) % 4;
+  const jsonBytes = new Uint8Array(jsonRaw.byteLength + jsonPad);
+  jsonBytes.set(jsonRaw);
+  jsonBytes.fill(0x20, jsonRaw.byteLength);
+
+  const totalLen = 12 + 8 + jsonBytes.byteLength + 8 + bin.byteLength;
+  const out = new Uint8Array(totalLen);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, 0x46546c67, true);
+  dv.setUint32(4, 2, true);
+  dv.setUint32(8, totalLen, true);
+  dv.setUint32(12, jsonBytes.byteLength, true);
+  dv.setUint32(16, 0x4e4f534a, true);
+  out.set(jsonBytes, 20);
+  const binOff = 20 + jsonBytes.byteLength;
+  dv.setUint32(binOff, bin.byteLength, true);
+  dv.setUint32(binOff + 4, 0x004e4942, true);
+  out.set(bin, binOff + 8);
+  return out;
+}
+
+describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_materials_unlit (v2.4.2)', () => {
+  it('computes physical dielectric F0 from IOR matching Khronos KHR_materials_ior', () => {
+    expect(dielectricF0FromIor(1.5)).toBeCloseTo(0.04, 6);
+    expect(dielectricF0FromIor(0.0)).toBe(0.0);
+    expect(dielectricF0FromIor(1.0)).toBe(0.0);
+    expect(dielectricF0FromIor(1.333)).toBeCloseTo(0.02037, 4); // Water
+    expect(dielectricF0FromIor(2.417)).toBeCloseTo(0.17197, 4); // Diamond
+    expect(normalizeIor(undefined)).toBe(1.5);
+    expect(normalizeIor(-1)).toBe(0.0);
+    expect(normalizeIor(0.5)).toBe(1.0);
+  });
+
+  it('packs ior, emissiveStrength, and unlit flag into MaterialTable with backward-compatible offsets', () => {
+    const table = new MaterialTable();
+    const id = table.register({
+      baseColor: [0.8, 0.9, 1.0, 1.0],
+      emissive: [0.2, 0.5, 1.0],
+      emissiveStrength: 9.5,
+      ior: 2.1,
+      unlit: true,
+      doubleSided: true,
+    });
+
+    const data = table.dataView();
+    expect(MATERIAL_FLOATS).toBe(20);
+    expect(data[id * MATERIAL_FLOATS + 14]).toBe(1.0); // doubleSided preserved at offset 14
+    expect(data[id * MATERIAL_FLOATS + 16]).toBeCloseTo(2.1, 5);
+    expect(data[id * MATERIAL_FLOATS + 17]).toBeCloseTo(9.5, 5);
+    expect((data[id * MATERIAL_FLOATS + 6] | 0) & MAT_FLAG_UNLIT).toBe(MAT_FLAG_UNLIT);
+    expect(table.iorOf(id)).toBeCloseTo(2.1, 5);
+    expect(table.emissiveStrengthOf(id)).toBeCloseTo(9.5, 5);
+    expect(table.isUnlit(id)).toBe(true);
+
+    table.update(id, { ior: 0.0, emissiveStrength: 2.0, unlit: false });
+    expect(table.iorOf(id)).toBe(0.0);
+    expect(table.emissiveStrengthOf(id)).toBeCloseTo(2.0, 5);
+    expect(table.isUnlit(id)).toBe(false);
+  });
+
+  it('forwards MeshPhysicalMaterial.ior and MeshBasicMaterial unlit in bary/three compat layer', () => {
+    const diamond = new THREE.MeshPhysicalMaterial({ color: 0xffffff, ior: 2.42, roughness: 0.05 });
+    expect(diamond.toBaryDescriptor().ior).toBeCloseTo(2.42, 5);
+
+    const sign = new THREE.MeshBasicMaterial({ color: 0x00ffaa, side: THREE.DoubleSide });
+    const signDesc = sign.toBaryDescriptor();
+    expect(signDesc.unlit).toBe(true);
+    expect(signDesc.doubleSided).toBe(true);
+  });
+
+  it('parses all three KHR extensions end-to-end through the Rust WASM GLB kernel', async () => {
+    const module = await loadBaryWasm();
+    const world = new WasmWorld(module, 16);
+    try {
+      const parsed = world.parseGLB(buildSyntheticKhrGlb(), false);
+      expect(parsed.materials.length).toBe(3);
+
+      expect(parsed.materials[0].emissiveStrength).toBeCloseTo(15.0, 4);
+      expect(parsed.materials[0].ior).toBeCloseTo(2.417, 4);
+      expect(parsed.materials[0].unlit).toBe(false);
+
+      expect(parsed.materials[1].emissiveStrength).toBeCloseTo(1.0, 4);
+      expect(parsed.materials[1].ior).toBeCloseTo(0.0, 4);
+      expect(parsed.materials[1].unlit).toBe(true);
+
+      expect(parsed.materials[2].emissiveStrength).toBeCloseTo(1.0, 4);
+      expect(parsed.materials[2].ior).toBeCloseTo(1.5, 4);
+      expect(parsed.materials[2].unlit).toBe(false);
+    } finally {
+      world.dispose();
+    }
+  });
+
+  it('embeds dielectricF0FromIor, extParams, and unlit bypass across all WebGPU PBR shaders', () => {
+    for (const src of [PBR_UNTEXTURED_WGSL, PBR_WGSL, PBR_SKINNED_WGSL]) {
+      expect(src).toContain('extParams: vec4<f32>');
+      expect(src).toContain('fn dielectricF0FromIor(ior: f32) -> f32');
+      expect(src).toContain('mat.extParams.y');
+      expect(src).toContain('isUnlit');
+    }
+  });
+});

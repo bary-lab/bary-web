@@ -1026,6 +1026,45 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
     }
     return this.opacity;
   }
+
+  override toBaryDescriptor(tintColor?: Color) {
+    return {
+      ...super.toBaryDescriptor(tintColor),
+      ior: this.ior,
+    };
+  }
+}
+
+export interface MeshBasicMaterialParameters {
+  color?: number | string | Color;
+  opacity?: number;
+  transparent?: boolean;
+  alphaTest?: number;
+  alphaMode?: AlphaModeInput;
+  side?: number;
+}
+
+/** Unlit constant-color material mapped directly to `KHR_materials_unlit` (`unlit: true`). */
+export class MeshBasicMaterial extends MeshStandardMaterial {
+  constructor(params: MeshBasicMaterialParameters = {}) {
+    super({
+      color: params.color,
+      metalness: 0.0,
+      roughness: 1.0,
+      opacity: params.opacity,
+      transparent: params.transparent,
+      alphaTest: params.alphaTest,
+      alphaMode: params.alphaMode,
+      side: params.side,
+    });
+  }
+
+  override toBaryDescriptor(tintColor?: Color) {
+    return {
+      ...super.toBaryDescriptor(tintColor),
+      unlit: true,
+    };
+  }
 }
 
 export class Object3D {

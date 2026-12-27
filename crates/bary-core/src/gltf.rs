@@ -9,7 +9,8 @@
 //! - Optional skeletal skinning attributes (`joints: Vec<u16>`, `weights: Vec<f32>`)
 //! - `KHR_draco_mesh_compression` primitive buffer descriptors (decoded cleanly via Draco WASM)
 //! - Complete PBR Metallic-Roughness materials (`alphaMode`, `alphaCutoff`, `doubleSided`,
-//!   `occlusionTexture` w/ `texCoord` 0/1, `emissiveTexture`, `normalTexture`)
+//!   `occlusionTexture` w/ `texCoord` 0/1, `emissiveTexture`, `normalTexture`,
+//!   `KHR_materials_emissive_strength`, `KHR_materials_ior`, `KHR_materials_unlit`)
 //! - Keyframe `animations` (`STEP`, `LINEAR`, `CUBICSPLINE` for T/R/S)
 //! - Skeletal `skins` (`joints` + `inverseBindMatrices`)
 //! - Adversarial zero-panic hardening (checked arithmetic, recursion limit, cyclic node graph detection).
@@ -121,6 +122,12 @@ pub struct ParsedMaterial {
     pub metallic: f32,
     pub roughness: f32,
     pub emissive: [f32; 3],
+    /// `KHR_materials_emissive_strength` multiplier (`>= 0.0`, default `1.0`).
+    pub emissive_strength: f32,
+    /// `KHR_materials_ior` index of refraction (`0.0` = zero-F0 non-reflective, or `>= 1.0`, default `1.5`).
+    pub ior: f32,
+    /// `KHR_materials_unlit` constant-color shading mode (default `false`).
+    pub unlit: bool,
     pub alpha_mode: u8,
     pub alpha_cutoff: f32,
     pub double_sided: bool,
@@ -1625,6 +1632,23 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
                 }
             }
 
+            let mat_exts = mat.get("extensions");
+            let emissive_strength = mat_exts
+                .and_then(|e| e.get("KHR_materials_emissive_strength"))
+                .and_then(|k| k.get("emissiveStrength"))
+                .and_then(Json::as_f32)
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .unwrap_or(1.0);
+            let ior = mat_exts
+                .and_then(|e| e.get("KHR_materials_ior"))
+                .and_then(|k| k.get("ior"))
+                .and_then(Json::as_f32)
+                .filter(|v| v.is_finite() && (*v == 0.0 || *v >= 1.0))
+                .unwrap_or(1.5);
+            let unlit = mat_exts
+                .and_then(|e| e.get("KHR_materials_unlit"))
+                .is_some();
+
             let alpha_mode = match mat.get("alphaMode").and_then(Json::as_str).unwrap_or("OPAQUE") {
                 "MASK" => ALPHA_MASK,
                 "BLEND" => ALPHA_BLEND,
@@ -1660,6 +1684,9 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
                 metallic,
                 roughness,
                 emissive,
+                emissive_strength,
+                ior,
+                unlit,
                 alpha_mode,
                 alpha_cutoff,
                 double_sided,
@@ -2906,5 +2933,88 @@ mod tests {
             assert_eq!(parsed.skins.len(), 2);
             assert!(parsed.primitives.iter().any(|p| !p.skin_joints.is_empty()));
         }
+    }
+
+    #[test]
+    fn parses_khr_materials_emissive_strength_ior_and_unlit() {
+        let pos: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let mut bin = Vec::new();
+        for f in pos {
+            bin.extend_from_slice(&f.to_le_bytes());
+        }
+        let json = format!(
+            r#"{{
+              "asset": {{ "version": "2.0" }},
+              "extensionsUsed": ["KHR_materials_emissive_strength", "KHR_materials_ior", "KHR_materials_unlit"],
+              "buffers": [{{ "byteLength": {} }}],
+              "bufferViews": [{{ "buffer": 0, "byteOffset": 0, "byteLength": {} }}],
+              "accessors": [{{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }}],
+              "materials": [
+                {{
+                  "name": "NeonDiamond",
+                  "pbrMetallicRoughness": {{ "baseColorFactor": [0.9, 0.95, 1.0, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.08 }},
+                  "emissiveFactor": [0.2, 0.8, 1.0],
+                  "extensions": {{
+                    "KHR_materials_emissive_strength": {{ "emissiveStrength": 12.5 }},
+                    "KHR_materials_ior": {{ "ior": 2.417 }}
+                  }}
+                }},
+                {{
+                  "name": "UnlitZeroF0",
+                  "pbrMetallicRoughness": {{ "baseColorFactor": [1.0, 0.4, 0.1, 1.0] }},
+                  "extensions": {{
+                    "KHR_materials_ior": {{ "ior": 0.0 }},
+                    "KHR_materials_unlit": {{}}
+                  }}
+                }},
+                {{
+                  "name": "DefaultPbr",
+                  "pbrMetallicRoughness": {{ "baseColorFactor": [0.5, 0.5, 0.5, 1.0] }}
+                }}
+              ],
+              "meshes": [{{ "primitives": [{{ "attributes": {{ "POSITION": 0 }}, "material": 0 }}] }}],
+              "nodes": [{{ "mesh": 0 }}],
+              "scenes": [{{ "nodes": [0] }}],
+              "scene": 0
+            }}"#,
+            bin.len(),
+            bin.len()
+        );
+        let mut json_bytes = json.into_bytes();
+        while !json_bytes.len().is_multiple_of(4) {
+            json_bytes.push(b' ');
+        }
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+        let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut glb = Vec::with_capacity(total_len);
+        glb.extend_from_slice(&GLB_MAGIC.to_le_bytes());
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(total_len as u32).to_le_bytes());
+        glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&CHUNK_JSON.to_le_bytes());
+        glb.extend_from_slice(&json_bytes);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&CHUNK_BIN.to_le_bytes());
+        glb.extend_from_slice(&bin);
+
+        let parsed = parse_glb(&glb).expect("KHR materials GLB must parse");
+        assert_eq!(parsed.materials.len(), 3);
+
+        let m0 = &parsed.materials[0];
+        assert!((m0.emissive_strength - 12.5).abs() < 1e-4);
+        assert!((m0.ior - 2.417).abs() < 1e-4);
+        assert!(!m0.unlit);
+
+        let m1 = &parsed.materials[1];
+        assert!((m1.emissive_strength - 1.0).abs() < 1e-4);
+        assert!((m1.ior - 0.0).abs() < 1e-4);
+        assert!(m1.unlit);
+
+        let m2 = &parsed.materials[2];
+        assert!((m2.emissive_strength - 1.0).abs() < 1e-4);
+        assert!((m2.ior - 1.5).abs() < 1e-4);
+        assert!(!m2.unlit);
     }
 }

@@ -1,7 +1,7 @@
 import type { ColorRGB, ColorRGBA } from '../math/types.js';
 import { ALPHA_BLEND, ALPHA_MASK, ALPHA_OPAQUE } from '../wasm/kernel.js';
 
-export const MATERIAL_FLOATS = 16; // 64 bytes = 4 x vec4f (16-byte WGSL aligned)
+export const MATERIAL_FLOATS = 20; // 80 bytes = 5 x vec4f (16-byte WGSL aligned)
 export const MATERIAL_STRIDE_BYTES = MATERIAL_FLOATS * 4;
 export const MAX_MATERIALS = 4096;
 
@@ -10,6 +10,8 @@ export const MAT_TEX_NORMAL = 1 << 1;
 export const MAT_TEX_METALLIC_ROUGHNESS = 1 << 2;
 export const MAT_TEX_OCCLUSION = 1 << 3;
 export const MAT_TEX_EMISSIVE = 1 << 4;
+/** `KHR_materials_unlit`: bypasses direct/IBL lighting and renders constant baseColor (+ emissive). */
+export const MAT_FLAG_UNLIT = 1 << 5;
 
 export type AlphaModeName = 'opaque' | 'mask' | 'blend';
 export type AlphaModeInput = AlphaModeName | 'OPAQUE' | 'MASK' | 'BLEND' | number;
@@ -39,6 +41,12 @@ export interface PBRMaterialDescriptor {
   metallic?: number;
   roughness?: number;
   emissive?: ColorRGB;
+  /** `KHR_materials_emissive_strength` HDR radiance multiplier (`>= 0`, default `1.0`). */
+  emissiveStrength?: number;
+  /** `KHR_materials_ior` index of refraction (`0` = zero-F0 matte, or `>= 1.0`, default `1.5`). */
+  ior?: number;
+  /** `KHR_materials_unlit` constant-color shading mode (default `false`). */
+  unlit?: boolean;
   normalScale?: number;
   aoStrength?: number;
   /** `'opaque' | 'mask' | 'blend'` or numeric `0 = OPAQUE, 1 = MASK, 2 = BLEND`. */
@@ -49,10 +57,25 @@ export interface PBRMaterialDescriptor {
   doubleSided?: boolean;
   /** `0` for `TEXCOORD_0`, `1` for `TEXCOORD_1`. */
   occlusionTexCoord?: number;
-  /** Bitmask of `MAT_TEX_*` flags. */
+  /** Bitmask of `MAT_TEX_*` / `MAT_FLAG_*` flags. */
   texFlags?: number;
   /** Texture bind group id (0 = untextured fast-path). */
   textureGroupId?: number;
+}
+
+/** Sanitizes `KHR_materials_ior` value (`0.0` = zero-F0 dielectric, or `>= 1.0`, default `1.5`). */
+export function normalizeIor(ior?: number): number {
+  if (ior === undefined || !Number.isFinite(ior)) return 1.5;
+  if (ior <= 0) return 0.0;
+  return Math.max(1.0, ior);
+}
+
+/** Computes physical dielectric F0 from index of refraction (`ior = 1.5 -> 0.04`, `ior = 0 -> 0`). */
+export function dielectricF0FromIor(ior: number): number {
+  if (!Number.isFinite(ior) || ior <= 0.001) return 0.0;
+  const clamped = Math.max(1.0, ior);
+  const r = (clamped - 1.0) / (clamped + 1.0);
+  return Math.min(1.0, Math.max(0.0, r * r));
 }
 
 export class MaterialTable {
@@ -96,7 +119,14 @@ export class MaterialTable {
     }
     if (desc.metallic !== undefined) this.buffer[o + 4] = desc.metallic;
     if (desc.roughness !== undefined) this.buffer[o + 5] = Math.max(0.04, desc.roughness);
-    if (desc.texFlags !== undefined) this.buffer[o + 6] = desc.texFlags;
+    if (desc.texFlags !== undefined) {
+      const preservedUnlit = desc.unlit === undefined ? (this.buffer[o + 6] & MAT_FLAG_UNLIT) : 0;
+      this.buffer[o + 6] = desc.texFlags | preservedUnlit;
+    }
+    if (desc.unlit !== undefined) {
+      const curFlags = this.buffer[o + 6] | 0;
+      this.buffer[o + 6] = desc.unlit ? (curFlags | MAT_FLAG_UNLIT) : (curFlags & ~MAT_FLAG_UNLIT);
+    }
     if (desc.normalScale !== undefined) this.buffer[o + 7] = desc.normalScale;
     if (desc.emissive) {
       this.buffer[o + 8] = desc.emissive[0];
@@ -114,6 +144,10 @@ export class MaterialTable {
       const normalized = normalizeAlphaMode(desc.alphaMode);
       this.buffer[o + 15] = normalized;
       this.alphaModes[id] = normalized;
+    }
+    if (desc.ior !== undefined) this.buffer[o + 16] = normalizeIor(desc.ior);
+    if (desc.emissiveStrength !== undefined) {
+      this.buffer[o + 17] = Number.isFinite(desc.emissiveStrength) ? Math.max(0.0, desc.emissiveStrength) : 1.0;
     }
     if (desc.textureGroupId !== undefined) this.textureGroups[id] = desc.textureGroupId >>> 0;
     this.dirty = true;
@@ -139,12 +173,29 @@ export class MaterialTable {
     return id >= 0 && id < this.count ? this.doubleSidedFlags[id] !== 0 : false;
   }
 
+  iorOf(id: number): number {
+    return id >= 0 && id < this.count ? this.buffer[id * MATERIAL_FLOATS + 16] : 1.5;
+  }
+
+  emissiveStrengthOf(id: number): number {
+    return id >= 0 && id < this.count ? this.buffer[id * MATERIAL_FLOATS + 17] : 1.0;
+  }
+
+  isUnlit(id: number): boolean {
+    return id >= 0 && id < this.count ? ((this.buffer[id * MATERIAL_FLOATS + 6] | 0) & MAT_FLAG_UNLIT) !== 0 : false;
+  }
+
   private write(id: number, desc: PBRMaterialDescriptor): void {
     const o = id * MATERIAL_FLOATS;
     const bc = desc.baseColor ?? [1, 1, 1, 1];
     const em = desc.emissive ?? [0, 0, 0];
     const alphaMode = normalizeAlphaMode(desc.alphaMode);
     const doubleSided = desc.doubleSided ?? false;
+    const flags = (desc.texFlags ?? 0) | (desc.unlit ? MAT_FLAG_UNLIT : 0);
+    const emissiveStrength =
+      desc.emissiveStrength !== undefined && Number.isFinite(desc.emissiveStrength)
+        ? Math.max(0.0, desc.emissiveStrength)
+        : 1.0;
 
     this.buffer[o] = bc[0];
     this.buffer[o + 1] = bc[1];
@@ -152,7 +203,7 @@ export class MaterialTable {
     this.buffer[o + 3] = bc[3];
     this.buffer[o + 4] = desc.metallic ?? 0.1;
     this.buffer[o + 5] = Math.max(0.04, desc.roughness ?? 0.5);
-    this.buffer[o + 6] = desc.texFlags ?? 0;
+    this.buffer[o + 6] = flags;
     this.buffer[o + 7] = desc.normalScale ?? 1.0;
     this.buffer[o + 8] = em[0];
     this.buffer[o + 9] = em[1];
@@ -162,6 +213,10 @@ export class MaterialTable {
     this.buffer[o + 13] = desc.occlusionTexCoord ?? 0;
     this.buffer[o + 14] = doubleSided ? 1.0 : 0.0;
     this.buffer[o + 15] = alphaMode;
+    this.buffer[o + 16] = normalizeIor(desc.ior);
+    this.buffer[o + 17] = emissiveStrength;
+    this.buffer[o + 18] = 0.0; // reserved: clearcoat
+    this.buffer[o + 19] = 0.0; // reserved: clearcoatRoughness
 
     this.textureGroups[id] = (desc.textureGroupId ?? 0) >>> 0;
     this.alphaModes[id] = alphaMode;

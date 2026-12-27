@@ -705,7 +705,7 @@ pub extern "C" fn glb_material_copy_f32(ptr: *const ParsedGlb, idx: u32, out_ptr
     if ptr.is_null() || out_ptr.is_null() { return; }
     unsafe {
         if let Some(m) = (&*ptr).materials.get(idx as usize) {
-            let out = core::slice::from_raw_parts_mut(out_ptr, 12);
+            let out = core::slice::from_raw_parts_mut(out_ptr, 14);
             out[0] = m.base_color[0];
             out[1] = m.base_color[1];
             out[2] = m.base_color[2];
@@ -718,6 +718,8 @@ pub extern "C" fn glb_material_copy_f32(ptr: *const ParsedGlb, idx: u32, out_ptr
             out[9] = m.alpha_cutoff;
             out[10] = m.occlusion_strength;
             out[11] = if m.double_sided { 1.0 } else { 0.0 };
+            out[12] = m.emissive_strength;
+            out[13] = m.ior;
         }
     }
 }
@@ -727,7 +729,7 @@ pub extern "C" fn glb_material_copy_i32(ptr: *const ParsedGlb, idx: u32, out_ptr
     if ptr.is_null() || out_ptr.is_null() { return; }
     unsafe {
         if let Some(m) = (&*ptr).materials.get(idx as usize) {
-            let out = core::slice::from_raw_parts_mut(out_ptr, 7);
+            let out = core::slice::from_raw_parts_mut(out_ptr, 8);
             out[0] = m.base_color_image;
             out[1] = m.normal_image;
             out[2] = m.metallic_roughness_image;
@@ -735,6 +737,7 @@ pub extern "C" fn glb_material_copy_i32(ptr: *const ParsedGlb, idx: u32, out_ptr
             out[4] = m.emissive_image;
             out[5] = m.alpha_mode as i32;
             out[6] = m.occlusion_tex_coord as i32;
+            out[7] = if m.unlit { 1 } else { 0 };
         }
     }
 }

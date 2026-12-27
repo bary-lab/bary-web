@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.1';
+export const BARY_VERSION = '2.4.2';
 
 export {
   createEngine,
@@ -46,8 +46,11 @@ export {
   MAT_TEX_METALLIC_ROUGHNESS,
   MAT_TEX_OCCLUSION,
   MAT_TEX_EMISSIVE,
+  MAT_FLAG_UNLIT,
   normalizeAlphaMode,
   alphaModeToName,
+  normalizeIor,
+  dielectricF0FromIor,
   type AlphaModeName,
   type AlphaModeInput,
   type PBRMaterialDescriptor,
