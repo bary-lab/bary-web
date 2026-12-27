@@ -166,6 +166,10 @@ pub struct ParsedMaterial {
     pub iridescence_ior: f32,
     /// `KHR_materials_iridescence` effective film thickness in nm (default `400.0`).
     pub iridescence_thickness: f32,
+    /// `KHR_materials_anisotropy` brushed-surface strength (`0.0..=1.0`, default `0.0`).
+    pub anisotropy: f32,
+    /// `KHR_materials_anisotropy` tangent-space rotation angle in radians (default `0.0`).
+    pub anisotropy_rotation: f32,
     pub alpha_mode: u8,
     pub alpha_cutoff: f32,
     pub double_sided: bool,
@@ -1764,6 +1768,18 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
             let irid_has_tex = irid_ext.and_then(|k| k.get("iridescenceThicknessTexture")).is_some();
             let iridescence_thickness = (if irid_has_tex { 0.5 * (irid_tmin + irid_tmax) } else { irid_tmax })
                 .clamp(0.0, 1200.0);
+            let aniso_ext = mat_exts.and_then(|e| e.get("KHR_materials_anisotropy"));
+            let anisotropy = aniso_ext
+                .and_then(|k| k.get("anisotropyStrength"))
+                .and_then(Json::as_f32)
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(0.0, 1.0))
+                .unwrap_or(0.0);
+            let anisotropy_rotation = aniso_ext
+                .and_then(|k| k.get("anisotropyRotation"))
+                .and_then(Json::as_f32)
+                .filter(|v| v.is_finite())
+                .unwrap_or(0.0);
 
             let alpha_mode = match mat.get("alphaMode").and_then(Json::as_str).unwrap_or("OPAQUE") {
                 "MASK" => ALPHA_MASK,
@@ -1812,6 +1828,8 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
                 iridescence,
                 iridescence_ior,
                 iridescence_thickness,
+                anisotropy,
+                anisotropy_rotation,
                 alpha_mode,
                 alpha_cutoff,
                 double_sided,
@@ -3380,5 +3398,26 @@ mod tests {
         assert!((parsed.materials[0].iridescence - 0.85).abs() < 1e-4);
         assert!((parsed.materials[0].iridescence_ior - 1.62).abs() < 1e-4);
         assert!((parsed.materials[0].iridescence_thickness - 520.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn parses_khr_materials_anisotropy() {
+        let json = r#"{
+          "asset": { "version": "2.0" },
+          "extensionsUsed": ["KHR_materials_anisotropy"],
+          "materials": [
+            {
+              "name": "BrushedTitanium",
+              "pbrMetallicRoughness": { "baseColorFactor": [0.7, 0.72, 0.75, 1.0], "metallicFactor": 1.0, "roughnessFactor": 0.25 },
+              "extensions": {
+                "KHR_materials_anisotropy": { "anisotropyStrength": 0.78, "anisotropyRotation": 0.625 }
+              }
+            }
+          ]
+        }"#;
+        let glb = build_test_glb(json, &[]);
+        let parsed = parse_glb(&glb).expect("KHR_materials_anisotropy GLB must parse");
+        assert!((parsed.materials[0].anisotropy - 0.78).abs() < 1e-4);
+        assert!((parsed.materials[0].anisotropy_rotation - 0.625).abs() < 1e-4);
     }
 }

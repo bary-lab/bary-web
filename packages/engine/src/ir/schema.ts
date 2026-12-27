@@ -88,6 +88,11 @@ export interface IRMaterial {
   sheenRoughness?: number;
   anisotropy?: number;
   anisotropyRotation?: number;
+  specularFactor?: number;
+  specularColor?: ColorRGB;
+  iridescence?: number;
+  iridescenceIor?: number;
+  iridescenceThickness?: number;
   alphaMode?: IRAlphaMode;
   alphaCutoff?: number;
   doubleSided?: boolean;
@@ -561,6 +566,19 @@ export function validateSceneIR(input: unknown): IRParseResult {
       if (mat.sheenColor !== undefined) checkTuple(mat.sheenColor, 3, `${base}.sheenColor`, errors);
       if (mat.sheenRoughness !== undefined && (!isFiniteNumber(mat.sheenRoughness) || mat.sheenRoughness < 0 || mat.sheenRoughness > 1)) {
         errors.push({ path: `${base}.sheenRoughness`, code: 'INVALID_SHEEN_ROUGHNESS', message: 'Material sheenRoughness must be in [0, 1].', severity: 'error' });
+      }
+      if (mat.anisotropy !== undefined && (!isFiniteNumber(mat.anisotropy) || mat.anisotropy < 0 || mat.anisotropy > 1)) {
+        errors.push({ path: `${base}.anisotropy`, code: 'INVALID_ANISOTROPY', message: 'Material anisotropy must be in [0, 1].', severity: 'error' });
+      }
+      if (mat.specularFactor !== undefined && (!isFiniteNumber(mat.specularFactor) || mat.specularFactor < 0 || mat.specularFactor > 1)) {
+        errors.push({ path: `${base}.specularFactor`, code: 'INVALID_SPECULAR_FACTOR', message: 'Material specularFactor must be in [0, 1].', severity: 'error' });
+      }
+      if (mat.specularColor !== undefined) checkTuple(mat.specularColor, 3, `${base}.specularColor`, errors);
+      if (mat.iridescence !== undefined && (!isFiniteNumber(mat.iridescence) || mat.iridescence < 0 || mat.iridescence > 1)) {
+        errors.push({ path: `${base}.iridescence`, code: 'INVALID_IRIDESCENCE', message: 'Material iridescence must be in [0, 1].', severity: 'error' });
+      }
+      if (mat.iridescenceIor !== undefined && (!isFiniteNumber(mat.iridescenceIor) || mat.iridescenceIor < 1)) {
+        errors.push({ path: `${base}.iridescenceIor`, code: 'INVALID_IRIDESCENCE_IOR', message: 'Material iridescenceIor must be >= 1.0.', severity: 'error' });
       }
       if (mat.transmission !== undefined && (!isFiniteNumber(mat.transmission) || mat.transmission < 0 || mat.transmission > 1)) {
         errors.push({ path: `${base}.transmission`, code: 'INVALID_TRANSMISSION', message: 'Material transmission must be in [0, 1].', severity: 'error' });

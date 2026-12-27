@@ -1,7 +1,7 @@
 import type { ColorRGB, ColorRGBA } from '../math/types.js';
 import { ALPHA_BLEND, ALPHA_MASK, ALPHA_OPAQUE } from '../wasm/kernel.js';
 
-export const MATERIAL_FLOATS = 32; // 128 bytes = 8 x vec4f (exact 64-byte cache-line aligned)
+export const MATERIAL_FLOATS = 36; // 144 bytes = 9 x vec4f (16-byte WGSL aligned)
 export const MATERIAL_STRIDE_BYTES = MATERIAL_FLOATS * 4;
 export const MAX_MATERIALS = 4096;
 
@@ -65,6 +65,10 @@ export interface PBRMaterialDescriptor {
   iridescenceIor?: number;
   /** `KHR_materials_iridescence` thin-film thickness in nanometers (`0..1200`, default `400`). */
   iridescenceThickness?: number;
+  /** `KHR_materials_anisotropy` brushed-surface strength (`0..1`, default `0`). */
+  anisotropy?: number;
+  /** `KHR_materials_anisotropy` tangent-space rotation angle in radians (default `0`). */
+  anisotropyRotation?: number;
   normalScale?: number;
   aoStrength?: number;
   /** `'opaque' | 'mask' | 'blend'` or numeric `0 = OPAQUE, 1 = MASK, 2 = BLEND`. */
@@ -210,6 +214,17 @@ export class MaterialTable {
         ? Math.min(1200.0, Math.max(0.0, desc.iridescenceThickness))
         : 400.0;
     }
+    if (desc.anisotropy !== undefined) {
+      this.buffer[o + 32] = Number.isFinite(desc.anisotropy)
+        ? Math.min(1.0, Math.max(0.0, desc.anisotropy))
+        : 0.0;
+    }
+    if (desc.anisotropyRotation !== undefined) {
+      const rot = Number.isFinite(desc.anisotropyRotation) ? desc.anisotropyRotation : 0.0;
+      this.buffer[o + 33] = Math.cos(rot);
+      this.buffer[o + 34] = Math.sin(rot);
+      this.buffer[o + 35] = rot;
+    }
     if (desc.textureGroupId !== undefined) this.textureGroups[id] = desc.textureGroupId >>> 0;
     this.dirty = true;
   }
@@ -286,6 +301,14 @@ export class MaterialTable {
     return id >= 0 && id < this.count ? this.buffer[id * MATERIAL_FLOATS + 30] : 400.0;
   }
 
+  anisotropyOf(id: number): number {
+    return id >= 0 && id < this.count ? this.buffer[id * MATERIAL_FLOATS + 32] : 0.0;
+  }
+
+  anisotropyRotationOf(id: number): number {
+    return id >= 0 && id < this.count ? this.buffer[id * MATERIAL_FLOATS + 35] : 0.0;
+  }
+
   private write(id: number, desc: PBRMaterialDescriptor): void {
     const o = id * MATERIAL_FLOATS;
     const bc = desc.baseColor ?? [1, 1, 1, 1];
@@ -353,6 +376,17 @@ export class MaterialTable {
         ? Math.min(1200.0, Math.max(0.0, desc.iridescenceThickness))
         : 400.0;
     this.buffer[o + 31] = 0.0;
+    const anisoRot =
+      desc.anisotropyRotation !== undefined && Number.isFinite(desc.anisotropyRotation)
+        ? desc.anisotropyRotation
+        : 0.0;
+    this.buffer[o + 32] =
+      desc.anisotropy !== undefined && Number.isFinite(desc.anisotropy)
+        ? Math.min(1.0, Math.max(0.0, desc.anisotropy))
+        : 0.0;
+    this.buffer[o + 33] = Math.cos(anisoRot);
+    this.buffer[o + 34] = Math.sin(anisoRot);
+    this.buffer[o + 35] = anisoRot;
 
     this.textureGroups[id] = (desc.textureGroupId ?? 0) >>> 0;
     this.alphaModes[id] = alphaMode;

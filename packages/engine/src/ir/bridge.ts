@@ -253,6 +253,13 @@ function materialToDescriptor(mat: IRMaterial): PBRMaterialDescriptor {
     clearcoatRoughness: mat.clearcoatRoughness,
     sheenColor,
     sheenRoughness: mat.sheenRoughness,
+    specularFactor: mat.specularFactor,
+    specularColor: mat.specularColor ? ([...mat.specularColor] as ColorRGB) : undefined,
+    iridescence: mat.iridescence,
+    iridescenceIor: mat.iridescenceIor,
+    iridescenceThickness: mat.iridescenceThickness,
+    anisotropy: mat.anisotropy,
+    anisotropyRotation: mat.anisotropyRotation,
     alphaMode: alphaModeToNumber(mat.alphaMode),
     alphaCutoff: mat.alphaCutoff ?? 0.5,
     doubleSided: mat.doubleSided ?? false,
@@ -631,6 +638,11 @@ export function exportSceneIR(
       const sc = scene.materials.sheenColorOf(numericId);
       const hasSheen = sc[0] > 1e-4 || sc[1] > 1e-4 || sc[2] > 1e-4;
       const cc = roundClean(scene.materials.clearcoatOf(numericId));
+      const spf = roundClean(scene.materials.specularFactorOf(numericId));
+      const spc = scene.materials.specularColorOf(numericId);
+      const hasSpecCol = spc[0] < 0.999 || spc[1] < 0.999 || spc[2] < 0.999;
+      const irid = roundClean(scene.materials.iridescenceOf(numericId));
+      const aniso = roundClean(scene.materials.anisotropyOf(numericId));
       return {
         ...orig,
         baseColor: [
@@ -656,6 +668,21 @@ export function exportSceneIR(
               sheenRoughness: roundClean(scene.materials.sheenRoughnessOf(numericId)),
             }
           : {}),
+        ...(Math.abs(spf - 1.0) > 1e-4 ? { specularFactor: spf } : {}),
+        ...(hasSpecCol ? { specularColor: [roundClean(spc[0]), roundClean(spc[1]), roundClean(spc[2])] as ColorRGB } : {}),
+        ...(irid > 0
+          ? {
+              iridescence: irid,
+              iridescenceIor: roundClean(scene.materials.iridescenceIorOf(numericId)),
+              iridescenceThickness: roundClean(scene.materials.iridescenceThicknessOf(numericId)),
+            }
+          : {}),
+        ...(aniso > 0
+          ? {
+              anisotropy: aniso,
+              anisotropyRotation: roundClean(scene.materials.anisotropyRotationOf(numericId)),
+            }
+          : {}),
         alphaCutoff: roundClean(matData[o + 12]),
         alphaMode: numberToAlphaMode(scene.materials.alphaModeOf(numericId)),
         doubleSided: scene.materials.isDoubleSided(numericId),
@@ -668,6 +695,11 @@ export function exportSceneIR(
       const sc = scene.materials.sheenColorOf(i);
       const hasSheen = sc[0] > 1e-4 || sc[1] > 1e-4 || sc[2] > 1e-4;
       const cc = roundClean(scene.materials.clearcoatOf(i));
+      const spf = roundClean(scene.materials.specularFactorOf(i));
+      const spc = scene.materials.specularColorOf(i);
+      const hasSpecCol = spc[0] < 0.999 || spc[1] < 0.999 || spc[2] < 0.999;
+      const irid = roundClean(scene.materials.iridescenceOf(i));
+      const aniso = roundClean(scene.materials.anisotropyOf(i));
       materials.push({
         id: `mat_${i}`,
         name: i === 0 ? 'DefaultMaterial' : `Material_${i}`,
@@ -689,6 +721,21 @@ export function exportSceneIR(
           ? {
               sheenColor: [roundClean(sc[0]), roundClean(sc[1]), roundClean(sc[2])] as ColorRGB,
               sheenRoughness: roundClean(scene.materials.sheenRoughnessOf(i)),
+            }
+          : {}),
+        ...(Math.abs(spf - 1.0) > 1e-4 ? { specularFactor: spf } : {}),
+        ...(hasSpecCol ? { specularColor: [roundClean(spc[0]), roundClean(spc[1]), roundClean(spc[2])] as ColorRGB } : {}),
+        ...(irid > 0
+          ? {
+              iridescence: irid,
+              iridescenceIor: roundClean(scene.materials.iridescenceIorOf(i)),
+              iridescenceThickness: roundClean(scene.materials.iridescenceThicknessOf(i)),
+            }
+          : {}),
+        ...(aniso > 0
+          ? {
+              anisotropy: aniso,
+              anisotropyRotation: roundClean(scene.materials.anisotropyRotationOf(i)),
             }
           : {}),
         alphaMode: numberToAlphaMode(scene.materials.alphaModeOf(i)),

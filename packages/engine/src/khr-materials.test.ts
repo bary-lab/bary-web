@@ -28,6 +28,7 @@ function buildSyntheticKhrGlb(): Uint8Array {
       'KHR_materials_sheen',
       'KHR_materials_specular',
       'KHR_materials_iridescence',
+      'KHR_materials_anisotropy',
     ],
     buffers: [{ byteLength: bin.byteLength }],
     bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: binRaw.byteLength }],
@@ -52,6 +53,10 @@ function buildSyntheticKhrGlb(): Uint8Array {
             iridescenceIor: 1.55,
             iridescenceThicknessMinimum: 120.0,
             iridescenceThicknessMaximum: 480.0,
+          },
+          KHR_materials_anisotropy: {
+            anisotropyStrength: 0.72,
+            anisotropyRotation: 0.65,
           },
         },
       },
@@ -120,7 +125,7 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
     });
 
     const data = table.dataView();
-    expect(MATERIAL_FLOATS).toBe(32);
+    expect(MATERIAL_FLOATS).toBe(36);
     expect(data[id * MATERIAL_FLOATS + 14]).toBe(1.0); // doubleSided preserved at offset 14
     expect(data[id * MATERIAL_FLOATS + 16]).toBeCloseTo(2.1, 5);
     expect(data[id * MATERIAL_FLOATS + 17]).toBeCloseTo(9.5, 5);
@@ -140,6 +145,8 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
       iridescence: 0.85,
       iridescenceIor: 1.65,
       iridescenceThickness: 460,
+      anisotropy: 0.74,
+      anisotropyRotation: 0.85,
     });
     expect(table.iorOf(id)).toBe(0.0);
     expect(table.emissiveStrengthOf(id)).toBeCloseTo(2.0, 5);
@@ -152,6 +159,8 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
     expect(table.iridescenceOf(id)).toBeCloseTo(0.85, 5);
     expect(table.iridescenceIorOf(id)).toBeCloseTo(1.65, 5);
     expect(table.iridescenceThicknessOf(id)).toBeCloseTo(460, 4);
+    expect(table.anisotropyOf(id)).toBeCloseTo(0.74, 5);
+    expect(table.anisotropyRotationOf(id)).toBeCloseTo(0.85, 5);
   });
 
   it('forwards MeshPhysicalMaterial.ior, clearcoat, sheen, specular & MeshBasicMaterial unlit in bary/three compat layer', () => {
@@ -169,6 +178,8 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
       iridescence: 0.9,
       iridescenceIOR: 1.5,
       iridescenceThicknessRange: [150, 520],
+      anisotropy: 0.8,
+      anisotropyRotation: 1.1,
     });
     const dDesc = diamond.toBaryDescriptor();
     expect(dDesc.ior).toBeCloseTo(2.42, 5);
@@ -180,6 +191,8 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
     expect(dDesc.iridescence).toBeCloseTo(0.9, 5);
     expect(dDesc.iridescenceIor).toBeCloseTo(1.5, 5);
     expect(dDesc.iridescenceThickness).toBeCloseTo(520, 4);
+    expect(dDesc.anisotropy).toBeCloseTo(0.8, 5);
+    expect(dDesc.anisotropyRotation).toBeCloseTo(1.1, 5);
 
     const sign = new THREE.MeshBasicMaterial({ color: 0x00ffaa, side: THREE.DoubleSide });
     const signDesc = sign.toBaryDescriptor();
@@ -210,6 +223,8 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
       expect(parsed.materials[0].iridescence).toBeCloseTo(0.9, 4);
       expect(parsed.materials[0].iridescenceIor).toBeCloseTo(1.55, 4);
       expect(parsed.materials[0].iridescenceThickness).toBeCloseTo(480.0, 3);
+      expect(parsed.materials[0].anisotropy).toBeCloseTo(0.72, 4);
+      expect(parsed.materials[0].anisotropyRotation).toBeCloseTo(0.65, 4);
 
       expect(parsed.materials[1].emissiveStrength).toBeCloseTo(1.0, 4);
       expect(parsed.materials[1].ior).toBeCloseTo(0.0, 4);
@@ -235,6 +250,10 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
       expect(src).toContain('sheenParams: vec4<f32>');
       expect(src).toContain('specularParams: vec4<f32>');
       expect(src).toContain('iridescenceParams: vec4<f32>');
+      expect(src).toContain('anisotropyParams: vec4<f32>');
+      expect(src).toContain('fn distributionGGXAniso(');
+      expect(src).toContain('fn visibilityGGXAniso(');
+      expect(src).toContain('fn anisoBentReflect(');
       expect(src).toContain('fn evalIridSensitivity(');
       expect(src).toContain('fn evalIridescence(');
       expect(src).toContain('fn fresnelSchlickF90(');

@@ -232,6 +232,10 @@ export interface ParsedGlbMaterial {
   iridescenceIor: number;
   /** `KHR_materials_iridescence` film thickness in nanometers (`0..1200`, default `400`). */
   iridescenceThickness: number;
+  /** `KHR_materials_anisotropy` brushed-surface strength (`0..1`, default `0`). */
+  anisotropy: number;
+  /** `KHR_materials_anisotropy` tangent-space rotation angle in radians (default `0`). */
+  anisotropyRotation: number;
   alphaMode: number;
   alphaCutoff: number;
   doubleSided: boolean;
@@ -851,11 +855,11 @@ export class WasmWorld {
       const matCount = this.exports.glb_material_count(glbPtr) >>> 0;
       const materials: ParsedGlbMaterial[] = [];
       const f32Out = this.scratchPtr;
-      const i32Out = this.scratchPtr + 112;
+      const i32Out = this.scratchPtr + 128;
       for (let i = 0; i < matCount; i++) {
         this.exports.glb_material_copy_f32(glbPtr, i, f32Out);
         this.exports.glb_material_copy_i32(glbPtr, i, i32Out);
-        const f = this.guard.sliceF32(f32Out, 28);
+        const f = this.guard.sliceF32(f32Out, 32);
         const im = this.guard.i32.subarray(i32Out >>> 2, (i32Out >>> 2) + 8);
         materials.push({
           baseColor: [f[0], f[1], f[2], f[3]],
@@ -876,6 +880,8 @@ export class WasmWorld {
           iridescence: f[24],
           iridescenceIor: f[25],
           iridescenceThickness: f[26],
+          anisotropy: f[27],
+          anisotropyRotation: f[28],
           baseColorImage: im[0],
           normalImage: im[1],
           metallicRoughnessImage: im[2],

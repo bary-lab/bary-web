@@ -393,6 +393,13 @@ describe('Cross-Repo bary-studio <-> bary (bary.scene.v1) Contract Parity', () =
         clearcoatRoughness: 0.08,
         sheenColor: [0.92, 0.76, 1.0],
         sheenRoughness: 0.45,
+        specularFactor: 0.65,
+        specularColor: [1.0, 0.5, 0.25],
+        iridescence: 0.85,
+        iridescenceIor: 1.55,
+        iridescenceThickness: 480,
+        anisotropy: 0.72,
+        anisotropyRotation: 0.65,
       },
       {
         id: 'mat_hud',
@@ -430,6 +437,13 @@ describe('Cross-Repo bary-studio <-> bary (bary.scene.v1) Contract Parity', () =
     expect(exportedUnlit?.emissiveStrength).toBeCloseTo(3.5, 4);
     const exportedVelvet = rawExport.materials.find((m) => (m.clearcoat ?? 0) > 0.5);
     expect(exportedVelvet?.sheenColor?.[0]).toBeCloseTo(0.92, 4);
+    expect(exportedVelvet?.specularFactor).toBeCloseTo(0.65, 4);
+    expect(exportedVelvet?.specularColor?.[1]).toBeCloseTo(0.5, 4);
+    expect(exportedVelvet?.iridescence).toBeCloseTo(0.85, 4);
+    expect(exportedVelvet?.iridescenceIor).toBeCloseTo(1.55, 4);
+    expect(exportedVelvet?.iridescenceThickness).toBeCloseTo(480, 2);
+    expect(exportedVelvet?.anisotropy).toBeCloseTo(0.72, 4);
+    expect(exportedVelvet?.anisotropyRotation).toBeCloseTo(0.65, 4);
 
     world.dispose();
   });

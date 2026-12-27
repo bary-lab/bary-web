@@ -997,6 +997,8 @@ export interface MeshPhysicalMaterialParameters extends MeshStandardMaterialPara
   iridescence?: number;
   iridescenceIOR?: number;
   iridescenceThicknessRange?: [number, number];
+  anisotropy?: number;
+  anisotropyRotation?: number;
   attenuationDistance?: number;
   attenuationColor?: number | string | Color;
 }
@@ -1015,6 +1017,8 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
   iridescence: number;
   iridescenceIOR: number;
   iridescenceThicknessRange: [number, number];
+  anisotropy: number;
+  anisotropyRotation: number;
   attenuationDistance: number;
   readonly attenuationColor: Color;
 
@@ -1035,6 +1039,8 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
     this.iridescenceThicknessRange = params.iridescenceThicknessRange
       ? [params.iridescenceThicknessRange[0], params.iridescenceThicknessRange[1]]
       : [100, 400];
+    this.anisotropy = Math.max(0, Math.min(1, params.anisotropy ?? 0.0));
+    this.anisotropyRotation = Number.isFinite(params.anisotropyRotation) ? params.anisotropyRotation! : 0.0;
     this.attenuationDistance = params.attenuationDistance ?? Infinity;
     this.attenuationColor = new Color(params.attenuationColor ?? 0xffffff);
   }
@@ -1069,6 +1075,8 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
       iridescence: this.iridescence,
       iridescenceIor: this.iridescenceIOR,
       iridescenceThickness: this.iridescenceThicknessRange[1],
+      anisotropy: this.anisotropy,
+      anisotropyRotation: this.anisotropyRotation,
     };
   }
 }

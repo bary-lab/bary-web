@@ -506,6 +506,8 @@ export async function loadGLBAssetIntoScene(
       iridescence: m.iridescence,
       iridescenceIor: m.iridescenceIor,
       iridescenceThickness: m.iridescenceThickness,
+      anisotropy: m.anisotropy,
+      anisotropyRotation: m.anisotropyRotation,
       aoStrength: m.occlusionStrength,
       alphaMode: m.alphaMode,
       alphaCutoff: m.alphaCutoff,

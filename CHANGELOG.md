@@ -2,6 +2,16 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.14] - 2026-12-28
+
+### Added — glTF 2.0 `KHR_materials_anisotropy` (Burley/Heitz Anisotropic GGX + Bent-Normal IBL) & Full 7-KHR `BarySceneIR v1` Parity
+- **Rust WASM glTF Parser & Material Table (`crates/bary-core/src/gltf.rs`, `crates/bary-wasm/src/lib.rs`, `scene/material.ts`, `wasm/kernel.ts`)**:
+  - Parsed `KHR_materials_anisotropy` (`anisotropyStrength`, `anisotropyRotation`) in Rust WASM and packed precomputed `(strength, cos(rot), sin(rot), rot)` into `MaterialGPU::anisotropyParams` (`144 B = 9 × vec4<f32>`, zero per-fragment trig in WGSL).
+- **Anisotropic GGX Microfacet BRDF & Bent-Normal PMREM IBL (`packages/engine/src/renderer/shaders.ts`)**:
+  - Implemented Khronos/Burley anisotropic roughness (`at = mix(a, 1, s²)`, `ab = a`), `distributionGGXAniso`, height-correlated Smith `visibilityGGXAniso`, and Filament `anisoBentReflect` across `PBR_UNTEXTURED_WGSL`, `PBR_WGSL`, and `PBR_SKINNED_WGSL` using MikkTSpace `(T, B)` frames — authentic brushed titanium, satin gold, and watch-dial highlights with zero extra texture fetches.
+- **`bary/three` & Full 7-KHR `BarySceneIR v1` Parity (`compat/three.ts`, `ir/{schema,bridge}.ts`)**:
+  - Added `MeshPhysicalMaterial.anisotropy` & `anisotropyRotation` and wired full bidirectional `BarySceneIR v1` round-trip for `specularFactor`, `specularColor`, `iridescence`, `iridescenceIor`, `iridescenceThickness`, `anisotropy`, and `anisotropyRotation` (1:1 parity with `bary v2.5.13+`).
+
 ## [2.4.13] - 2026-12-28
 
 ### Added — glTF 2.0 `KHR_materials_iridescence` (Belcour & Barla 2017 Thin-Film Interference) & `bary/three` Iridescence Parity
