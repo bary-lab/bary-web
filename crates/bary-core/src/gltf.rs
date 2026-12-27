@@ -170,6 +170,8 @@ pub struct ParsedMaterial {
     pub anisotropy: f32,
     /// `KHR_materials_anisotropy` tangent-space rotation angle in radians (default `0.0`).
     pub anisotropy_rotation: f32,
+    /// `KHR_materials_transmission` dielectric glass transmission factor (`0.0..=1.0`, default `0.0`).
+    pub transmission: f32,
     pub alpha_mode: u8,
     pub alpha_cutoff: f32,
     pub double_sided: bool,
@@ -1780,12 +1782,22 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
                 .and_then(Json::as_f32)
                 .filter(|v| v.is_finite())
                 .unwrap_or(0.0);
+            let trans_ext = mat_exts.and_then(|e| e.get("KHR_materials_transmission"));
+            let transmission = trans_ext
+                .and_then(|k| k.get("transmissionFactor"))
+                .and_then(Json::as_f32)
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(0.0, 1.0))
+                .unwrap_or(0.0);
 
-            let alpha_mode = match mat.get("alphaMode").and_then(Json::as_str).unwrap_or("OPAQUE") {
+            let mut alpha_mode = match mat.get("alphaMode").and_then(Json::as_str).unwrap_or("OPAQUE") {
                 "MASK" => ALPHA_MASK,
                 "BLEND" => ALPHA_BLEND,
                 _ => ALPHA_OPAQUE,
             };
+            if transmission > 0.01 && alpha_mode == ALPHA_OPAQUE {
+                alpha_mode = ALPHA_BLEND;
+            }
             let alpha_cutoff = mat.get("alphaCutoff").and_then(Json::as_f32).unwrap_or(0.5);
             let double_sided = mat.get("doubleSided").and_then(Json::as_bool).unwrap_or(false);
 
@@ -1830,6 +1842,7 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
                 iridescence_thickness,
                 anisotropy,
                 anisotropy_rotation,
+                transmission,
                 alpha_mode,
                 alpha_cutoff,
                 double_sided,
@@ -3419,5 +3432,28 @@ mod tests {
         let parsed = parse_glb(&glb).expect("KHR_materials_anisotropy GLB must parse");
         assert!((parsed.materials[0].anisotropy - 0.78).abs() < 1e-4);
         assert!((parsed.materials[0].anisotropy_rotation - 0.625).abs() < 1e-4);
+    }
+
+    #[test]
+    fn parses_khr_materials_transmission() {
+        let json = r#"{
+          "asset": { "version": "2.0" },
+          "extensionsUsed": ["KHR_materials_transmission", "KHR_materials_ior"],
+          "materials": [
+            {
+              "name": "SapphireCrystal",
+              "pbrMetallicRoughness": { "baseColorFactor": [0.95, 0.98, 1.0, 1.0], "roughnessFactor": 0.04 },
+              "extensions": {
+                "KHR_materials_transmission": { "transmissionFactor": 0.94 },
+                "KHR_materials_ior": { "ior": 1.77 }
+              }
+            }
+          ]
+        }"#;
+        let glb = build_test_glb(json, &[]);
+        let parsed = parse_glb(&glb).expect("KHR_materials_transmission GLB must parse");
+        assert!((parsed.materials[0].transmission - 0.94).abs() < 1e-4);
+        assert!((parsed.materials[0].ior - 1.77).abs() < 1e-4);
+        assert_eq!(parsed.materials[0].alpha_mode, ALPHA_BLEND);
     }
 }

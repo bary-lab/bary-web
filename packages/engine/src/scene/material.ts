@@ -69,6 +69,8 @@ export interface PBRMaterialDescriptor {
   anisotropy?: number;
   /** `KHR_materials_anisotropy` tangent-space rotation angle in radians (default `0`). */
   anisotropyRotation?: number;
+  /** `KHR_materials_transmission` dielectric glass transmission (`0..1`, default `0`). */
+  transmission?: number;
   normalScale?: number;
   aoStrength?: number;
   /** `'opaque' | 'mask' | 'blend'` or numeric `0 = OPAQUE, 1 = MASK, 2 = BLEND`. */
@@ -214,6 +216,14 @@ export class MaterialTable {
         ? Math.min(1200.0, Math.max(0.0, desc.iridescenceThickness))
         : 400.0;
     }
+    if (desc.transmission !== undefined) {
+      const tr = Number.isFinite(desc.transmission) ? Math.min(1.0, Math.max(0.0, desc.transmission)) : 0.0;
+      this.buffer[o + 31] = tr;
+      if (tr > 0.01 && desc.alphaMode === undefined && this.alphaModes[id] === ALPHA_OPAQUE) {
+        this.buffer[o + 15] = ALPHA_BLEND;
+        this.alphaModes[id] = ALPHA_BLEND;
+      }
+    }
     if (desc.anisotropy !== undefined) {
       this.buffer[o + 32] = Number.isFinite(desc.anisotropy)
         ? Math.min(1.0, Math.max(0.0, desc.anisotropy))
@@ -309,11 +319,23 @@ export class MaterialTable {
     return id >= 0 && id < this.count ? this.buffer[id * MATERIAL_FLOATS + 35] : 0.0;
   }
 
+  transmissionOf(id: number): number {
+    return id >= 0 && id < this.count ? this.buffer[id * MATERIAL_FLOATS + 31] : 0.0;
+  }
+
   private write(id: number, desc: PBRMaterialDescriptor): void {
     const o = id * MATERIAL_FLOATS;
     const bc = desc.baseColor ?? [1, 1, 1, 1];
     const em = desc.emissive ?? [0, 0, 0];
-    const alphaMode = normalizeAlphaMode(desc.alphaMode);
+    const transmission =
+      desc.transmission !== undefined && Number.isFinite(desc.transmission)
+        ? Math.min(1.0, Math.max(0.0, desc.transmission))
+        : 0.0;
+    const rawAlphaMode = normalizeAlphaMode(desc.alphaMode);
+    const alphaMode =
+      desc.alphaMode === undefined && transmission > 0.01 && rawAlphaMode === ALPHA_OPAQUE
+        ? ALPHA_BLEND
+        : rawAlphaMode;
     const doubleSided = desc.doubleSided ?? false;
     const flags = (desc.texFlags ?? 0) | (desc.unlit ? MAT_FLAG_UNLIT : 0);
     const emissiveStrength =
@@ -375,7 +397,7 @@ export class MaterialTable {
       desc.iridescenceThickness !== undefined && Number.isFinite(desc.iridescenceThickness)
         ? Math.min(1200.0, Math.max(0.0, desc.iridescenceThickness))
         : 400.0;
-    this.buffer[o + 31] = 0.0;
+    this.buffer[o + 31] = transmission;
     const anisoRot =
       desc.anisotropyRotation !== undefined && Number.isFinite(desc.anisotropyRotation)
         ? desc.anisotropyRotation

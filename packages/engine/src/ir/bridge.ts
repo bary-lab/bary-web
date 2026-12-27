@@ -260,6 +260,7 @@ function materialToDescriptor(mat: IRMaterial): PBRMaterialDescriptor {
     iridescenceThickness: mat.iridescenceThickness,
     anisotropy: mat.anisotropy,
     anisotropyRotation: mat.anisotropyRotation,
+    transmission: mat.transmission,
     alphaMode: alphaModeToNumber(mat.alphaMode),
     alphaCutoff: mat.alphaCutoff ?? 0.5,
     doubleSided: mat.doubleSided ?? false,
@@ -660,6 +661,7 @@ export function exportSceneIR(
         ],
         emissiveStrength: roundClean(scene.materials.emissiveStrengthOf(numericId)),
         ior: roundClean(scene.materials.iorOf(numericId)),
+        transmission: roundClean(scene.materials.transmissionOf(numericId)),
         ...(cc > 0 ? { clearcoat: cc, clearcoatRoughness: roundClean(scene.materials.clearcoatRoughnessOf(numericId)) } : {}),
         ...(scene.materials.isUnlit(numericId) ? { unlit: true } : {}),
         ...(hasSheen
@@ -714,7 +716,7 @@ export function exportSceneIR(
         emissive: [roundClean(matData[o + 8]), roundClean(matData[o + 9]), roundClean(matData[o + 10])],
         emissiveStrength: roundClean(scene.materials.emissiveStrengthOf(i)),
         ior: roundClean(scene.materials.iorOf(i)),
-        transmission: 0.0,
+        transmission: roundClean(scene.materials.transmissionOf(i)),
         ...(cc > 0 ? { clearcoat: cc, clearcoatRoughness: roundClean(scene.materials.clearcoatRoughnessOf(i)) } : {}),
         ...(scene.materials.isUnlit(i) ? { unlit: true } : {}),
         ...(hasSheen

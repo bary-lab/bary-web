@@ -2,6 +2,18 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.15] - 2026-12-28
+
+### Added — Official 15th-Patch Release: `KHR_materials_transmission` (Snell-Refracted PMREM Glass IBL) + Cumulative `v2.4.11 → v2.4.15` Milestone
+- **glTF 2.0 `KHR_materials_transmission` & Physical Glass Refraction (`crates/bary-core/src/gltf.rs`, `scene/material.ts`, `ir/bridge.ts`, `renderer/shaders.ts`)**:
+  - Parsed `KHR_materials_transmission.transmissionFactor` in Rust WASM with automatic transparent-pass routing (`ALPHA_BLEND`), packed into `MaterialGPU::iridescenceParams.w` (**0 B GPU struct growth**, `144 B` unchanged), wired full `BarySceneIR v1` round-trip (`importSceneIR`/`exportSceneIR` & `bary/three` `MeshPhysicalMaterial.transmission`), and implemented physical Snell-law `refract(-V, N, 1/ior)` PMREM cubemap IBL with Total Internal Reflection fallback and Fresnel-driven edge opacity across all WebGPU PBR shaders.
+- **Cumulative `v2.4.11 → v2.4.15` Release Highlights**:
+  - **`KHR_materials_specular`** exact dielectric `F0`/`F90` tinting & intensity + `bary/three` sheen/specular parity (`v2.4.11`)
+  - **Contact-Hardening PCSS Soft Shadows (Fernando 2005)** in strict uniform control flow + `shadowSoftness` / `DirectionalLight.shadow.radius` (`v2.4.12`)
+  - **`KHR_materials_iridescence`** Belcour & Barla (2017) analytical thin-film Airy interference (`v2.4.13`)
+  - **`KHR_materials_anisotropy`** Burley/Heitz anisotropic GGX + Filament bent-normal PMREM IBL & full 7-KHR `BarySceneIR v1` parity (`v2.4.14`)
+  - **`KHR_materials_transmission`** physical dielectric glass refraction & Fresnel alpha — **all 9 core Khronos PBR extensions + 12 total glTF 2.0 extensions** in **`~80.7 KB` gzip WASM** (`<= 85 KB` budget)!
+
 ## [2.4.14] - 2026-12-28
 
 ### Added — glTF 2.0 `KHR_materials_anisotropy` (Burley/Heitz Anisotropic GGX + Bent-Normal IBL) & Full 7-KHR `BarySceneIR v1` Parity

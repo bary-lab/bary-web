@@ -1077,6 +1077,7 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
       iridescenceThickness: this.iridescenceThicknessRange[1],
       anisotropy: this.anisotropy,
       anisotropyRotation: this.anisotropyRotation,
+      transmission: this.transmission,
     };
   }
 }

@@ -236,6 +236,8 @@ export interface ParsedGlbMaterial {
   anisotropy: number;
   /** `KHR_materials_anisotropy` tangent-space rotation angle in radians (default `0`). */
   anisotropyRotation: number;
+  /** `KHR_materials_transmission` dielectric glass transmission (`0..1`, default `0`). */
+  transmission: number;
   alphaMode: number;
   alphaCutoff: number;
   doubleSided: boolean;
@@ -882,6 +884,7 @@ export class WasmWorld {
           iridescenceThickness: f[26],
           anisotropy: f[27],
           anisotropyRotation: f[28],
+          transmission: f[29],
           baseColorImage: im[0],
           normalImage: im[1],
           metallicRoughnessImage: im[2],

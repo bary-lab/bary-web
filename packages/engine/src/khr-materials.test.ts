@@ -29,6 +29,7 @@ function buildSyntheticKhrGlb(): Uint8Array {
       'KHR_materials_specular',
       'KHR_materials_iridescence',
       'KHR_materials_anisotropy',
+      'KHR_materials_transmission',
     ],
     buffers: [{ byteLength: bin.byteLength }],
     bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: binRaw.byteLength }],
@@ -57,6 +58,9 @@ function buildSyntheticKhrGlb(): Uint8Array {
           KHR_materials_anisotropy: {
             anisotropyStrength: 0.72,
             anisotropyRotation: 0.65,
+          },
+          KHR_materials_transmission: {
+            transmissionFactor: 0.88,
           },
         },
       },
@@ -147,6 +151,7 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
       iridescenceThickness: 460,
       anisotropy: 0.74,
       anisotropyRotation: 0.85,
+      transmission: 0.91,
     });
     expect(table.iorOf(id)).toBe(0.0);
     expect(table.emissiveStrengthOf(id)).toBeCloseTo(2.0, 5);
@@ -161,6 +166,7 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
     expect(table.iridescenceThicknessOf(id)).toBeCloseTo(460, 4);
     expect(table.anisotropyOf(id)).toBeCloseTo(0.74, 5);
     expect(table.anisotropyRotationOf(id)).toBeCloseTo(0.85, 5);
+    expect(table.transmissionOf(id)).toBeCloseTo(0.91, 5);
   });
 
   it('forwards MeshPhysicalMaterial.ior, clearcoat, sheen, specular & MeshBasicMaterial unlit in bary/three compat layer', () => {
@@ -225,6 +231,7 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
       expect(parsed.materials[0].iridescenceThickness).toBeCloseTo(480.0, 3);
       expect(parsed.materials[0].anisotropy).toBeCloseTo(0.72, 4);
       expect(parsed.materials[0].anisotropyRotation).toBeCloseTo(0.65, 4);
+      expect(parsed.materials[0].transmission).toBeCloseTo(0.88, 4);
 
       expect(parsed.materials[1].emissiveStrength).toBeCloseTo(1.0, 4);
       expect(parsed.materials[1].ior).toBeCloseTo(0.0, 4);
@@ -254,6 +261,7 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
       expect(src).toContain('fn distributionGGXAniso(');
       expect(src).toContain('fn visibilityGGXAniso(');
       expect(src).toContain('fn anisoBentReflect(');
+      expect(src).toContain('let refractDir = refract(-V, N, eta);');
       expect(src).toContain('fn evalIridSensitivity(');
       expect(src).toContain('fn evalIridescence(');
       expect(src).toContain('fn fresnelSchlickF90(');

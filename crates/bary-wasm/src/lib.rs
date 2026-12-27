@@ -773,7 +773,7 @@ pub extern "C" fn glb_material_copy_f32(ptr: *const ParsedGlb, idx: u32, out_ptr
             out[26] = m.iridescence_thickness;
             out[27] = m.anisotropy;
             out[28] = m.anisotropy_rotation;
-            out[29] = 0.0;
+            out[29] = m.transmission;
             out[30] = 0.0;
             out[31] = 0.0;
         }
