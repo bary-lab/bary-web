@@ -1,10 +1,24 @@
+import {
+  downsampleHdrToMaxDimension,
+  packRgbaFloat32ToFloat16,
+  type DecodedHDRImage,
+} from './hdr.js';
+
 /**
  * GPU Precomputed Physically-Based Image-Based Lighting (IBL):
  * 1. Split-Sum GGX BRDF Integration LUT (128x128 rgba16float)
- * 2. Prefiltered Studio/Sunlit Room Environment Cubemap (128x128x6, 6 roughness mips)
+ * 2. Prefiltered Environment Cubemap (128x128x6, 6 roughness mips)
  * 3. Cosine-Convolved Diffuse Irradiance Cubemap (32x32x6)
- * Computed once on GPU in ~3ms with zero external HDR asset downloads.
+ * Supports both instant zero-download procedural studio lighting (~3ms) and runtime
+ * Radiance `.hdr` (RGBE) equirectangular HDRI prefiltering into the exact same GPU cubemaps.
  */
+
+export interface SetEnvironmentHDROptions {
+  /** Linear radiance multiplier applied during PMREM & irradiance baking (default `1.0`). */
+  exposureScale?: number;
+  /** Horizontal yaw rotation of the HDRI environment in radians (default `0.0`). */
+  rotation?: number;
+}
 
 const BRDF_LUT_WGSL = /* wgsl */ `
 const PI: f32 = 3.14159265359;
@@ -235,9 +249,140 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
 }
 `;
 
+const ENV_EQUIRECT_PREFILTER_WGSL = /* wgsl */ `
+const PI: f32 = 3.14159265359;
+const TWO_PI: f32 = 6.28318530718;
+
+struct EnvEquirectParams {
+  face: u32,
+  mode: u32,          // 0 = GGX specular PMREM, 1 = cosine diffuse irradiance
+  roughness: f32,
+  exposureScale: f32,
+  rotation: f32,
+  pad0: f32,
+  pad1: f32,
+  pad2: f32,
+};
+
+@group(0) @binding(0) var<uniform> params: EnvEquirectParams;
+@group(0) @binding(1) var envEquirect: texture_2d<f32>;
+@group(0) @binding(2) var envSampler: sampler;
+
+struct VSOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> VSOut {
+  var p = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>( 3.0, -1.0),
+    vec2<f32>(-1.0,  3.0)
+  );
+  let pos = p[vid];
+  var out: VSOut;
+  out.pos = vec4<f32>(pos, 0.0, 1.0);
+  out.uv = vec2<f32>(pos.x, pos.y);
+  return out;
+}
+
+fn cubeFaceDir(face: u32, uv: vec2<f32>) -> vec3<f32> {
+  let u = uv.x;
+  let v = uv.y;
+  switch face {
+    case 0u: { return normalize(vec3<f32>( 1.0,  v, -u)); } // +X
+    case 1u: { return normalize(vec3<f32>(-1.0,  v,  u)); } // -X
+    case 2u: { return normalize(vec3<f32>( u,  1.0, -v)); } // +Y
+    case 3u: { return normalize(vec3<f32>( u, -1.0,  v)); } // -Y
+    case 4u: { return normalize(vec3<f32>( u,  v,  1.0)); } // +Z
+    default: { return normalize(vec3<f32>(-u,  v, -1.0)); } // -Z
+  }
+}
+
+fn sampleEquirect(dir: vec3<f32>) -> vec3<f32> {
+  let phi = atan2(dir.z, dir.x) + params.rotation;
+  let u = fract(phi / TWO_PI + 0.5);
+  let v = acos(clamp(dir.y, -1.0, 1.0)) / PI;
+  let raw = textureSampleLevel(envEquirect, envSampler, vec2<f32>(u, v), 0.0).rgb;
+  return min(max(raw, vec3<f32>(0.0)) * params.exposureScale, vec3<f32>(65504.0));
+}
+
+fn radicalInverseVdC(bitsIn: u32) -> f32 {
+  var bits = bitsIn;
+  bits = (bits << 16u) | (bits >> 16u);
+  bits = ((bits & 0x55555555u) << 1u) | ((bits & 0xAAAAAAAAu) >> 1u);
+  bits = ((bits & 0x33333333u) << 2u) | ((bits & 0xCCCCCCCCu) >> 2u);
+  bits = ((bits & 0x0F0F0F0Fu) << 4u) | ((bits & 0xF0F0F0F0u) >> 4u);
+  bits = ((bits & 0x00FF00FFu) << 8u) | ((bits & 0xFF00FF00u) >> 8u);
+  return f32(bits) * 2.3283064365386963e-10;
+}
+
+fn hammersley(i: u32, N: u32) -> vec2<f32> {
+  return vec2<f32>(f32(i) / f32(N), radicalInverseVdC(i));
+}
+
+fn importanceSampleGGX(Xi: vec2<f32>, N: vec3<f32>, roughness: f32) -> vec3<f32> {
+  let a = roughness * roughness;
+  let phi = TWO_PI * Xi.x;
+  let cosTheta = sqrt((1.0 - Xi.y) / (1.0 + (a * a - 1.0) * Xi.y));
+  let sinTheta = sqrt(max(1.0 - cosTheta * cosTheta, 0.0));
+  let H = vec3<f32>(cos(phi) * sinTheta, sin(phi) * sinTheta, cosTheta);
+  let up = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(N.z) < 0.999);
+  let tangent = normalize(cross(up, N));
+  let bitangent = cross(N, tangent);
+  return normalize(tangent * H.x + bitangent * H.y + N * H.z);
+}
+
+@fragment
+fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
+  let N = cubeFaceDir(params.face, in.uv);
+
+  if (params.mode == 1u) {
+    let up = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(N.y) < 0.999);
+    let right = normalize(cross(up, N));
+    let forward = cross(N, right);
+    var accum = vec3<f32>(0.0);
+    const IRR_SAMPLES: u32 = 128u;
+    for (var i = 0u; i < IRR_SAMPLES; i = i + 1u) {
+      let Xi = hammersley(i, IRR_SAMPLES);
+      let phi = TWO_PI * Xi.x;
+      let cosTheta = sqrt(1.0 - Xi.y);
+      let sinTheta = sqrt(Xi.y);
+      let sampleDir = normalize(right * (cos(phi) * sinTheta) + forward * (sin(phi) * sinTheta) + N * cosTheta);
+      accum = accum + sampleEquirect(sampleDir);
+    }
+    return vec4<f32>(accum / f32(IRR_SAMPLES), 1.0);
+  }
+
+  // Mip 0: direct high-resolution mirror lookup preserves sharp HDRI sun & studio softbox edges
+  if (params.roughness <= 0.005) {
+    return vec4<f32>(sampleEquirect(N), 1.0);
+  }
+
+  let roughness = max(params.roughness, 0.02);
+  let V = N;
+  var prefiltered = vec3<f32>(0.0);
+  var totalWeight = 0.0;
+  const SPEC_SAMPLES: u32 = 64u;
+  for (var i = 0u; i < SPEC_SAMPLES; i = i + 1u) {
+    let Xi = hammersley(i, SPEC_SAMPLES);
+    let H = importanceSampleGGX(Xi, N, roughness);
+    let L = normalize(2.0 * dot(V, H) * H - V);
+    let NdotL = max(dot(N, L), 0.0);
+    if (NdotL > 0.0) {
+      prefiltered = prefiltered + sampleEquirect(L) * NdotL;
+      totalWeight = totalWeight + NdotL;
+    }
+  }
+  return vec4<f32>(prefiltered / max(totalWeight, 1e-4), 1.0);
+}
+`;
+
 export const IBL_SHADER_SOURCES = {
   brdfLut: BRDF_LUT_WGSL,
   envPrefilter: ENV_PREFILTER_WGSL,
+  envEquirectPrefilter: ENV_EQUIRECT_PREFILTER_WGSL,
 } as const;
 
 export class IBLResources {
@@ -249,9 +394,16 @@ export class IBLResources {
   readonly brdfLutView: GPUTextureView;
   readonly sampler: GPUSampler;
   readonly mipCount = 6;
+  private readonly device: GPUDevice;
+  private readonly studioLayout: GPUBindGroupLayout;
+  private readonly studioPipe: GPURenderPipeline;
+  private equirectLayout: GPUBindGroupLayout | null = null;
+  private equirectPipe: GPURenderPipeline | null = null;
+  private equirectSampler: GPUSampler | null = null;
   private disposed = false;
 
   constructor(device: GPUDevice) {
+    this.device = device;
     const envSize = 128;
     const irrSize = 32;
     const lutSize = 128;
@@ -287,7 +439,7 @@ export class IBLResources {
     });
     this.irradianceView = this.irradianceCubemap.createView({ dimension: 'cube' });
 
-    // 1. Render BRDF LUT
+    // 1. Render BRDF LUT once
     const brdfMod = device.createShaderModule({ code: BRDF_LUT_WGSL });
     const brdfPipe = device.createRenderPipeline({
       layout: 'auto',
@@ -296,20 +448,34 @@ export class IBLResources {
       primitive: { topology: 'triangle-list' },
     });
 
-    // 2. Render Prefiltered Env Cubemap (6 faces x 6 mips) + Irradiance (6 faces)
+    // 2. Build reusable Procedural Studio Prefilter pipeline
     const envMod = device.createShaderModule({ code: ENV_PREFILTER_WGSL });
-    const envLayout = device.createBindGroupLayout({
+    this.studioLayout = device.createBindGroupLayout({
       entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true } }],
     });
-    const envPipe = device.createRenderPipeline({
-      layout: device.createPipelineLayout({ bindGroupLayouts: [envLayout] }),
+    this.studioPipe = device.createRenderPipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.studioLayout] }),
       vertex: { module: envMod, entryPoint: 'vs_main' },
       fragment: { module: envMod, entryPoint: 'fs_main', targets: [{ format: 'rgba16float' }] },
       primitive: { topology: 'triangle-list' },
     });
 
+    const enc = device.createCommandEncoder();
+    const bPass = enc.beginRenderPass({
+      colorAttachments: [{ view: this.brdfLutView, loadOp: 'clear', storeOp: 'store' }],
+    });
+    bPass.setPipeline(brdfPipe);
+    bPass.draw(3);
+    bPass.end();
+
+    const uniformBuf = this.encodeProceduralStudio(enc);
+    device.queue.submit([enc.finish()]);
+    uniformBuf.destroy();
+  }
+
+  private encodeProceduralStudio(enc: GPUCommandEncoder): GPUBuffer {
     const totalSlots = this.mipCount * 6 + 6;
-    const uniformBuf = device.createBuffer({
+    const uniformBuf = this.device.createBuffer({
       size: totalSlots * 256,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
@@ -335,24 +501,22 @@ export class IBLResources {
       f32View[base + 2] = 1.0;
       slot++;
     }
-    device.queue.writeBuffer(uniformBuf, 0, uArr);
+    this.device.queue.writeBuffer(uniformBuf, 0, uArr);
 
-    const envBG = device.createBindGroup({
-      layout: envLayout,
+    const envBG = this.device.createBindGroup({
+      layout: this.studioLayout,
       entries: [{ binding: 0, resource: { buffer: uniformBuf, offset: 0, size: 16 } }],
     });
 
-    const enc = device.createCommandEncoder();
+    this.encodeCubemapPasses(enc, this.studioPipe, envBG);
+    return uniformBuf;
+  }
 
-    // BRDF pass
-    const bPass = enc.beginRenderPass({
-      colorAttachments: [{ view: this.brdfLutView, loadOp: 'clear', storeOp: 'store' }],
-    });
-    bPass.setPipeline(brdfPipe);
-    bPass.draw(3);
-    bPass.end();
-
-    // Prefiltered specular mips
+  private encodeCubemapPasses(
+    enc: GPUCommandEncoder,
+    pipe: GPURenderPipeline,
+    bg: GPUBindGroup,
+  ): void {
     let curSlot = 0;
     for (let mip = 0; mip < this.mipCount; mip++) {
       for (let face = 0; face < 6; face++) {
@@ -366,15 +530,14 @@ export class IBLResources {
         const pass = enc.beginRenderPass({
           colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store' }],
         });
-        pass.setPipeline(envPipe);
-        pass.setBindGroup(0, envBG, [curSlot * 256]);
+        pass.setPipeline(pipe);
+        pass.setBindGroup(0, bg, [curSlot * 256]);
         pass.draw(3);
         pass.end();
         curSlot++;
       }
     }
 
-    // Diffuse irradiance faces
     for (let face = 0; face < 6; face++) {
       const view = this.irradianceCubemap.createView({
         dimension: '2d',
@@ -386,14 +549,126 @@ export class IBLResources {
       const pass = enc.beginRenderPass({
         colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store' }],
       });
-      pass.setPipeline(envPipe);
-      pass.setBindGroup(0, envBG, [curSlot * 256]);
+      pass.setPipeline(pipe);
+      pass.setBindGroup(0, bg, [curSlot * 256]);
       pass.draw(3);
       pass.end();
       curSlot++;
     }
+  }
 
-    device.queue.submit([enc.finish()]);
+  /**
+   * Prefilters a decoded equirectangular Radiance HDR image in-place into `envCubemap`
+   * (6 faces x 6 GGX roughness mips) and `irradianceCubemap` (6 faces cosine irradiance).
+   * All existing PBR bind groups update automatically with zero bind-group rebuilds.
+   */
+  setEnvironmentFromHDR(hdr: DecodedHDRImage, options?: SetEnvironmentHDROptions): void {
+    if (this.disposed) return;
+
+    const maxDim = this.device.limits?.maxTextureDimension2D ?? 8192;
+    const fitted = downsampleHdrToMaxDimension(hdr, maxDim);
+    const halfPixels = packRgbaFloat32ToFloat16(fitted.data);
+
+    const exposureScale =
+      options?.exposureScale !== undefined && Number.isFinite(options.exposureScale) && options.exposureScale >= 0
+        ? options.exposureScale
+        : 1.0;
+    const rotation =
+      options?.rotation !== undefined && Number.isFinite(options.rotation)
+        ? options.rotation
+        : 0.0;
+
+    if (!this.equirectPipe || !this.equirectLayout || !this.equirectSampler) {
+      const mod = this.device.createShaderModule({ code: ENV_EQUIRECT_PREFILTER_WGSL });
+      this.equirectLayout = this.device.createBindGroupLayout({
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true } },
+          { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+          { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+        ],
+      });
+      this.equirectPipe = this.device.createRenderPipeline({
+        layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.equirectLayout] }),
+        vertex: { module: mod, entryPoint: 'vs_main' },
+        fragment: { module: mod, entryPoint: 'fs_main', targets: [{ format: 'rgba16float' }] },
+        primitive: { topology: 'triangle-list' },
+      });
+      this.equirectSampler = this.device.createSampler({
+        magFilter: 'linear',
+        minFilter: 'linear',
+        addressModeU: 'repeat',
+        addressModeV: 'clamp-to-edge',
+      });
+    }
+
+    const equirectTex = this.device.createTexture({
+      size: [fitted.width, fitted.height, 1],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    this.device.queue.writeTexture(
+      { texture: equirectTex },
+      halfPixels.buffer as ArrayBuffer,
+      { bytesPerRow: fitted.width * 8, rowsPerImage: fitted.height },
+      { width: fitted.width, height: fitted.height, depthOrArrayLayers: 1 },
+    );
+
+    const totalSlots = this.mipCount * 6 + 6;
+    const uniformBuf = this.device.createBuffer({
+      size: totalSlots * 256,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const uArr = new ArrayBuffer(totalSlots * 256);
+    const u32View = new Uint32Array(uArr);
+    const f32View = new Float32Array(uArr);
+
+    let slot = 0;
+    for (let mip = 0; mip < this.mipCount; mip++) {
+      const roughness = mip / (this.mipCount - 1);
+      for (let face = 0; face < 6; face++) {
+        const base = slot * 64;
+        u32View[base] = face;
+        u32View[base + 1] = 0;
+        f32View[base + 2] = roughness;
+        f32View[base + 3] = exposureScale;
+        f32View[base + 4] = rotation;
+        slot++;
+      }
+    }
+    for (let face = 0; face < 6; face++) {
+      const base = slot * 64;
+      u32View[base] = face;
+      u32View[base + 1] = 1;
+      f32View[base + 2] = 1.0;
+      f32View[base + 3] = exposureScale;
+      f32View[base + 4] = rotation;
+      slot++;
+    }
+    this.device.queue.writeBuffer(uniformBuf, 0, uArr);
+
+    const bg = this.device.createBindGroup({
+      layout: this.equirectLayout,
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuf, offset: 0, size: 32 } },
+        { binding: 1, resource: equirectTex.createView() },
+        { binding: 2, resource: this.equirectSampler },
+      ],
+    });
+
+    const enc = this.device.createCommandEncoder();
+    this.encodeCubemapPasses(enc, this.equirectPipe, bg);
+    this.device.queue.submit([enc.finish()]);
+
+    equirectTex.destroy();
+    uniformBuf.destroy();
+  }
+
+  /** Restores the built-in procedural sunlit studio cubemap in-place. */
+  resetStudioEnvironment(): void {
+    if (this.disposed) return;
+    const enc = this.device.createCommandEncoder();
+    const uniformBuf = this.encodeProceduralStudio(enc);
+    this.device.queue.submit([enc.finish()]);
     uniformBuf.destroy();
   }
 

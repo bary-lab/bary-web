@@ -1,6 +1,8 @@
 import type { GPUParticleOptions, GPUParticleSystem } from '../compute/gpuParticles.js';
 import type { GeometryData } from '../geometry/primitives.js';
 import { quatFromEulerYXZ, type QuatTuple, type Vec3Tuple } from '../math/types.js';
+import type { DecodedHDRImage, ParseHDROptions } from '../renderer/hdr.js';
+import type { SetEnvironmentHDROptions } from '../renderer/ibl.js';
 import type { WebGPURenderer } from '../renderer/pipeline.js';
 import { BATCH_NONE, type WasmWorld, type WorldZeroCopyViews } from '../wasm/kernel.js';
 import { PerspectiveCamera, type CameraOptions } from './camera.js';
@@ -474,6 +476,27 @@ export class Scene {
     options?: LoadGLBOptions,
   ): Promise<LoadedGLBResult> {
     return loadGLBIntoScene(this, source, options);
+  }
+
+  /** Decodes a Radiance `.hdr` buffer or `DecodedHDRImage` into active PMREM specular & diffuse IBL. */
+  setHDRI(
+    source: ArrayBuffer | Uint8Array | DecodedHDRImage,
+    options?: SetEnvironmentHDROptions & ParseHDROptions,
+  ): DecodedHDRImage {
+    return this._renderer.setEnvironmentHDR(source, options);
+  }
+
+  /** Fetches and prefilters an equirectangular Radiance `.hdr` environment from a URL. */
+  loadHDRI(
+    url: string | URL,
+    options?: SetEnvironmentHDROptions & ParseHDROptions,
+  ): Promise<DecodedHDRImage> {
+    return this._renderer.loadEnvironmentHDR(url, options);
+  }
+
+  /** Restores the built-in zero-download procedural studio IBL environment. */
+  resetHDRI(): void {
+    this._renderer.resetEnvironment();
   }
 
   raycastCanvas(canvas: HTMLCanvasElement, clientX: number, clientY: number): SceneRaycastHit | null {

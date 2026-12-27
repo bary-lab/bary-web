@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.3';
+export const BARY_VERSION = '2.4.4';
 
 export {
   createEngine,
@@ -55,6 +55,21 @@ export {
   type AlphaModeInput,
   type PBRMaterialDescriptor,
 } from './scene/material.js';
+export {
+  parseRadianceHDR,
+  encodeRadianceHDR,
+  float32ToFloat16,
+  packRgbaFloat32ToFloat16,
+  downsampleHdrToMaxDimension,
+  type DecodedHDRImage,
+  type ParseHDROptions,
+  type EncodeHDROptions,
+} from './renderer/hdr.js';
+export {
+  IBLResources,
+  IBL_SHADER_SOURCES,
+  type SetEnvironmentHDROptions,
+} from './renderer/ibl.js';
 export {
   resolveTextureFormatForSemantic,
   isSrgbTextureSemantic,

@@ -2,6 +2,18 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.4] - 2026-12-27
+
+### Added — Zero-Dependency Radiance `.hdr` (RGBE) Decoder & GPU Equirectangular-to-PMREM Cubemap IBL
+- **Radiance `.hdr` (RGBE) Codec & `f16` Packer (`packages/engine/src/renderer/hdr.ts`)**:
+  - Implemented zero-dependency `parseRadianceHDR` & `encodeRadianceHDR` supporting `#?RADIANCE` / `#?RGBE`, `EXPOSURE=` scaling, all 4 orientation flips (`±Y ±X`), new-style adaptive 4-channel RLE (`[2, 2, hi, lo]`), legacy RLE, and uncompressed scanlines, with precomputed Greg Ward exponent LUT (decodes 4K `4096×2048` Poly Haven HDRIs in `< 35 ms`).
+  - Added IEEE-754 binary16 `float32ToFloat16`, `packRgbaFloat32ToFloat16`, and `downsampleHdrToMaxDimension` so uploaded equirectangular HDRIs use universally filterable `rgba16float` textures without requiring the optional `float32-filterable` WebGPU feature or overflowing adapter `maxTextureDimension2D`.
+- **In-Place GPU Equirectangular PMREM & Diffuse Irradiance (`packages/engine/src/renderer/ibl.ts`, `pipeline.ts`, `scene/scene.ts`)**:
+  - Added `ENV_EQUIRECT_PREFILTER_WGSL` (64-sample Hammersley GGX specular PMREM across 6 faces × 6 roughness mips with direct sharp mirror lookup at mip 0, plus 128-sample cosine-weighted diffuse irradiance across 6 faces of `32×32×6`).
+  - Exposed `scene.setHDRI(bytesOrImg, opts)`, `scene.loadHDRI(url, opts)`, `scene.resetHDRI()` (plus `renderer.setEnvironmentHDR`, `renderer.loadEnvironmentHDR`, `renderer.resetEnvironment`, and `IBLResources.setEnvironmentFromHDR`). Updates existing GPU cubemaps in-place with zero bind-group rebuilds and immediately destroys temporary textures/buffers (zero VRAM leaks).
+- **Tests (`packages/engine/src/hdr-ibl.test.ts`)**:
+  - Added 6 Vitest tests covering RLE & uncompressed `.hdr` roundtrips, HDR sun radiance `> 100`, `EXPOSURE` scaling, `+Y -X` orientation flipping, malformed payload `BaryAssetError('HDR_PARSE_FAILED')` guards, IEEE-754 `f16` conversion, 2×2 HDR downsampling, and leak-free GPU PMREM baking.
+
 ## [2.4.3] - 2026-12-27
 
 ### Added — glTF 2.0 `KHR_materials_clearcoat` Dual-Lobe PBR & Cubemap IBL

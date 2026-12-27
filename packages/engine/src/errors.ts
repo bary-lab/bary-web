@@ -5,6 +5,7 @@ export type BaryErrorCode =
   | 'CANVAS_CONTEXT'
   | 'WASM_LOAD_FAILED'
   | 'GLB_PARSE_FAILED'
+  | 'HDR_PARSE_FAILED'
   | 'INVALID_STATE';
 
 export class BaryError extends Error {
@@ -30,7 +31,7 @@ export class BaryWebGPUError extends BaryError {
 
 export class BaryAssetError extends BaryError {
   constructor(
-    code: Extract<BaryErrorCode, 'WASM_LOAD_FAILED' | 'GLB_PARSE_FAILED'>,
+    code: Extract<BaryErrorCode, 'WASM_LOAD_FAILED' | 'GLB_PARSE_FAILED' | 'HDR_PARSE_FAILED'>,
     message: string,
     options?: ErrorOptions,
   ) {

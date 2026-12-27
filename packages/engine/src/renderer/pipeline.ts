@@ -5,7 +5,13 @@ import type { PerspectiveCamera } from '../scene/camera.js';
 import { LightRig, MAX_POINT_LIGHTS, POINT_LIGHT_STRIDE_BYTES } from '../scene/lights.js';
 import { MATERIAL_STRIDE_BYTES, MaterialTable, MAX_MATERIALS } from '../scene/material.js';
 import { ALPHA_BLEND, CHUNK_SIZE, FLAG_ALIVE, FLAG_VISIBLE, type WasmWorld } from '../wasm/kernel.js';
-import { IBLResources } from './ibl.js';
+import { BaryAssetError } from '../errors.js';
+import {
+  parseRadianceHDR,
+  type DecodedHDRImage,
+  type ParseHDROptions,
+} from './hdr.js';
+import { IBLResources, type SetEnvironmentHDROptions } from './ibl.js';
 import { PostProcessor } from './postprocess.js';
 import { toneMapModeToId, type ToneMappingMode } from './tonemap.js';
 import {
@@ -1558,6 +1564,43 @@ export class WebGPURenderer {
 
     this.device.queue.submit([encoder.finish()]);
     return { uploadedBytes, drawCalls, gpuUploadMs };
+  }
+
+  /**
+   * Decodes a Radiance `.hdr` buffer (or accepts a pre-decoded `DecodedHDRImage`) and
+   * prefilters it on GPU into the active PMREM specular & diffuse irradiance cubemaps.
+   */
+  setEnvironmentHDR(
+    source: ArrayBuffer | Uint8Array | DecodedHDRImage,
+    options?: SetEnvironmentHDROptions & ParseHDROptions,
+  ): DecodedHDRImage {
+    const decoded =
+      source instanceof ArrayBuffer || source instanceof Uint8Array
+        ? parseRadianceHDR(source, options)
+        : source;
+    this.ibl.setEnvironmentFromHDR(decoded, options);
+    return decoded;
+  }
+
+  /** Fetches a Radiance `.hdr` URL and prefilters it into the active WebGPU IBL cubemaps. */
+  async loadEnvironmentHDR(
+    url: string | URL,
+    options?: SetEnvironmentHDROptions & ParseHDROptions,
+  ): Promise<DecodedHDRImage> {
+    const res = await fetch(url);
+    if (!res.ok) {
+      throw new BaryAssetError(
+        'HDR_PARSE_FAILED',
+        `Failed to fetch HDR environment (${res.status} ${res.statusText}): ${String(url)}`,
+      );
+    }
+    const buf = await res.arrayBuffer();
+    return this.setEnvironmentHDR(buf, options);
+  }
+
+  /** Restores the built-in procedural studio IBL cubemap. */
+  resetEnvironment(): void {
+    this.ibl.resetStudioEnvironment();
   }
 
   dispose(): void {
