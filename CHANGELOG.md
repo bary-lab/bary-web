@@ -2,6 +2,18 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.7] - 2026-12-27
+
+### Added — Live PMREM HDRI Environment Skybox (`backdropMode: 'hdri'`) & 4× Sharper `256×256` PMREM Cubemaps
+- **PMREM HDRI Environment Skybox (`packages/engine/src/renderer/{shaders.ts,pipeline.ts,ibl.ts}`)**:
+  - Added `'hdri'` to `BackdropMode` (`'sky' | 'studio' | 'hdri'`) alongside `backgroundBlurriness` (`0..1` continuous PMREM mip LOD), `backgroundIntensity` (linear radiance scale), and `backgroundRotation` (real-time Y-axis yaw in radians) across both Linear HDR Cinema and Direct-SDR fast-path sky pipelines.
+  - Bound `ibl.envView` (`texture_cube<f32>`) & `ibl.sampler` directly into `SKY_WGSL` so runtime `scene.setHDRI()` / `loadHDRI()` / `resetHDRI()` calls update the skybox in-place with zero bind-group rebuilds.
+  - Added `asBackground`, `backgroundBlurriness`, `backgroundIntensity`, and `backgroundRotation` options on `SetEnvironmentHDROptions` (e.g. `scene.setHDRI(hdr, { asBackground: true, backgroundBlurriness: 0.15 })`) and preserved all background settings across automatic `device.lost` recovery (`getRendererOptionsSnapshot()`).
+- **4× Sharper PMREM Specular Cubemap (`packages/engine/src/renderer/ibl.ts`)**:
+  - Upgraded PMREM specular cubemap face resolution from `128×128×6` to `256×256×6` (6 mips: 256→8) and enabled direct sharp mip-0 lookup in the procedural studio prefilter too — giving 4× crisper mirror chrome reflections and crisp HDRI skyboxes with **0 B WASM footprint growth** (`83.52 KB` gzip).
+- **Tests (`packages/engine/src/hdri-skybox.test.ts`)**:
+  - Added Vitest tests verifying `SKY_WGSL` cubemap bindings, 16-byte aligned `SceneUniforms` (`368 B`), `packBackdropModeId` / `computeBackgroundMipLod`, `256×256×6` IBL texture creation, and `asBackground` state transitions.
+
 ## [2.4.6] - 2026-12-27
 
 ### Added — Rust WASM Exact Triangle-Level SAH-BVH2 Mesh Raycaster (`O(log N)` Picking + Surface Normal & Triangle Index)

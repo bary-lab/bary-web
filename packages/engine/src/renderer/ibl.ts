@@ -18,6 +18,14 @@ export interface SetEnvironmentHDROptions {
   exposureScale?: number;
   /** Horizontal yaw rotation of the HDRI environment in radians (default `0.0`). */
   rotation?: number;
+  /** When `true`, also switches the renderer backdrop to `'hdri'` skybox mode (default `false`). */
+  asBackground?: boolean;
+  /** Skybox mip-blur factor in `[0, 1]` applied when `asBackground` is `true`. */
+  backgroundBlurriness?: number;
+  /** Linear radiance multiplier for the HDRI skybox when `asBackground` is `true`. */
+  backgroundIntensity?: number;
+  /** Real-time Y-axis yaw rotation (radians) for the HDRI skybox when `asBackground` is `true`. */
+  backgroundRotation?: number;
 }
 
 const BRDF_LUT_WGSL = /* wgsl */ `
@@ -230,6 +238,11 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     return vec4<f32>(accum / f32(SAMPLES), 1.0);
   }
 
+  // Mip 0: direct studio lookup preserves crisp softbox highlights for mirrors & HDRI skybox
+  if (params.roughness <= 0.005) {
+    return vec4<f32>(sampleStudioEnv(N), 1.0);
+  }
+
   let roughness = max(params.roughness, 0.02);
   let V = N;
   var prefiltered = vec3<f32>(0.0);
@@ -360,6 +373,11 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     return vec4<f32>(sampleEquirect(N), 1.0);
   }
 
+  // Mip 0: direct studio lookup preserves crisp softbox highlights for mirrors & HDRI skybox
+  if (params.roughness <= 0.005) {
+    return vec4<f32>(sampleStudioEnv(N), 1.0);
+  }
+
   let roughness = max(params.roughness, 0.02);
   let V = N;
   var prefiltered = vec3<f32>(0.0);
@@ -404,7 +422,7 @@ export class IBLResources {
 
   constructor(device: GPUDevice) {
     this.device = device;
-    const envSize = 128;
+    const envSize = 256;
     const irrSize = 32;
     const lutSize = 128;
 

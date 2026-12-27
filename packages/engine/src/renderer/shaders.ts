@@ -83,12 +83,13 @@ struct SceneUniforms {
   dirLightColor: vec4<f32>,  // rgb * intensity, w: shadowBias
   hemiSky: vec4<f32>,        // rgb, w: hemiIntensity
   hemiGround: vec4<f32>,     // rgb, w: pointLightCount
-  skyHorizon: vec4<f32>,     // rgb, w: backdropMode (0 = sky gradient, 1 = studio/diorama)
+  skyHorizon: vec4<f32>,     // rgb, w: backdropMode (0 = sky gradient, 1 = studio/diorama, 2 = hdri PMREM skybox)
   skyZenith: vec4<f32>,      // rgb, w: invShadowMapSize
   invViewProj: mat4x4<f32>,
   weather: vec4<f32>,        // x: wetness (0..1), y: nightGlow (0..1), z: exposure (for direct SDR), w: timeSec
   fogParams: vec4<f32>,      // rgb: fogColor, w: fogDensity
   shadowParams: vec4<f32>,   // x: normalBias, y: texelScale, z: slopeBiasScale, w: toneMapMode (0=AgxPunchy,1=Agx,2=Aces,3=Neutral)
+  backgroundParams: vec4<f32>, // x: blurriness (0..1), y: intensity, z: cos(rotY), w: sin(rotY)
 };
 `;
 
@@ -166,6 +167,8 @@ ${SCENE_UNIFORMS_WGSL}
 ${TONE_MAP_WGSL}
 
 @group(0) @binding(0) var<uniform> scene: SceneUniforms;
+@group(0) @binding(1) var envMap: texture_cube<f32>;
+@group(0) @binding(2) var envSampler: sampler;
 
 struct SkyOut {
   @builtin(position) pos: vec4<f32>,
@@ -190,6 +193,20 @@ fn evalSkyRadiance(ndc: vec2<f32>) -> vec3<f32> {
   let clipFar = scene.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
   let worldFar = clipFar.xyz / max(abs(clipFar.w), 1e-5);
   let dir = normalize(worldFar - scene.cameraPos.xyz);
+
+  // Mode 2: Live PMREM HDRI Environment Cubemap Skybox (with continuous mip blur & yaw rotation)
+  if (scene.skyHorizon.w > 1.5) {
+    let cosR = scene.backgroundParams.z;
+    let sinR = scene.backgroundParams.w;
+    let rotDir = normalize(vec3<f32>(
+      dir.x * cosR + dir.z * sinR,
+      dir.y,
+      -dir.x * sinR + dir.z * cosR
+    ));
+    let lod = clamp(scene.backgroundParams.x, 0.0, 1.0) * 5.0;
+    let envCol = textureSampleLevel(envMap, envSampler, rotDir, lod).rgb;
+    return max(envCol, vec3<f32>(0.0)) * max(scene.backgroundParams.y, 0.0);
+  }
 
   let upFactor = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
   let horizonCurve = pow(1.0 - abs(dir.y), 3.2);

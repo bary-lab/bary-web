@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.6';
+export const BARY_VERSION = '2.4.7';
 
 export {
   createEngine,
@@ -92,6 +92,8 @@ export {
 } from './renderer/tonemap.js';
 export {
   sortTransparentDrawablesBackToFront,
+  packBackdropModeId,
+  computeBackgroundMipLod,
   SHADOW_MAP_SIZE,
   SCENE_UNIFORM_FLOATS,
   SCENE_UNIFORM_BYTES,
@@ -99,6 +101,7 @@ export {
   INDIRECT_STRIDE_BYTES,
   SKIN_VERTEX_STRIDE_BYTES,
   DRAW_BATCH_DYNAMIC_STRIDE,
+  type BackdropMode,
   type TransparentDrawableItem,
   type TransparentDrawRun,
 } from './renderer/pipeline.js';

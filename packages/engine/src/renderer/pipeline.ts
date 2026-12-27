@@ -26,8 +26,23 @@ import {
 import { TextureManager } from './textures.js';
 
 export const SHADOW_MAP_SIZE = 2048;
-export const SCENE_UNIFORM_FLOATS = 88; // 352 bytes = 22 x vec4f (16-byte WGSL aligned)
+export const SCENE_UNIFORM_FLOATS = 92; // 368 bytes = 23 x vec4f (16-byte WGSL aligned)
 export const SCENE_UNIFORM_BYTES = SCENE_UNIFORM_FLOATS * 4;
+
+export type BackdropMode = 'sky' | 'studio' | 'hdri';
+
+/** Encodes a `BackdropMode` into the WGSL `scene.skyHorizon.w` mode selector. */
+export function packBackdropModeId(mode: BackdropMode): number {
+  if (mode === 'hdri') return 2.0;
+  if (mode === 'studio') return 1.0;
+  return 0.0;
+}
+
+/** Maps normalized `backgroundBlurriness` (`0..1`) onto the PMREM cubemap mip LOD range `[0, mipCount - 1]`. */
+export function computeBackgroundMipLod(blurriness: number, mipCount = 6): number {
+  const b = Number.isFinite(blurriness) ? Math.max(0, Math.min(1, blurriness)) : 0;
+  return b * Math.max(0, mipCount - 1);
+}
 export const CULL_UNIFORM_BYTES = 112; // 7 x vec4 (16-byte WGSL aligned)
 export const INDIRECT_STRIDE_BYTES = 20; // 5 x u32
 export const SKIN_VERTEX_STRIDE_BYTES = 32; // vec4<u32> joints + vec4<f32> weights
@@ -122,7 +137,10 @@ export interface RendererOptions {
   vignette?: number;
   skyHorizon?: ColorRGB;
   skyZenith?: ColorRGB;
-  backdropMode?: 'sky' | 'studio';
+  backdropMode?: BackdropMode;
+  backgroundBlurriness?: number;
+  backgroundIntensity?: number;
+  backgroundRotation?: number;
   toneMapping?: ToneMappingMode;
 }
 
@@ -175,7 +193,10 @@ export class WebGPURenderer {
   vignette: number;
   skyHorizon: ColorRGB;
   skyZenith: ColorRGB;
-  backdropMode: 'sky' | 'studio';
+  backdropMode: BackdropMode;
+  backgroundBlurriness: number;
+  backgroundIntensity: number;
+  backgroundRotation: number;
   toneMapping: ToneMappingMode;
 
   private readonly gpuParticles = new Set<GPUParticleSystem>();
@@ -302,6 +323,9 @@ export class WebGPURenderer {
     this.skyHorizon = options.skyHorizon ? [...options.skyHorizon] : [0.16, 0.21, 0.29];
     this.skyZenith = options.skyZenith ? [...options.skyZenith] : [0.03, 0.05, 0.09];
     this.backdropMode = options.backdropMode ?? 'sky';
+    this.backgroundBlurriness = options.backgroundBlurriness ?? 0.0;
+    this.backgroundIntensity = options.backgroundIntensity ?? 1.0;
+    this.backgroundRotation = options.backgroundRotation ?? 0.0;
     this.toneMapping = options.toneMapping ?? 'agx-punchy';
 
     this.ibl = new IBLResources(device);
@@ -416,6 +440,8 @@ export class WebGPURenderer {
     this.skyLayout = device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: 'cube' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       ],
     });
 
@@ -590,7 +616,11 @@ export class WebGPURenderer {
 
     this.skyBG = device.createBindGroup({
       layout: this.skyLayout,
-      entries: [{ binding: 0, resource: { buffer: this.sceneUniformBuffer } }],
+      entries: [
+        { binding: 0, resource: { buffer: this.sceneUniformBuffer } },
+        { binding: 1, resource: this.ibl.envView },
+        { binding: 2, resource: this.ibl.sampler },
+      ],
     });
 
     this.ensureInstanceCapacity(1024);
@@ -621,6 +651,9 @@ export class WebGPURenderer {
       skyHorizon: [...this.skyHorizon],
       skyZenith: [...this.skyZenith],
       backdropMode: this.backdropMode,
+      backgroundBlurriness: this.backgroundBlurriness,
+      backgroundIntensity: this.backgroundIntensity,
+      backgroundRotation: this.backgroundRotation,
       toneMapping: this.toneMapping,
     };
   }
@@ -1151,7 +1184,7 @@ export class WebGPURenderer {
     su[52] = this.skyHorizon[0];
     su[53] = this.skyHorizon[1];
     su[54] = this.skyHorizon[2];
-    su[55] = this.backdropMode === 'studio' ? 1.0 : 0.0;
+    su[55] = packBackdropModeId(this.backdropMode);
 
     su[56] = this.skyZenith[0];
     su[57] = this.skyZenith[1];
@@ -1176,6 +1209,18 @@ export class WebGPURenderer {
     su[85] = shadowTexelScale;
     su[86] = 1.85;
     su[87] = toneMapModeToId(this.toneMapping);
+
+    const bgBlur = Number.isFinite(this.backgroundBlurriness)
+      ? Math.max(0.0, Math.min(1.0, this.backgroundBlurriness))
+      : 0.0;
+    const bgIntensity = Number.isFinite(this.backgroundIntensity)
+      ? Math.max(0.0, this.backgroundIntensity)
+      : 1.0;
+    const bgRot = Number.isFinite(this.backgroundRotation) ? this.backgroundRotation : 0.0;
+    su[88] = bgBlur;
+    su[89] = bgIntensity;
+    su[90] = Math.cos(bgRot);
+    su[91] = Math.sin(bgRot);
 
     this.device.queue.writeBuffer(this.sceneUniformBuffer, 0, su.buffer, su.byteOffset, su.byteLength);
     uploadedBytes += su.byteLength;
@@ -1579,6 +1624,18 @@ export class WebGPURenderer {
         ? parseRadianceHDR(source, options)
         : source;
     this.ibl.setEnvironmentFromHDR(decoded, options);
+    if (options?.asBackground) {
+      this.backdropMode = 'hdri';
+      if (options.backgroundBlurriness !== undefined) {
+        this.backgroundBlurriness = options.backgroundBlurriness;
+      }
+      if (options.backgroundIntensity !== undefined) {
+        this.backgroundIntensity = options.backgroundIntensity;
+      }
+      if (options.backgroundRotation !== undefined) {
+        this.backgroundRotation = options.backgroundRotation;
+      }
+    }
     return decoded;
   }
 
