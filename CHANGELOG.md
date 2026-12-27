@@ -2,6 +2,17 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.6] - 2026-12-27
+
+### Added — Rust WASM Exact Triangle-Level SAH-BVH2 Mesh Raycaster (`O(log N)` Picking + Surface Normal & Triangle Index)
+- **Linear 8-Bin SAH-BVH2 & Möller–Trumbore Kernel (`crates/bary-core/src/{raycast,world}.rs`, `crates/bary-wasm/src/lib.rs`)**:
+  - Replaced sphere-only raycasting with a two-stage broadphase (ray-inside-sphere safe SoA bounding spheres) + narrowphase compact flat Linear 8-bin SAH-BVH2 per `meshId`, transforming rays into entity local space via `Mat4::inverse()` (exact under arbitrary rotation, non-uniform & negative scale) and returning exact world-space hit point, facing surface normal, and zero-based `triangleIndex` (`-1` on sphere fallback).
+  - Exposed `world_register_mesh_bvh` and `world_set_mesh` in WASM ABI and expanded `world_raycast` backward-compatibly from 4 → 8 floats (`[distance, px, py, pz, nx, ny, nz, triangleIndex]`).
+- **Automatic Engine Integration (`packages/engine/src/wasm/kernel.ts`, `scene/scene.ts`)**:
+  - `Scene.registerGeometry()` automatically builds and registers the Rust WASM SAH-BVH2 once per unique geometry (`Geometries.*` and loaded `.glb` meshes), and `Scene.spawn()` / `spawnBatch()` automatically associate entities with their mesh BVH — so clicking through a torus hole, archway, or concave shell picks objects behind it accurately instead of hitting the bounding sphere!
+- **Tests (`crates/bary-core/src/raycast.rs`, `packages/engine/src/bvh-raycast.test.ts`)**:
+  - Added Rust & Vitest end-to-end WASM tests verifying torus-center hole passthrough, exact solid-ring hit distance & normal, rotated/scaled cube triangle precision, and sphere fallback compatibility.
+
 ## [2.4.5] - 2026-12-27
 
 ### Added — glTF 2.0 `KHR_lights_punctual` Import (`directional`, `point`, `spot`) & Native GPU `SpotLight`

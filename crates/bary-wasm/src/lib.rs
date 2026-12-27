@@ -325,6 +325,40 @@ pub extern "C" fn world_batch_counts_ptr(ptr: *const World) -> *const u32 {
 // ============================================================================
 
 #[no_mangle]
+pub extern "C" fn world_register_mesh_bvh(
+    ptr: *mut World,
+    mesh_id: u32,
+    verts_ptr: *const f32,
+    verts_len: u32,
+    stride_floats: u32,
+    indices_ptr: *const u32,
+    indices_len: u32,
+) -> u32 {
+    if ptr.is_null() || verts_ptr.is_null() || indices_ptr.is_null() {
+        return 0;
+    }
+    unsafe {
+        let verts = core::slice::from_raw_parts(verts_ptr, verts_len as usize);
+        let indices = core::slice::from_raw_parts(indices_ptr, indices_len as usize);
+        if (&mut *ptr).register_mesh_bvh(mesh_id, verts, stride_floats as usize, indices) {
+            1
+        } else {
+            0
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn world_set_mesh(ptr: *mut World, entity_id: u32, mesh_id: u32) -> u32 {
+    if ptr.is_null() {
+        return 0;
+    }
+    unsafe {
+        if (&mut *ptr).set_entity_mesh(EntityId(entity_id), mesh_id) { 1 } else { 0 }
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn world_raycast(
     ptr: *const World,
     ox: f32, oy: f32, oz: f32,
@@ -341,11 +375,15 @@ pub extern "C" fn world_raycast(
     unsafe {
         if let Some(hit) = raycast_nearest(&*ptr, ray) {
             if !out_f32_ptr.is_null() {
-                let out = core::slice::from_raw_parts_mut(out_f32_ptr, 4);
+                let out = core::slice::from_raw_parts_mut(out_f32_ptr, 8);
                 out[0] = hit.distance;
                 out[1] = hit.point.x;
                 out[2] = hit.point.y;
                 out[3] = hit.point.z;
+                out[4] = hit.normal.x;
+                out[5] = hit.normal.y;
+                out[6] = hit.normal.z;
+                out[7] = hit.triangle_index as f32;
             }
             hit.entity.0
         } else {

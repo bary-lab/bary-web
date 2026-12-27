@@ -69,6 +69,16 @@ export interface BaryWasmExports extends WebAssembly.Exports {
   world_batch_counts_len(ptr: number): number;
   world_batch_counts_ptr(ptr: number): number;
 
+  world_register_mesh_bvh(
+    ptr: number,
+    meshId: number,
+    vertsPtr: number,
+    vertsLen: number,
+    strideFloats: number,
+    indicesPtr: number,
+    indicesLen: number,
+  ): number;
+  world_set_mesh(ptr: number, entityId: number, meshId: number): number;
   world_raycast(
     ptr: number,
     ox: number, oy: number, oz: number,
@@ -163,6 +173,10 @@ export interface RaycastResult {
   entityId: number;
   distance: number;
   point: Vec3Tuple;
+  /** World-space surface normal facing the ray at the hit point. */
+  normal: Vec3Tuple;
+  /** Zero-based mesh triangle index for exact SAH-BVH2 hits, or `-1` for bounding-sphere fallback. */
+  triangleIndex: number;
 }
 
 export interface ParsedDracoInfo {
@@ -674,6 +688,46 @@ export class WasmWorld {
     };
   }
 
+  /** Registers a triangle-level Linear SAH-BVH2 inside Rust WASM for exact `O(log N)` picking. */
+  registerMeshBvh(
+    meshId: number,
+    vertices: Float32Array,
+    indices: Uint32Array | Uint16Array,
+    strideFloats = 14,
+  ): boolean {
+    this.assertAlive();
+    if (vertices.length === 0 || indices.length < 3) return false;
+    const u32Idx = indices instanceof Uint32Array ? indices : Uint32Array.from(indices);
+    const vBytes = vertices.byteLength;
+    const iBytes = u32Idx.byteLength;
+    const vPtr = this.exports.bary_alloc(vBytes) >>> 0;
+    const iPtr = this.exports.bary_alloc(iBytes) >>> 0;
+    try {
+      this.guard.sliceF32(vPtr, vertices.length).set(vertices);
+      this.guard.sliceU32(iPtr, u32Idx.length).set(u32Idx);
+      return (
+        this.exports.world_register_mesh_bvh(
+          this.ptr,
+          meshId >>> 0,
+          vPtr,
+          vertices.length >>> 0,
+          strideFloats >>> 0,
+          iPtr,
+          u32Idx.length >>> 0,
+        ) !== 0
+      );
+    } finally {
+      this.exports.bary_dealloc(vPtr, vBytes);
+      this.exports.bary_dealloc(iPtr, iBytes);
+    }
+  }
+
+  /** Associates a spawned entity with a registered `meshId` for exact BVH triangle raycasting. */
+  setMeshId(entityId: number, meshId: number): boolean {
+    this.assertAlive();
+    return this.exports.world_set_mesh(this.ptr, entityId >>> 0, meshId >>> 0) !== 0;
+  }
+
   raycast(origin: Vec3Tuple, direction: Vec3Tuple): RaycastResult | null {
     this.assertAlive();
     const hitId = this.exports.world_raycast(
@@ -683,11 +737,13 @@ export class WasmWorld {
       this.scratchPtr,
     ) >>> 0;
     if (hitId === ENTITY_NONE) return null;
-    const out = this.guard.sliceF32(this.scratchPtr, 4);
+    const out = this.guard.sliceF32(this.scratchPtr, 8);
     return {
       entityId: hitId,
       distance: out[0],
       point: [out[1], out[2], out[3]],
+      normal: [out[4], out[5], out[6]],
+      triangleIndex: Math.round(out[7]),
     };
   }
 

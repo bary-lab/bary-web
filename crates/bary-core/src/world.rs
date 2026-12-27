@@ -3,10 +3,12 @@
 
 use crate::handle::EntityId;
 use crate::math::{Mat4, Quat, Vec3};
+use crate::raycast::MeshBvh;
 
 pub const CHUNK_SIZE: usize = 256;
 pub const BATCH_NONE: u32 = u32::MAX;
 pub const SKIN_NONE: u32 = u32::MAX;
+pub const MESH_NONE: u32 = u32::MAX;
 
 /// Entity flags packed into `instance_meta[slot * 4 + 2]`.
 pub const FLAG_ALIVE: u32 = 1 << 0;
@@ -57,6 +59,10 @@ pub struct World {
 
     // Exact active renderable counts per batch_id
     pub batch_counts: Vec<u32>,
+
+    // Optional triangle-level SAH-BVH2 mesh raycast acceleration
+    pub entity_mesh_ids: Vec<u32>,
+    pub mesh_bvhs: Vec<Option<MeshBvh>>,
 }
 
 impl World {
@@ -85,6 +91,8 @@ impl World {
             dirty_chunk_count: 0,
             meta_dirty: 1,
             batch_counts: Vec::new(),
+            entity_mesh_ids: Vec::new(),
+            mesh_bvhs: Vec::new(),
         };
         world.ensure_capacity(initial_capacity.max(256));
         world
@@ -136,6 +144,7 @@ impl World {
         self.depths.resize(new_cap, 0);
         self.dirty_local.resize(new_cap, 0);
         self.updated_this_frame.resize(new_cap, 0);
+        self.entity_mesh_ids.resize(new_cap, MESH_NONE);
 
         let total_chunks = new_cap.div_ceil(CHUNK_SIZE);
         let words = total_chunks.div_ceil(32);
@@ -237,6 +246,7 @@ impl World {
         self.child_counts[s] = 0;
         self.depths[s] = 0;
         self.dirty_local[s] = 1;
+        self.entity_mesh_ids[s] = MESH_NONE;
 
         if batch_id != BATCH_NONE {
             self.ensure_batch_slot(batch_id);
@@ -313,6 +323,7 @@ impl World {
         self.child_counts[s] = 0;
         self.depths[s] = 0;
         self.dirty_local[s] = 0;
+        self.entity_mesh_ids[s] = MESH_NONE;
         self.free_list.push(slot_u32);
         self.meta_dirty = 1;
         self.mark_chunk_dirty_for_slot(s);
@@ -322,6 +333,34 @@ impl World {
     #[inline]
     pub fn is_alive(&self, id: EntityId) -> bool {
         self.resolve_alive_slot(id).is_some()
+    }
+
+    /// Registers (or replaces) a triangle-level SAH-BVH2 acceleration structure for `mesh_id`.
+    pub fn register_mesh_bvh(
+        &mut self,
+        mesh_id: u32,
+        vertices: &[f32],
+        stride_floats: usize,
+        indices: &[u32],
+    ) -> bool {
+        let Some(bvh) = MeshBvh::build(vertices, stride_floats, indices) else {
+            return false;
+        };
+        let idx = mesh_id as usize;
+        if idx >= self.mesh_bvhs.len() {
+            self.mesh_bvhs.resize(idx + 1, None);
+        }
+        self.mesh_bvhs[idx] = Some(bvh);
+        true
+    }
+
+    /// Associates a live entity with a registered `mesh_id` for exact triangle-level BVH raycasting.
+    pub fn set_entity_mesh(&mut self, id: EntityId, mesh_id: u32) -> bool {
+        let Some(s) = self.resolve_alive_slot(id) else {
+            return false;
+        };
+        self.entity_mesh_ids[s] = mesh_id;
+        true
     }
 
     pub fn set_position(&mut self, id: EntityId, x: f32, y: f32, z: f32) -> bool {

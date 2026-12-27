@@ -77,6 +77,10 @@ export interface SceneRaycastHit {
   entityId: number;
   distance: number;
   point: Vec3Tuple;
+  /** World-space geometric surface normal facing the ray at the hit point. */
+  normal: Vec3Tuple;
+  /** Zero-based triangle index when resolved by exact SAH-BVH2, or `-1` for sphere fallback. */
+  triangleIndex: number;
 }
 
 export class Scene {
@@ -259,6 +263,7 @@ export class Scene {
     if (cached !== undefined) return cached;
     const rec = this.renderer.registerGeometry(geo);
     this.geoCache.set(geo, rec.id);
+    this.world.registerMeshBvh(rec.id, geo.vertices, geo.indices);
     return rec.id;
   }
 
@@ -332,6 +337,7 @@ export class Scene {
     const bounds = mesh.bounds;
 
     const id = this.world.spawn(batchId, materialId, bounds[3]);
+    this.world.setMeshId(id, meshId);
     if (bounds[0] !== 0 || bounds[1] !== 0 || bounds[2] !== 0) {
       this.world.setLocalBounds(id, bounds[0], bounds[1], bounds[2], bounds[3]);
     }
@@ -427,6 +433,9 @@ export class Scene {
     const radius = this.renderer.meshes[meshId].bounds[3];
 
     const ids = this.world.spawnBatch(count, batchId, baseMatId, radius);
+    for (let i = 0; i < ids.length; i++) {
+      this.world.setMeshId(ids[i], meshId);
+    }
     if (options.materialIds && options.materialIds.length > 1) {
       const mList = options.materialIds;
       const mLen = mList.length;
@@ -518,6 +527,8 @@ export class Scene {
       entityId: hit.entityId,
       distance: hit.distance,
       point: hit.point,
+      normal: hit.normal,
+      triangleIndex: hit.triangleIndex,
     };
   }
 }
