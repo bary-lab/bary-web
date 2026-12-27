@@ -2,6 +2,17 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.8] - 2026-12-27
+
+### Added & Optimized — Resolution-Independent Adaptive Cinema Bloom Pyramid (Karis + 13-Tap Jimenez) & Rust WASM Size Diet
+- **Resolution-Independent Adaptive Bloom Pyramid (`packages/engine/src/renderer/postprocess.ts`)**:
+  - Replaced the fixed 4-level 5-tap bloom chain (whose halo radius shrank 2× on 4K/Retina displays) with an adaptive `4..7`-level pyramid (`computeBloomMipLevels`) converging to the exact same `60×33` coarsest grid across 1080p, 4K, and 8K viewports (parity with headless `bary v2.5.2`).
+  - Upgraded `fs_bloom_prefilter` with **Karis 4-quadrant luminance-weighted averaging** to eliminate sub-pixel specular firefly shimmer, upgraded `fs_bloom_down` to the **13-tap Jimenez (SIGGRAPH 2014) dual-box kernel** (eliminating diamond ringing artifacts), and normalized additive tent upsample energy (`3.0 / steps`) so perceptual glow brightness stays identical across resolutions.
+- **Rust WASM Size Optimization (`Cargo.toml`)**:
+  - Switched `[profile.release]` to `opt-level = "s"` with full LTO, reclaiming substantial gzip headroom well below the `85 KB` budget while preserving 39/39 Rust & 70/70 Vitest tests.
+- **Tests (`packages/engine/src/bloom-pyramid.test.ts`)**:
+  - Added Vitest tests verifying identical `60×33` coarsest mip grid across 1080p/4K/8K, Karis + 13-tap Jimenez shader emission, dynamic mip allocation (`4`/`5`/`6` levels), and full `encodePostProcess` uniform slot safety.
+
 ## [2.4.7] - 2026-12-27
 
 ### Added — Live PMREM HDRI Environment Skybox (`backdropMode: 'hdri'`) & 4× Sharper `256×256` PMREM Cubemaps

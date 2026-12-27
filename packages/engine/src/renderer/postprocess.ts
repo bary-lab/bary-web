@@ -3,12 +3,33 @@
  * - Screen-Space Contact Ambient Occlusion (GTAO-style 8-tap spiral noise over depth + bilateral blur)
  * - Real-Time Screen-Space Reflections (SSR) for rain-slicked roads & glossy floors
  * - Volumetric Sun Shafts (Screen-Space Radial Crepuscular God Rays)
- * - Dual-Filter Multi-Mip HDR Bloom (bright threshold -> 4-level downsample -> additive tent upsample)
+ * - Resolution-Independent Adaptive HDR Bloom Pyramid (Karis anti-firefly prefilter -> 13-tap Jimenez
+ *   downsample across 4–7 adaptive mip levels -> energy-normalized 9-tap tent upsample)
  * - Exact Blender 5.3.1 25-Stop AgX (Punchy/Base) / ACES Filmic / Neutral Tone Mapping + IEC sRGB output
  * - Zero-overhead Direct-SDR MSAA target support when all post-FX are disabled!
  */
 
 import { TONE_MAP_WGSL_LIB, toneMapModeToId, type ToneMappingMode } from './tonemap.js';
+
+export const MIN_BLOOM_MIPS = 4;
+export const MAX_BLOOM_MIPS = 7;
+
+/**
+ * Computes the adaptive bloom mipmap pyramid depth (`4..7`) so the coarsest mip
+ * converges to the same ~`60×33` physical grid across 1080p, 4K Retina, and 8K displays,
+ * keeping bloom halo radius resolution-independent.
+ */
+export function computeBloomMipLevels(width: number, height: number): number {
+  let bw = Math.max(1, width >> 1);
+  let bh = Math.max(1, height >> 1);
+  let levels = 1;
+  while (levels < MAX_BLOOM_MIPS && Math.min(bw, bh) > 48) {
+    bw = Math.max(1, bw >> 1);
+    bh = Math.max(1, bh >> 1);
+    levels++;
+  }
+  return Math.max(MIN_BLOOM_MIPS, Math.min(MAX_BLOOM_MIPS, levels));
+}
 
 const FULLSCREEN_VS = /* wgsl */ `
 struct VSOut {
@@ -231,14 +252,23 @@ fn fs_ssao_blur(in: VSOut) -> @location(0) vec4<f32> {
   return vec4<f32>(sum, sum, sum, 1.0);
 }
 
+fn karisWeight(c: vec3<f32>) -> f32 {
+  return 1.0 / (1.0 + max(c.r, max(c.g, c.b)));
+}
+
 @fragment
 fn fs_bloom_prefilter(in: VSOut) -> @location(0) vec4<f32> {
+  // Karis 4-quadrant luminance-weighted prefilter eliminates sub-pixel specular firefly shimmer
   let t = u.texelSize.xy;
-  let c0 = textureSample(srcTex, linSamp, in.uv + vec2<f32>(-t.x, -t.y)).rgb;
-  let c1 = textureSample(srcTex, linSamp, in.uv + vec2<f32>( t.x, -t.y)).rgb;
-  let c2 = textureSample(srcTex, linSamp, in.uv + vec2<f32>(-t.x,  t.y)).rgb;
-  let c3 = textureSample(srcTex, linSamp, in.uv + vec2<f32>( t.x,  t.y)).rgb;
-  let col = (c0 + c1 + c2 + c3) * 0.25;
+  let c0 = max(textureSample(srcTex, linSamp, in.uv + vec2<f32>(-t.x, -t.y)).rgb, vec3<f32>(0.0));
+  let c1 = max(textureSample(srcTex, linSamp, in.uv + vec2<f32>( t.x, -t.y)).rgb, vec3<f32>(0.0));
+  let c2 = max(textureSample(srcTex, linSamp, in.uv + vec2<f32>(-t.x,  t.y)).rgb, vec3<f32>(0.0));
+  let c3 = max(textureSample(srcTex, linSamp, in.uv + vec2<f32>( t.x,  t.y)).rgb, vec3<f32>(0.0));
+  let w0 = karisWeight(c0);
+  let w1 = karisWeight(c1);
+  let w2 = karisWeight(c2);
+  let w3 = karisWeight(c3);
+  let col = (c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3) / max(w0 + w1 + w2 + w3, 1e-4);
   let lum = max(col.r, max(col.g, col.b));
   let thresh = u.texelSize.z;
   let knee = max(u.texelSize.w, 0.001);
@@ -249,13 +279,27 @@ fn fs_bloom_prefilter(in: VSOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_bloom_down(in: VSOut) -> @location(0) vec4<f32> {
+  // 13-tap Jimenez (SIGGRAPH 2014) dual-box downsample: energy-preserving & artifact-free
   let t = u.texelSize.xy;
-  let c = textureSample(srcTex, linSamp, in.uv).rgb * 0.5;
-  let a = textureSample(srcTex, linSamp, in.uv + vec2<f32>(-t.x, -t.y)).rgb;
-  let b = textureSample(srcTex, linSamp, in.uv + vec2<f32>( t.x, -t.y)).rgb;
-  let d = textureSample(srcTex, linSamp, in.uv + vec2<f32>(-t.x,  t.y)).rgb;
-  let e = textureSample(srcTex, linSamp, in.uv + vec2<f32>( t.x,  t.y)).rgb;
-  return vec4<f32>(c + (a + b + d + e) * 0.125, 1.0);
+  let a = textureSample(srcTex, linSamp, in.uv + vec2<f32>(-2.0 * t.x,  2.0 * t.y)).rgb;
+  let b = textureSample(srcTex, linSamp, in.uv + vec2<f32>( 0.0,        2.0 * t.y)).rgb;
+  let c = textureSample(srcTex, linSamp, in.uv + vec2<f32>( 2.0 * t.x,  2.0 * t.y)).rgb;
+  let d = textureSample(srcTex, linSamp, in.uv + vec2<f32>(-2.0 * t.x,  0.0      )).rgb;
+  let e = textureSample(srcTex, linSamp, in.uv).rgb;
+  let f = textureSample(srcTex, linSamp, in.uv + vec2<f32>( 2.0 * t.x,  0.0      )).rgb;
+  let g = textureSample(srcTex, linSamp, in.uv + vec2<f32>(-2.0 * t.x, -2.0 * t.y)).rgb;
+  let h = textureSample(srcTex, linSamp, in.uv + vec2<f32>( 0.0,       -2.0 * t.y)).rgb;
+  let i = textureSample(srcTex, linSamp, in.uv + vec2<f32>( 2.0 * t.x, -2.0 * t.y)).rgb;
+  let j = textureSample(srcTex, linSamp, in.uv + vec2<f32>(-t.x,        t.y      )).rgb;
+  let k = textureSample(srcTex, linSamp, in.uv + vec2<f32>( t.x,        t.y      )).rgb;
+  let l = textureSample(srcTex, linSamp, in.uv + vec2<f32>(-t.x,       -t.y      )).rgb;
+  let m = textureSample(srcTex, linSamp, in.uv + vec2<f32>( t.x,       -t.y      )).rgb;
+
+  var col = e * 0.125;
+  col = col + (a + c + g + i) * 0.03125;
+  col = col + (b + d + f + h) * 0.0625;
+  col = col + (j + k + l + m) * 0.125;
+  return vec4<f32>(max(col, vec3<f32>(0.0)), 1.0);
 }
 
 @fragment
@@ -384,6 +428,7 @@ export class PostProcessor {
   private ssaoBlurTex: GPUTexture | null = null;
   private atmosTex: GPUTexture | null = null;
   private bloomMips: GPUTexture[] = [];
+  private bloomMipDims: Array<[number, number]> = [];
   private width = 0;
   private height = 0;
   private disposed = false;
@@ -395,7 +440,7 @@ export class PostProcessor {
   private readonly compositeUniformBuf: GPUBuffer;
   private readonly ssaoData = new Float32Array(8);
   private readonly atmosData = new Float32Array(44); // 2x mat4 + 3x vec4 = 176 bytes
-  private readonly blurData = new Float32Array(8 * 64);
+  private readonly blurData = new Float32Array(16 * 64); // 16 x 256B dynamic slots (up to 7 bloom mips)
   private readonly compositeData = new Float32Array(8);
 
   private readonly ssaoLayout: GPUBindGroupLayout;
@@ -440,7 +485,7 @@ export class PostProcessor {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.blurUniformBuf = device.createBuffer({
-      size: 8 * 256,
+      size: 16 * 256,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.compositeUniformBuf = device.createBuffer({
@@ -617,12 +662,17 @@ export class PostProcessor {
     });
 
     this.bloomMips = [];
+    this.bloomMipDims = [];
+    const mipLevels = computeBloomMipLevels(w, h);
     let bw = hw;
     let bh = hh;
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < mipLevels; i++) {
+      const mw = Math.max(1, bw);
+      const mh = Math.max(1, bh);
+      this.bloomMipDims.push([mw, mh]);
       this.bloomMips.push(
         this.device.createTexture({
-          size: [Math.max(1, bw), Math.max(1, bh), 1],
+          size: [mw, mh, 1],
           format: 'rgba16float',
           usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
         }),
@@ -663,26 +713,33 @@ export class PostProcessor {
         { binding: 2, resource: this.sampler },
       ],
     });
-    this.bloomDownBGs = [0, 1, 2].map((i) =>
-      this.device.createBindGroup({
-        layout: this.blurLayout,
-        entries: [
-          { binding: 0, resource: { buffer: this.blurUniformBuf, offset: 0, size: 16 } },
-          { binding: 1, resource: this.bloomMips[i].createView() },
-          { binding: 2, resource: this.sampler },
-        ],
-      }),
-    );
-    this.bloomUpBGs = [3, 2, 1].map((i) =>
-      this.device.createBindGroup({
-        layout: this.blurLayout,
-        entries: [
-          { binding: 0, resource: { buffer: this.blurUniformBuf, offset: 0, size: 16 } },
-          { binding: 1, resource: this.bloomMips[i].createView() },
-          { binding: 2, resource: this.sampler },
-        ],
-      }),
-    );
+    const mipCount = this.bloomMips.length;
+    this.bloomDownBGs = [];
+    for (let i = 0; i < mipCount - 1; i++) {
+      this.bloomDownBGs.push(
+        this.device.createBindGroup({
+          layout: this.blurLayout,
+          entries: [
+            { binding: 0, resource: { buffer: this.blurUniformBuf, offset: 0, size: 16 } },
+            { binding: 1, resource: this.bloomMips[i].createView() },
+            { binding: 2, resource: this.sampler },
+          ],
+        }),
+      );
+    }
+    this.bloomUpBGs = [];
+    for (let i = mipCount - 1; i >= 1; i--) {
+      this.bloomUpBGs.push(
+        this.device.createBindGroup({
+          layout: this.blurLayout,
+          entries: [
+            { binding: 0, resource: { buffer: this.blurUniformBuf, offset: 0, size: 16 } },
+            { binding: 1, resource: this.bloomMips[i].createView() },
+            { binding: 2, resource: this.sampler },
+          ],
+        }),
+      );
+    }
     this.compositeBG = this.device.createBindGroup({
       layout: this.compositeLayout,
       entries: [
@@ -707,6 +764,8 @@ export class PostProcessor {
     const hw = Math.max(1, this.width >> 1);
     const hh = Math.max(1, this.height >> 1);
 
+    const mipCount = this.bloomMips.length;
+    const steps = Math.max(0, mipCount - 1);
     const setSlot = (slot: number, x: number, y: number, z = 0, w = 0) => {
       const o = slot * 64;
       this.blurData[o] = x;
@@ -716,12 +775,15 @@ export class PostProcessor {
     };
     setSlot(0, 1 / hw, 1 / hh);
     setSlot(1, 1 / this.width, 1 / this.height, cfg.bloomThreshold, 0.35);
-    setSlot(2, 1 / hw, 1 / hh);
-    setSlot(3, 1 / Math.max(1, hw >> 1), 1 / Math.max(1, hh >> 1));
-    setSlot(4, 1 / Math.max(1, hw >> 2), 1 / Math.max(1, hh >> 2));
-    setSlot(5, 1 / Math.max(1, hw >> 3), 1 / Math.max(1, hh >> 3));
-    setSlot(6, 1 / Math.max(1, hw >> 2), 1 / Math.max(1, hh >> 2));
-    setSlot(7, 1 / Math.max(1, hw >> 1), 1 / Math.max(1, hh >> 1));
+    for (let i = 0; i < steps; i++) {
+      const [mw, mh] = this.bloomMipDims[i];
+      setSlot(2 + i, 1 / mw, 1 / mh);
+    }
+    for (let i = 0; i < steps; i++) {
+      const srcIdx = mipCount - 1 - i;
+      const [mw, mh] = this.bloomMipDims[srcIdx];
+      setSlot(2 + steps + i, 1 / mw, 1 / mh);
+    }
     this.device.queue.writeBuffer(this.blurUniformBuf, 0, this.blurData);
 
     // 1. SSAO pass + blur
@@ -781,8 +843,8 @@ export class PostProcessor {
       pAtmos.end();
     }
 
-    // 3. Multi-Mip Dual-Filter HDR Bloom
-    if (cfg.bloomEnabled) {
+    // 3. Adaptive Resolution-Independent Multi-Mip HDR Bloom Pyramid (4..7 levels)
+    if (cfg.bloomEnabled && mipCount >= 2) {
       const pPre = encoder.beginRenderPass({
         colorAttachments: [{ view: this.bloomMips[0].createView(), loadOp: 'clear', storeOp: 'store' }],
       });
@@ -791,7 +853,7 @@ export class PostProcessor {
       pPre.draw(3);
       pPre.end();
 
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < steps; i++) {
         const pDown = encoder.beginRenderPass({
           colorAttachments: [{ view: this.bloomMips[i + 1].createView(), loadOp: 'clear', storeOp: 'store' }],
         });
@@ -801,23 +863,25 @@ export class PostProcessor {
         pDown.end();
       }
 
-      const upTargets = [2, 1, 0];
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < steps; i++) {
+        const dstIdx = mipCount - 2 - i;
         const pUp = encoder.beginRenderPass({
           colorAttachments: [
-            { view: this.bloomMips[upTargets[i]].createView(), loadOp: 'load', storeOp: 'store' },
+            { view: this.bloomMips[dstIdx].createView(), loadOp: 'load', storeOp: 'store' },
           ],
         });
         pUp.setPipeline(this.bloomUpPipe);
-        pUp.setBindGroup(0, this.bloomUpBGs[i], [(5 + i) * 256]);
+        pUp.setBindGroup(0, this.bloomUpBGs[i], [(2 + steps + i) * 256]);
         pUp.draw(3);
         pUp.end();
       }
     }
 
     // 4. Final Blender AgX / ACES / Neutral Tone Mapping + IEC sRGB Composite -> Swapchain
+    // Normalize additive mip energy across adaptive pyramid depths (3.0/steps matches 4-mip baseline)
+    const bloomEnergyScale = steps > 0 ? 3.0 / steps : 1.0;
     this.compositeData[0] = cfg.exposure;
-    this.compositeData[1] = cfg.bloomEnabled ? cfg.bloomIntensity : 0.0;
+    this.compositeData[1] = cfg.bloomEnabled ? cfg.bloomIntensity * bloomEnergyScale : 0.0;
     this.compositeData[2] = cfg.ssaoEnabled ? 1.0 : 0.0;
     this.compositeData[3] = cfg.vignette;
     this.compositeData[4] = runAtmos ? 1.0 : 0.0;
@@ -852,6 +916,12 @@ export class PostProcessor {
     this.atmosTex = null;
     for (const m of this.bloomMips) m.destroy();
     this.bloomMips = [];
+    this.bloomMipDims = [];
+  }
+
+  /** Number of active resolution-independent bloom pyramid mip levels (`4..7`). */
+  get bloomMipCount(): number {
+    return this.bloomMips.length;
   }
 
   dispose(): void {

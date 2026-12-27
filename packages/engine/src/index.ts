@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.7';
+export const BARY_VERSION = '2.4.8';
 
 export {
   createEngine,
@@ -90,6 +90,14 @@ export {
   TONE_MAP_WGSL_LIB,
   type ToneMappingMode,
 } from './renderer/tonemap.js';
+export {
+  PostProcessor,
+  computeBloomMipLevels,
+  MIN_BLOOM_MIPS,
+  MAX_BLOOM_MIPS,
+  getPostProcessShaderSources,
+  type PostProcessConfig,
+} from './renderer/postprocess.js';
 export {
   sortTransparentDrawablesBackToFront,
   packBackdropModeId,
