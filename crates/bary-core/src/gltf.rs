@@ -175,7 +175,7 @@ pub struct ParsedGlb {
 
 /// Flips triangle winding order in place (`(i0, i1, i2) -> (i0, i2, i1)`) for static negative-scale meshes.
 pub fn flip_triangle_winding(indices: &mut [u32]) {
-    for tri in indices.chunks_exact_mut(3) {
+    for tri in indices.as_chunks_mut::<3>().0 {
         tri.swap(1, 2);
     }
 }
@@ -953,7 +953,7 @@ fn safe_orthonormal_tangent(n: Vec3) -> Vec3 {
 }
 
 fn sanitize_normals(normals: &mut [f32]) {
-    for chunk in normals.chunks_exact_mut(3) {
+    for chunk in normals.as_chunks_mut::<3>().0 {
         let nn = safe_unit_normal(Vec3::new(chunk[0], chunk[1], chunk[2]));
         chunk[0] = nn.x;
         chunk[1] = nn.y;
@@ -966,7 +966,7 @@ fn sanitize_normals(normals: &mut [f32]) {
 fn compute_smooth_normals(positions: &[f32], indices: &[u32]) -> Vec<f32> {
     let vcount = positions.len() / 3;
     let mut normals = vec![0.0f32; vcount * 3];
-    for tri in indices.chunks_exact(3) {
+    for tri in indices.as_chunks::<3>().0 {
         let i0 = tri[0] as usize;
         let i1 = tri[1] as usize;
         let i2 = tri[2] as usize;
@@ -1036,7 +1036,7 @@ fn compute_tangents(positions: &[f32], normals: &[f32], uvs: &[f32], indices: &[
     let mut tan2 = vec![0.0f32; vcount * 3];
 
     if uvs.len() == vcount * 2 {
-        for tri in indices.chunks_exact(3) {
+        for tri in indices.as_chunks::<3>().0 {
             let i0 = tri[0] as usize;
             let i1 = tri[1] as usize;
             let i2 = tri[2] as usize;
@@ -1141,7 +1141,7 @@ fn compute_aabb_and_sphere(positions: &[f32]) -> ([f32; 3], [f32; 3], [f32; 4]) 
     let mut max_y = f32::NEG_INFINITY;
     let mut max_z = f32::NEG_INFINITY;
 
-    for p in positions.chunks_exact(3) {
+    for p in positions.as_chunks::<3>().0 {
         if !(p[0].is_finite() && p[1].is_finite() && p[2].is_finite()) {
             continue;
         }
@@ -1159,7 +1159,7 @@ fn compute_aabb_and_sphere(positions: &[f32]) -> ([f32; 3], [f32; 3], [f32; 4]) 
     let cy = (min_y + max_y) * 0.5;
     let cz = (min_z + max_z) * 0.5;
     let mut max_r2 = 0.0f32;
-    for p in positions.chunks_exact(3) {
+    for p in positions.as_chunks::<3>().0 {
         if !(p[0].is_finite() && p[1].is_finite() && p[2].is_finite()) {
             continue;
         }
@@ -1299,7 +1299,7 @@ fn finalize_primitive(
     let uv0 = if let Some(tf) = mat_ref.map(|m| m.uv_transform).filter(|t| t.active) {
         let src = if tf.tex_coord == Some(1) { &raw.uv1 } else { &raw.uv0 };
         let mut out = Vec::with_capacity(vcount * 2);
-        for pair in src.chunks_exact(2) {
+        for pair in src.as_chunks::<2>().0 {
             let (tu, tv) = tf.apply(pair[0], pair[1]);
             out.push(if tu.is_finite() { tu } else { 0.0 });
             out.push(if tv.is_finite() { tv } else { 0.0 });
@@ -1312,7 +1312,7 @@ fn finalize_primitive(
     let uv1 = if let Some(tf) = mat_ref.map(|m| m.occlusion_uv_transform).filter(|t| t.active) {
         let src = if tf.tex_coord == Some(0) { &raw.uv0 } else { &raw.uv1 };
         let mut out = Vec::with_capacity(vcount * 2);
-        for pair in src.chunks_exact(2) {
+        for pair in src.as_chunks::<2>().0 {
             let (tu, tv) = tf.apply(pair[0], pair[1]);
             out.push(if tu.is_finite() { tu } else { 0.0 });
             out.push(if tv.is_finite() { tv } else { 0.0 });
@@ -1828,7 +1828,7 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
                             raw_c
                         } else {
                             let mut rgba = Vec::with_capacity(vcount * 4);
-                            for rgb in raw_c.chunks_exact(3) {
+                            for rgb in raw_c.as_chunks::<3>().0 {
                                 rgba.push(rgb[0]);
                                 rgba.push(rgb[1]);
                                 rgba.push(rgb[2]);
@@ -1850,7 +1850,7 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
                             if j.len() != vcount * 4 || w.len() != vcount * 4 {
                                 return Err(GltfError::InvalidAccessor("skinning attribute count mismatch".into()));
                             }
-                            for chunk in w.chunks_exact_mut(4) {
+                            for chunk in w.as_chunks_mut::<4>().0 {
                                 let sum = chunk[0] + chunk[1] + chunk[2] + chunk[3];
                                 if sum.is_finite() && sum > 1e-6 {
                                     let inv = 1.0 / sum;

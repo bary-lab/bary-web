@@ -534,9 +534,7 @@ impl World {
         if self.dirty_chunk_count == 0 {
             return;
         }
-        for w in &mut self.dirty_chunks {
-            *w = 0;
-        }
+        self.dirty_chunks.fill(0);
         self.dirty_chunk_count = 0;
     }
 

@@ -543,10 +543,8 @@ pub extern "C" fn glb_register_skins(
             let out = core::slice::from_raw_parts_mut(out_def_ids_ptr, count);
             for (i, sk) in glb.skins.iter().enumerate() {
                 let mut ibms = Vec::with_capacity(sk.joints.len());
-                for chunk in sk.inverse_bind_matrices.chunks_exact(16) {
-                    let mut m = [0.0f32; 16];
-                    m.copy_from_slice(chunk);
-                    ibms.push(Mat4(m));
+                for chunk in sk.inverse_bind_matrices.as_chunks::<16>().0 {
+                    ibms.push(Mat4(*chunk));
                 }
                 out[i] = anim.add_skin_def(ibms);
             }

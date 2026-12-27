@@ -170,8 +170,7 @@ impl PhysicsWorld {
 
         for _ in 0..sub {
             // 1. Symplectic Euler integration + boundary contacts
-            for i in 0..n {
-                let b = &mut self.bodies[i];
+            for b in self.bodies.iter_mut().take(n) {
                 if !b.active || b.inv_mass <= 0.0 {
                     continue;
                 }

@@ -647,8 +647,8 @@ mod tests {
         );
         let inv = m.inverse().expect("TRS matrix must be invertible");
         let prod = m.mul(inv);
-        for i in 0..16 {
-            assert!(approx(prod.0[i], Mat4::IDENTITY.0[i], 1e-4));
+        for (a, b) in prod.0.iter().zip(Mat4::IDENTITY.0.iter()) {
+            assert!(approx(*a, *b, 1e-4));
         }
     }
 
