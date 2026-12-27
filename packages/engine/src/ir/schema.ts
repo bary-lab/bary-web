@@ -80,6 +80,14 @@ export interface IRMaterial {
   emissiveStrength?: number;
   ior?: number;
   transmission?: number;
+  clearcoat?: number;
+  clearcoatRoughness?: number;
+  unlit?: boolean;
+  sheen?: number;
+  sheenColor?: ColorRGB;
+  sheenRoughness?: number;
+  anisotropy?: number;
+  anisotropyRotation?: number;
   alphaMode?: IRAlphaMode;
   alphaCutoff?: number;
   doubleSided?: boolean;
@@ -538,8 +546,21 @@ export function validateSceneIR(input: unknown): IRParseResult {
       if (mat.emissiveStrength !== undefined && (!isFiniteNumber(mat.emissiveStrength) || mat.emissiveStrength < 0)) {
         errors.push({ path: `${base}.emissiveStrength`, code: 'INVALID_EMISSIVE_STRENGTH', message: 'emissiveStrength must be >= 0.', severity: 'error' });
       }
-      if (mat.ior !== undefined && (!isFiniteNumber(mat.ior) || mat.ior < 1)) {
-        errors.push({ path: `${base}.ior`, code: 'INVALID_IOR', message: 'Material ior must be >= 1.0.', severity: 'error' });
+      if (mat.ior !== undefined && (!isFiniteNumber(mat.ior) || (mat.ior !== 0 && mat.ior < 1))) {
+        errors.push({ path: `${base}.ior`, code: 'INVALID_IOR', message: 'Material ior must be 0 or >= 1.0.', severity: 'error' });
+      }
+      if (mat.clearcoat !== undefined && (!isFiniteNumber(mat.clearcoat) || mat.clearcoat < 0 || mat.clearcoat > 1)) {
+        errors.push({ path: `${base}.clearcoat`, code: 'INVALID_CLEARCOAT', message: 'Material clearcoat must be in [0, 1].', severity: 'error' });
+      }
+      if (mat.clearcoatRoughness !== undefined && (!isFiniteNumber(mat.clearcoatRoughness) || mat.clearcoatRoughness < 0 || mat.clearcoatRoughness > 1)) {
+        errors.push({ path: `${base}.clearcoatRoughness`, code: 'INVALID_CLEARCOAT_ROUGHNESS', message: 'Material clearcoatRoughness must be in [0, 1].', severity: 'error' });
+      }
+      if (mat.unlit !== undefined && typeof mat.unlit !== 'boolean') {
+        errors.push({ path: `${base}.unlit`, code: 'INVALID_UNLIT', message: 'Material unlit must be boolean.', severity: 'error' });
+      }
+      if (mat.sheenColor !== undefined) checkTuple(mat.sheenColor, 3, `${base}.sheenColor`, errors);
+      if (mat.sheenRoughness !== undefined && (!isFiniteNumber(mat.sheenRoughness) || mat.sheenRoughness < 0 || mat.sheenRoughness > 1)) {
+        errors.push({ path: `${base}.sheenRoughness`, code: 'INVALID_SHEEN_ROUGHNESS', message: 'Material sheenRoughness must be in [0, 1].', severity: 'error' });
       }
       if (mat.transmission !== undefined && (!isFiniteNumber(mat.transmission) || mat.transmission < 0 || mat.transmission > 1)) {
         errors.push({ path: `${base}.transmission`, code: 'INVALID_TRANSMISSION', message: 'Material transmission must be in [0, 1].', severity: 'error' });

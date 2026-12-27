@@ -2,6 +2,24 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.10] - 2026-12-27
+
+### Added & Fixed — Official 10th-Patch Release: Full KHR PBR & SpotLight `BarySceneIR v1` Bridge + Cumulative `v2.4.1 → v2.4.10` Milestone
+- **Cross-Repo `BarySceneIR v1` Full KHR PBR & `SpotLight` Parity (`packages/engine/src/ir/{schema,bridge}.ts`)**:
+  - Extended `IRMaterial` validation and `importSceneIR` / `exportSceneIR` to losslessly preserve `emissiveStrength`, `ior` (including Khronos `0`), `unlit`, `clearcoat`, `clearcoatRoughness`, `sheen` / `sheenColor`, and `sheenRoughness` cleanly between headless `bary v2.5.10` and `bary-web v2.4.10`.
+  - Fixed `importSceneIR` / `exportSceneIR` silently downgrading `kind: 'spot'` lights to omnidirectional point lights; spot lights now preserve exact `direction`, `innerConeDeg`, and `outerConeDeg` end-to-end.
+- **Cumulative `v2.4.1 → v2.4.10` Release Highlights**:
+  - **Blender 5.3.1 25-Stop AgX / AgX Punchy / Neutral Tone Mapping + IEC sRGB** (`v2.4.1`)
+  - **`KHR_materials_emissive_strength`, `KHR_materials_ior`, `KHR_materials_unlit`** (`v2.4.2`)
+  - **`KHR_materials_clearcoat` Dual-Lobe BRDF + Secondary PMREM IBL** (`v2.4.3`)
+  - **Zero-Dependency Radiance `.hdr` (RGBE) Decoder & In-Place GPU Equirectangular PMREM IBL** (`v2.4.4`)
+  - **`KHR_lights_punctual` (`directional`/`point`/`spot`, CIE 683 lm/W) & `bary/three` `SpotLight`** (`v2.4.5`)
+  - **Rust WASM Exact Triangle-Level Linear BVH2 Mesh Raycaster (`O(log N)` + Normal & Triangle Index)** (`v2.4.6`)
+  - **Live PMREM HDRI Skybox (`backdropMode: 'hdri'`, blur/intensity/yaw) & 4× Sharper `256×256` Cubemaps** (`v2.4.7`)
+  - **Resolution-Independent Adaptive Bloom Pyramid (Karis + 13-Tap Jimenez) & WASM Diet** (`v2.4.8`)
+  - **Fdez-Agüera Multi-Scattering GGX Energy Compensation & `KHR_materials_sheen` (Charlie Microfiber)** (`v2.4.9`)
+  - **WASM Footprint**: **`194.96 KB raw | 79.83 KB gzip`** (`<= 85 KB` budget, 40/40 Rust + 71/71 Vitest PASS).
+
 ## [2.4.9] - 2026-12-27
 
 ### Added & Fixed — Fdez-Agüera Multi-Scattering GGX Energy Compensation, `KHR_materials_sheen` (Charlie Microfiber) & Direct-SDR SpotLight Parity

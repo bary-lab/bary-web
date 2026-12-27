@@ -374,4 +374,63 @@ describe('Cross-Repo bary-studio <-> bary (bary.scene.v1) Contract Parity', () =
     expect(repaired.after.score).toBe(100);
     expect(repaired.ir.meta.generator).toBe('bary-studio');
   });
+
+  it('preserves full KHR PBR materials (unlit, clearcoat, sheen, ior, emissiveStrength) & SpotLights losslessly', async () => {
+    const wasm = await loadBaryWasm();
+    const world = new WasmWorld(wasm, 64);
+    const scene = createHeadlessScene(world);
+
+    const ir = parseSceneIR(buildBaryStudioCanonicalPayload());
+    ir.materials.push(
+      {
+        id: 'mat_velvet',
+        name: 'RoyalVelvet',
+        baseColor: [0.18, 0.04, 0.24, 1.0],
+        metallic: 0.0,
+        roughness: 0.78,
+        ior: 1.5,
+        clearcoat: 0.65,
+        clearcoatRoughness: 0.08,
+        sheenColor: [0.92, 0.76, 1.0],
+        sheenRoughness: 0.45,
+      },
+      {
+        id: 'mat_hud',
+        name: 'UnlitTelemetry',
+        baseColor: [0.1, 0.95, 0.75, 1.0],
+        metallic: 0.0,
+        roughness: 1.0,
+        emissive: [0.1, 0.95, 0.75],
+        emissiveStrength: 3.5,
+        unlit: true,
+      },
+    );
+
+    const binding = importSceneIR(ir, scene);
+    // SpotLight imported as true SpotLight (not downgraded to PointLight!)
+    const spot = scene.lights.pointLights.find((l) => l.kind === 'spot');
+    expect(spot).toBeDefined();
+    expect(spot?.outerConeAngle).toBeGreaterThan(spot?.innerConeAngle ?? 0);
+
+    const velvetId = binding.materialIds.get('mat_velvet')!;
+    const hudId = binding.materialIds.get('mat_hud')!;
+    expect(scene.materials.clearcoatOf(velvetId)).toBeCloseTo(0.65, 4);
+    expect(scene.materials.clearcoatRoughnessOf(velvetId)).toBeCloseTo(0.08, 4);
+    expect(scene.materials.sheenColorOf(velvetId)[0]).toBeCloseTo(0.92, 4);
+    expect(scene.materials.sheenRoughnessOf(velvetId)).toBeCloseTo(0.45, 4);
+    expect(scene.materials.isUnlit(hudId)).toBe(true);
+    expect(scene.materials.emissiveStrengthOf(hudId)).toBeCloseTo(3.5, 4);
+
+    // Export without binding (raw scene export) still preserves spot light & all KHR PBR fields!
+    const rawExport = exportSceneIR(scene);
+    const exportedSpot = rawExport.lights.find((l) => l.kind === 'spot');
+    expect(exportedSpot).toBeDefined();
+    expect(exportedSpot?.outerConeDeg).toBeGreaterThan(exportedSpot?.innerConeDeg ?? 0);
+    const exportedUnlit = rawExport.materials.find((m) => m.unlit === true);
+    expect(exportedUnlit?.emissiveStrength).toBeCloseTo(3.5, 4);
+    const exportedVelvet = rawExport.materials.find((m) => (m.clearcoat ?? 0) > 0.5);
+    expect(exportedVelvet?.sheenColor?.[0]).toBeCloseTo(0.92, 4);
+
+    world.dispose();
+  });
 });

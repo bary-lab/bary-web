@@ -236,11 +236,23 @@ export function buildGeometryFromIR(geometry: IRGeometry): GeometryData {
 function materialToDescriptor(mat: IRMaterial): PBRMaterialDescriptor {
   const emStrength = mat.emissiveStrength ?? 1.0;
   const em = mat.emissive ?? [0, 0, 0];
+  const sheenColor: ColorRGB | undefined = mat.sheenColor
+    ? [...mat.sheenColor] as ColorRGB
+    : mat.sheen && mat.sheen > 0
+      ? [mat.sheen, mat.sheen, mat.sheen]
+      : undefined;
   return {
     baseColor: [...mat.baseColor] as ColorRGBA,
     metallic: mat.metallic,
     roughness: Math.max(0.04, mat.roughness),
-    emissive: [em[0] * emStrength, em[1] * emStrength, em[2] * emStrength],
+    emissive: [em[0], em[1], em[2]],
+    emissiveStrength: emStrength,
+    ior: mat.ior,
+    unlit: mat.unlit ?? false,
+    clearcoat: mat.clearcoat,
+    clearcoatRoughness: mat.clearcoatRoughness,
+    sheenColor,
+    sheenRoughness: mat.sheenRoughness,
     alphaMode: alphaModeToNumber(mat.alphaMode),
     alphaCutoff: mat.alphaCutoff ?? 0.5,
     doubleSided: mat.doubleSided ?? false,
@@ -309,6 +321,18 @@ export function importSceneIR(
         color: [...light.color] as ColorRGB,
         intensity: light.intensity,
         castShadow: light.castShadow ?? true,
+      });
+    } else if (light.kind === 'spot') {
+      const innerDeg = light.innerConeDeg ?? 25;
+      const outerDeg = Math.max(innerDeg + 0.5, light.outerConeDeg ?? 42);
+      scene.lights.addSpotLight({
+        position: light.position ? ([...light.position] as Vec3Tuple) : [0, 5, 0],
+        direction: light.direction ? ([...light.direction] as Vec3Tuple) : [0, -1, 0],
+        color: [...light.color] as ColorRGB,
+        intensity: light.intensity,
+        range: light.range ?? 30,
+        innerConeAngle: (innerDeg * Math.PI) / 180,
+        outerConeAngle: (outerDeg * Math.PI) / 180,
       });
     } else {
       scene.lights.addPointLight({
@@ -568,15 +592,32 @@ export function exportSceneIR(
       });
     }
     scene.lights.pointLights.forEach((pl, idx) => {
-      lights.push({
-        id: `light_point_${idx}`,
-        name: `PointLight_${idx}`,
-        kind: 'point',
-        color: [roundClean(pl.color[0]), roundClean(pl.color[1]), roundClean(pl.color[2])],
-        intensity: roundClean(pl.intensity),
-        position: [roundClean(pl.position[0]), roundClean(pl.position[1]), roundClean(pl.position[2])],
-        range: roundClean(pl.range),
-      });
+      if (pl.kind === 'spot') {
+        lights.push({
+          id: `light_spot_${idx}`,
+          name: `SpotLight_${idx}`,
+          kind: 'spot',
+          color: [roundClean(pl.color[0]), roundClean(pl.color[1]), roundClean(pl.color[2])],
+          intensity: roundClean(pl.intensity),
+          position: [roundClean(pl.position[0]), roundClean(pl.position[1]), roundClean(pl.position[2])],
+          direction: pl.direction
+            ? [roundClean(pl.direction[0]), roundClean(pl.direction[1]), roundClean(pl.direction[2])]
+            : [0, -1, 0],
+          range: roundClean(pl.range),
+          innerConeDeg: roundClean(((pl.innerConeAngle ?? 0.4363) * 180) / Math.PI),
+          outerConeDeg: roundClean(((pl.outerConeAngle ?? 0.7330) * 180) / Math.PI),
+        });
+      } else {
+        lights.push({
+          id: `light_point_${idx}`,
+          name: `PointLight_${idx}`,
+          kind: 'point',
+          color: [roundClean(pl.color[0]), roundClean(pl.color[1]), roundClean(pl.color[2])],
+          intensity: roundClean(pl.intensity),
+          position: [roundClean(pl.position[0]), roundClean(pl.position[1]), roundClean(pl.position[2])],
+          range: roundClean(pl.range),
+        });
+      }
     });
   }
 
@@ -587,8 +628,9 @@ export function exportSceneIR(
       const numericId = binding.materialIds.get(orig.id);
       if (numericId === undefined) return { ...orig };
       const o = numericId * MATERIAL_FLOATS;
-      const emStrength = orig.emissiveStrength ?? 1.0;
-      const invStr = emStrength > 1e-6 ? 1 / emStrength : 1;
+      const sc = scene.materials.sheenColorOf(numericId);
+      const hasSheen = sc[0] > 1e-4 || sc[1] > 1e-4 || sc[2] > 1e-4;
+      const cc = roundClean(scene.materials.clearcoatOf(numericId));
       return {
         ...orig,
         baseColor: [
@@ -600,10 +642,20 @@ export function exportSceneIR(
         metallic: roundClean(matData[o + 4]),
         roughness: roundClean(matData[o + 5]),
         emissive: [
-          roundClean(matData[o + 8] * invStr),
-          roundClean(matData[o + 9] * invStr),
-          roundClean(matData[o + 10] * invStr),
+          roundClean(matData[o + 8]),
+          roundClean(matData[o + 9]),
+          roundClean(matData[o + 10]),
         ],
+        emissiveStrength: roundClean(scene.materials.emissiveStrengthOf(numericId)),
+        ior: roundClean(scene.materials.iorOf(numericId)),
+        ...(cc > 0 ? { clearcoat: cc, clearcoatRoughness: roundClean(scene.materials.clearcoatRoughnessOf(numericId)) } : {}),
+        ...(scene.materials.isUnlit(numericId) ? { unlit: true } : {}),
+        ...(hasSheen
+          ? {
+              sheenColor: [roundClean(sc[0]), roundClean(sc[1]), roundClean(sc[2])] as ColorRGB,
+              sheenRoughness: roundClean(scene.materials.sheenRoughnessOf(numericId)),
+            }
+          : {}),
         alphaCutoff: roundClean(matData[o + 12]),
         alphaMode: numberToAlphaMode(scene.materials.alphaModeOf(numericId)),
         doubleSided: scene.materials.isDoubleSided(numericId),
@@ -613,6 +665,9 @@ export function exportSceneIR(
     materials = [];
     for (let i = 0; i < scene.materials.materialCount; i++) {
       const o = i * MATERIAL_FLOATS;
+      const sc = scene.materials.sheenColorOf(i);
+      const hasSheen = sc[0] > 1e-4 || sc[1] > 1e-4 || sc[2] > 1e-4;
+      const cc = roundClean(scene.materials.clearcoatOf(i));
       materials.push({
         id: `mat_${i}`,
         name: i === 0 ? 'DefaultMaterial' : `Material_${i}`,
@@ -625,9 +680,17 @@ export function exportSceneIR(
         metallic: roundClean(matData[o + 4]),
         roughness: roundClean(matData[o + 5]),
         emissive: [roundClean(matData[o + 8]), roundClean(matData[o + 9]), roundClean(matData[o + 10])],
-        emissiveStrength: 1.0,
-        ior: 1.5,
+        emissiveStrength: roundClean(scene.materials.emissiveStrengthOf(i)),
+        ior: roundClean(scene.materials.iorOf(i)),
         transmission: 0.0,
+        ...(cc > 0 ? { clearcoat: cc, clearcoatRoughness: roundClean(scene.materials.clearcoatRoughnessOf(i)) } : {}),
+        ...(scene.materials.isUnlit(i) ? { unlit: true } : {}),
+        ...(hasSheen
+          ? {
+              sheenColor: [roundClean(sc[0]), roundClean(sc[1]), roundClean(sc[2])] as ColorRGB,
+              sheenRoughness: roundClean(scene.materials.sheenRoughnessOf(i)),
+            }
+          : {}),
         alphaMode: numberToAlphaMode(scene.materials.alphaModeOf(i)),
         alphaCutoff: roundClean(matData[o + 12]),
         doubleSided: scene.materials.isDoubleSided(i),
