@@ -2,6 +2,15 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.18] - 2026-12-28
+
+### Added — glTF 2.0 `KHR_materials_volume` (Beer-Lambert Volumetric Colored Glass Absorption) & `bary/three` Volume Parity
+- **Rust WASM glTF Parser & 160 B `MaterialTable` (`crates/bary-core/src/gltf.rs`, `crates/bary-wasm/src/lib.rs`, `scene/material.ts`, `wasm/kernel.ts`)**:
+  - Parsed `KHR_materials_volume` (`thicknessFactor`, `attenuationDistance`, `attenuationColor`) in the Rust WASM GLB kernel and packed precomputed Beer-Lambert optical depth (`thickness / attenuationDistance`) alongside linear `attenuationColor` into `MaterialGPU::volumeParams` (`160 B = 10 × vec4<f32>`, 16-byte WGSL aligned).
+  - Exported `computeBeerLambertAttenuation(attenuationColor, thickness, attenuationDistance)` and added `MaterialTable` getters `thicknessOf`, `attenuationDistanceOf`, and `attenuationColorOf`.
+- **Beer-Lambert Colored Glass Shaders & `bary/three` (`renderer/shaders.ts`, `scene/gltf.ts`, `compat/three.ts`)**:
+  - Applied exact Khronos Beer-Lambert absorption `exp(log(attenuationColor) * (opticalDepth / max(NdotV, 0.35)))` (with physically deeper grazing saturation on curved gems/bottles) to refracted transmission across all 3 WebGPU PBR shaders (both Cinema HDR PMREM and Direct-SDR fast-path) and wired `MeshPhysicalMaterial.thickness`, `attenuationDistance`, and `attenuationColor` in `bary/three` — completing **10/10 core Khronos PBR extensions**!
+
 ## [2.4.17] - 2026-12-28
 
 ### Added — Standard glTF 2.0 `cameras` Bidirectional Interop (`perspective` & `orthographic`) + `applyCamera` Framing

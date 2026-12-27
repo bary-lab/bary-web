@@ -189,6 +189,12 @@ pub struct ParsedMaterial {
     pub anisotropy_rotation: f32,
     /// `KHR_materials_transmission` dielectric glass transmission factor (`0.0..=1.0`, default `0.0`).
     pub transmission: f32,
+    /// `KHR_materials_volume` solid volume thickness in model meters (`>= 0.0`, `0.0` = thin-walled).
+    pub thickness_factor: f32,
+    /// `KHR_materials_volume` Beer-Lambert attenuation distance in meters (`0.0` sentinel = infinite/none).
+    pub attenuation_distance: f32,
+    /// `KHR_materials_volume` linear RGB color at `attenuation_distance` (default `[1, 1, 1]`).
+    pub attenuation_color: [f32; 3],
     pub alpha_mode: u8,
     pub alpha_cutoff: f32,
     pub double_sided: bool,
@@ -1809,6 +1815,29 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
                 .filter(|v| v.is_finite())
                 .map(|v| v.clamp(0.0, 1.0))
                 .unwrap_or(0.0);
+            let vol_ext = mat_exts.and_then(|e| e.get("KHR_materials_volume"));
+            let thickness_factor = vol_ext
+                .and_then(|k| k.get("thicknessFactor"))
+                .and_then(Json::as_f32)
+                .filter(|v| v.is_finite())
+                .map(|v| v.max(0.0))
+                .unwrap_or(0.0);
+            let attenuation_distance = vol_ext
+                .and_then(|k| k.get("attenuationDistance"))
+                .and_then(Json::as_f32)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(0.0);
+            let mut attenuation_color = [1.0f32; 3];
+            if let Some(arr) = vol_ext
+                .and_then(|k| k.get("attenuationColor"))
+                .and_then(Json::as_arr)
+            {
+                for k in 0..3.min(arr.len()) {
+                    if let Some(v) = arr[k].as_f32() {
+                        attenuation_color[k] = v.clamp(0.0, 1.0);
+                    }
+                }
+            }
 
             let mut alpha_mode = match mat.get("alphaMode").and_then(Json::as_str).unwrap_or("OPAQUE") {
                 "MASK" => ALPHA_MASK,
@@ -1863,6 +1892,9 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
                 anisotropy,
                 anisotropy_rotation,
                 transmission,
+                thickness_factor,
+                attenuation_distance,
+                attenuation_color,
                 alpha_mode,
                 alpha_cutoff,
                 double_sided,
@@ -3605,5 +3637,34 @@ mod tests {
         assert_eq!(parsed.nodes[0].camera_index, 0);
         assert_eq!(parsed.nodes[1].camera_index, 2);
         assert_eq!(parsed.nodes[2].camera_index, -1); // out-of-bounds clamped safely
+    }
+
+    #[test]
+    fn parses_khr_materials_volume() {
+        let json = r#"{
+          "asset": { "version": "2.0" },
+          "extensionsUsed": ["KHR_materials_transmission", "KHR_materials_volume"],
+          "materials": [
+            {
+              "name": "EmeraldGlass",
+              "pbrMetallicRoughness": { "baseColorFactor": [1.0, 1.0, 1.0, 1.0], "roughnessFactor": 0.05 },
+              "extensions": {
+                "KHR_materials_transmission": { "transmissionFactor": 0.96 },
+                "KHR_materials_volume": {
+                  "thicknessFactor": 1.25,
+                  "attenuationDistance": 0.5,
+                  "attenuationColor": [0.18, 0.88, 0.42]
+                }
+              }
+            }
+          ]
+        }"#;
+        let glb = build_test_glb(json, &[]);
+        let parsed = parse_glb(&glb).expect("KHR_materials_volume GLB must parse");
+        assert!((parsed.materials[0].thickness_factor - 1.25).abs() < 1e-4);
+        assert!((parsed.materials[0].attenuation_distance - 0.5).abs() < 1e-4);
+        assert!((parsed.materials[0].attenuation_color[0] - 0.18).abs() < 1e-4);
+        assert!((parsed.materials[0].attenuation_color[1] - 0.88).abs() < 1e-4);
+        assert!((parsed.materials[0].attenuation_color[2] - 0.42).abs() < 1e-4);
     }
 }

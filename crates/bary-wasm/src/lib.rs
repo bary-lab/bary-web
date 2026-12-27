@@ -743,7 +743,7 @@ pub extern "C" fn glb_material_copy_f32(ptr: *const ParsedGlb, idx: u32, out_ptr
     if ptr.is_null() || out_ptr.is_null() { return; }
     unsafe {
         if let Some(m) = (&*ptr).materials.get(idx as usize) {
-            let out = core::slice::from_raw_parts_mut(out_ptr, 32);
+            let out = core::slice::from_raw_parts_mut(out_ptr, 36);
             out[0] = m.base_color[0];
             out[1] = m.base_color[1];
             out[2] = m.base_color[2];
@@ -774,8 +774,12 @@ pub extern "C" fn glb_material_copy_f32(ptr: *const ParsedGlb, idx: u32, out_ptr
             out[27] = m.anisotropy;
             out[28] = m.anisotropy_rotation;
             out[29] = m.transmission;
-            out[30] = 0.0;
-            out[31] = 0.0;
+            out[30] = m.thickness_factor;
+            out[31] = m.attenuation_distance;
+            out[32] = m.attenuation_color[0];
+            out[33] = m.attenuation_color[1];
+            out[34] = m.attenuation_color[2];
+            out[35] = 0.0;
         }
     }
 }

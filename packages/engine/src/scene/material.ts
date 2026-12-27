@@ -1,7 +1,7 @@
 import type { ColorRGB, ColorRGBA } from '../math/types.js';
 import { ALPHA_BLEND, ALPHA_MASK, ALPHA_OPAQUE } from '../wasm/kernel.js';
 
-export const MATERIAL_FLOATS = 36; // 144 bytes = 9 x vec4f (16-byte WGSL aligned)
+export const MATERIAL_FLOATS = 40; // 160 bytes = 10 x vec4f (16-byte WGSL aligned)
 export const MATERIAL_STRIDE_BYTES = MATERIAL_FLOATS * 4;
 export const MAX_MATERIALS = 4096;
 
@@ -71,6 +71,12 @@ export interface PBRMaterialDescriptor {
   anisotropyRotation?: number;
   /** `KHR_materials_transmission` dielectric glass transmission (`0..1`, default `0`). */
   transmission?: number;
+  /** `KHR_materials_volume` solid volume thickness in meters (`>= 0`, `0` = thin-walled). */
+  thicknessFactor?: number;
+  /** `KHR_materials_volume` Beer-Lambert attenuation distance in meters (`Infinity` = none). */
+  attenuationDistance?: number;
+  /** `KHR_materials_volume` linear RGB absorption color at `attenuationDistance` (default `[1, 1, 1]`). */
+  attenuationColor?: ColorRGB;
   normalScale?: number;
   aoStrength?: number;
   /** `'opaque' | 'mask' | 'blend'` or numeric `0 = OPAQUE, 1 = MASK, 2 = BLEND`. */
@@ -102,11 +108,30 @@ export function dielectricF0FromIor(ior: number): number {
   return Math.min(1.0, Math.max(0.0, r * r));
 }
 
+/**
+ * Evaluates exact Khronos `KHR_materials_volume` Beer-Lambert transmittance:
+ * `T(c, d, L) = c^(d / L)` where `d = thicknessFactor` and `L = attenuationDistance`.
+ */
+export function computeBeerLambertAttenuation(
+  attenuationColor: ColorRGB,
+  thickness: number,
+  attenuationDistance: number,
+): ColorRGB {
+  if (!Number.isFinite(thickness) || thickness <= 0 || !Number.isFinite(attenuationDistance) || attenuationDistance <= 0) {
+    return [1, 1, 1];
+  }
+  const depth = Math.min(thickness / attenuationDistance, 24.0);
+  const evalCh = (v: number) => Math.exp(Math.log(Math.min(1, Math.max(1e-4, v))) * depth);
+  return [evalCh(attenuationColor[0]), evalCh(attenuationColor[1]), evalCh(attenuationColor[2])];
+}
+
 export class MaterialTable {
   private readonly buffer = new Float32Array(MAX_MATERIALS * MATERIAL_FLOATS);
   private readonly textureGroups = new Uint32Array(MAX_MATERIALS);
   private readonly alphaModes = new Uint8Array(MAX_MATERIALS);
   private readonly doubleSidedFlags = new Uint8Array(MAX_MATERIALS);
+  private readonly thicknesses = new Float32Array(MAX_MATERIALS);
+  private readonly attenuationDistances = new Float32Array(MAX_MATERIALS);
   private count = 0;
   dirty = true;
 
@@ -235,6 +260,25 @@ export class MaterialTable {
       this.buffer[o + 34] = Math.sin(rot);
       this.buffer[o + 35] = rot;
     }
+    if (desc.attenuationColor) {
+      this.buffer[o + 36] = Math.min(1.0, Math.max(0.0, desc.attenuationColor[0]));
+      this.buffer[o + 37] = Math.min(1.0, Math.max(0.0, desc.attenuationColor[1]));
+      this.buffer[o + 38] = Math.min(1.0, Math.max(0.0, desc.attenuationColor[2]));
+    }
+    if (desc.thicknessFactor !== undefined || desc.attenuationDistance !== undefined) {
+      if (desc.thicknessFactor !== undefined) {
+        this.thicknesses[id] = Number.isFinite(desc.thicknessFactor) ? Math.max(0.0, desc.thicknessFactor) : 0.0;
+      }
+      if (desc.attenuationDistance !== undefined) {
+        this.attenuationDistances[id] =
+          Number.isFinite(desc.attenuationDistance) && desc.attenuationDistance > 0
+            ? desc.attenuationDistance
+            : Infinity;
+      }
+      const d = this.thicknesses[id];
+      const L = this.attenuationDistances[id];
+      this.buffer[o + 39] = d > 0 && Number.isFinite(L) && L > 0 ? d / L : 0.0;
+    }
     if (desc.textureGroupId !== undefined) this.textureGroups[id] = desc.textureGroupId >>> 0;
     this.dirty = true;
   }
@@ -323,6 +367,20 @@ export class MaterialTable {
     return id >= 0 && id < this.count ? this.buffer[id * MATERIAL_FLOATS + 31] : 0.0;
   }
 
+  thicknessOf(id: number): number {
+    return id >= 0 && id < this.count ? this.thicknesses[id] : 0.0;
+  }
+
+  attenuationDistanceOf(id: number): number {
+    return id >= 0 && id < this.count ? this.attenuationDistances[id] : Infinity;
+  }
+
+  attenuationColorOf(id: number): ColorRGB {
+    if (id < 0 || id >= this.count) return [1, 1, 1];
+    const o = id * MATERIAL_FLOATS + 36;
+    return [this.buffer[o], this.buffer[o + 1], this.buffer[o + 2]];
+  }
+
   private write(id: number, desc: PBRMaterialDescriptor): void {
     const o = id * MATERIAL_FLOATS;
     const bc = desc.baseColor ?? [1, 1, 1, 1];
@@ -409,6 +467,23 @@ export class MaterialTable {
     this.buffer[o + 33] = Math.cos(anisoRot);
     this.buffer[o + 34] = Math.sin(anisoRot);
     this.buffer[o + 35] = anisoRot;
+    const ac = desc.attenuationColor ?? [1, 1, 1];
+    const thickness =
+      desc.thicknessFactor !== undefined && Number.isFinite(desc.thicknessFactor)
+        ? Math.max(0.0, desc.thicknessFactor)
+        : 0.0;
+    const attDist =
+      desc.attenuationDistance !== undefined &&
+      Number.isFinite(desc.attenuationDistance) &&
+      desc.attenuationDistance > 0
+        ? desc.attenuationDistance
+        : Infinity;
+    this.buffer[o + 36] = Math.min(1.0, Math.max(0.0, ac[0]));
+    this.buffer[o + 37] = Math.min(1.0, Math.max(0.0, ac[1]));
+    this.buffer[o + 38] = Math.min(1.0, Math.max(0.0, ac[2]));
+    this.buffer[o + 39] = thickness > 0 && Number.isFinite(attDist) && attDist > 0 ? thickness / attDist : 0.0;
+    this.thicknesses[id] = thickness;
+    this.attenuationDistances[id] = attDist;
 
     this.textureGroups[id] = (desc.textureGroupId ?? 0) >>> 0;
     this.alphaModes[id] = alphaMode;

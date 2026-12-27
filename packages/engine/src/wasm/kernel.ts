@@ -242,6 +242,12 @@ export interface ParsedGlbMaterial {
   anisotropyRotation: number;
   /** `KHR_materials_transmission` dielectric glass transmission (`0..1`, default `0`). */
   transmission: number;
+  /** `KHR_materials_volume` solid volume thickness in meters (`>= 0`, `0` = thin-walled). */
+  thicknessFactor: number;
+  /** `KHR_materials_volume` Beer-Lambert attenuation distance in meters (`Infinity` = none). */
+  attenuationDistance: number;
+  /** `KHR_materials_volume` linear RGB absorption tint at `attenuationDistance`. */
+  attenuationColor: ColorRGB;
   alphaMode: number;
   alphaCutoff: number;
   doubleSided: boolean;
@@ -882,11 +888,11 @@ export class WasmWorld {
       const matCount = this.exports.glb_material_count(glbPtr) >>> 0;
       const materials: ParsedGlbMaterial[] = [];
       const f32Out = this.scratchPtr;
-      const i32Out = this.scratchPtr + 128;
+      const i32Out = this.scratchPtr + 160;
       for (let i = 0; i < matCount; i++) {
         this.exports.glb_material_copy_f32(glbPtr, i, f32Out);
         this.exports.glb_material_copy_i32(glbPtr, i, i32Out);
-        const f = this.guard.sliceF32(f32Out, 32);
+        const f = this.guard.sliceF32(f32Out, 36);
         const im = this.guard.i32.subarray(i32Out >>> 2, (i32Out >>> 2) + 8);
         materials.push({
           baseColor: [f[0], f[1], f[2], f[3]],
@@ -910,6 +916,9 @@ export class WasmWorld {
           anisotropy: f[27],
           anisotropyRotation: f[28],
           transmission: f[29],
+          thicknessFactor: f[30],
+          attenuationDistance: f[31] > 0 ? f[31] : Infinity,
+          attenuationColor: [f[32], f[33], f[34]],
           baseColorImage: im[0],
           normalImage: im[1],
           metallicRoughnessImage: im[2],

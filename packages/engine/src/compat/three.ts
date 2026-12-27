@@ -1078,6 +1078,9 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
       anisotropy: this.anisotropy,
       anisotropyRotation: this.anisotropyRotation,
       transmission: this.transmission,
+      thicknessFactor: this.thickness,
+      attenuationDistance: this.attenuationDistance,
+      attenuationColor: [this.attenuationColor.r, this.attenuationColor.g, this.attenuationColor.b] as [number, number, number],
     };
   }
 }
