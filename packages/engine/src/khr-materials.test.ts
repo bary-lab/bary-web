@@ -24,6 +24,7 @@ function buildSyntheticKhrGlb(): Uint8Array {
       'KHR_materials_emissive_strength',
       'KHR_materials_ior',
       'KHR_materials_unlit',
+      'KHR_materials_clearcoat',
     ],
     buffers: [{ byteLength: bin.byteLength }],
     bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: binRaw.byteLength }],
@@ -40,6 +41,7 @@ function buildSyntheticKhrGlb(): Uint8Array {
         extensions: {
           KHR_materials_emissive_strength: { emissiveStrength: 15.0 },
           KHR_materials_ior: { ior: 2.417 },
+          KHR_materials_clearcoat: { clearcoatFactor: 0.85, clearcoatRoughnessFactor: 0.07 },
         },
       },
       {
@@ -123,8 +125,17 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
   });
 
   it('forwards MeshPhysicalMaterial.ior and MeshBasicMaterial unlit in bary/three compat layer', () => {
-    const diamond = new THREE.MeshPhysicalMaterial({ color: 0xffffff, ior: 2.42, roughness: 0.05 });
-    expect(diamond.toBaryDescriptor().ior).toBeCloseTo(2.42, 5);
+    const diamond = new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      ior: 2.42,
+      roughness: 0.05,
+      clearcoat: 0.9,
+      clearcoatRoughness: 0.08,
+    });
+    const dDesc = diamond.toBaryDescriptor();
+    expect(dDesc.ior).toBeCloseTo(2.42, 5);
+    expect(dDesc.clearcoat).toBeCloseTo(0.9, 5);
+    expect(dDesc.clearcoatRoughness).toBeCloseTo(0.08, 5);
 
     const sign = new THREE.MeshBasicMaterial({ color: 0x00ffaa, side: THREE.DoubleSide });
     const signDesc = sign.toBaryDescriptor();
@@ -142,23 +153,29 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
       expect(parsed.materials[0].emissiveStrength).toBeCloseTo(15.0, 4);
       expect(parsed.materials[0].ior).toBeCloseTo(2.417, 4);
       expect(parsed.materials[0].unlit).toBe(false);
+      expect(parsed.materials[0].clearcoat).toBeCloseTo(0.85, 4);
+      expect(parsed.materials[0].clearcoatRoughness).toBeCloseTo(0.07, 4);
 
       expect(parsed.materials[1].emissiveStrength).toBeCloseTo(1.0, 4);
       expect(parsed.materials[1].ior).toBeCloseTo(0.0, 4);
       expect(parsed.materials[1].unlit).toBe(true);
+      expect(parsed.materials[1].clearcoat).toBeCloseTo(0.0, 4);
 
       expect(parsed.materials[2].emissiveStrength).toBeCloseTo(1.0, 4);
       expect(parsed.materials[2].ior).toBeCloseTo(1.5, 4);
       expect(parsed.materials[2].unlit).toBe(false);
+      expect(parsed.materials[2].clearcoat).toBeCloseTo(0.0, 4);
     } finally {
       world.dispose();
     }
   });
 
-  it('embeds dielectricF0FromIor, extParams, and unlit bypass across all WebGPU PBR shaders', () => {
+  it('embeds dielectricF0FromIor, clearcoat BRDF/IBL, extParams, and unlit bypass across all WebGPU PBR shaders', () => {
     for (const src of [PBR_UNTEXTURED_WGSL, PBR_WGSL, PBR_SKINNED_WGSL]) {
       expect(src).toContain('extParams: vec4<f32>');
       expect(src).toContain('fn dielectricF0FromIor(ior: f32) -> f32');
+      expect(src).toContain('fn evaluateClearcoatBRDF');
+      expect(src).toContain('coatAtten');
       expect(src).toContain('mat.extParams.y');
       expect(src).toContain('isUnlit');
     }

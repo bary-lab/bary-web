@@ -2,6 +2,16 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.3] - 2026-12-27
+
+### Added — glTF 2.0 `KHR_materials_clearcoat` Dual-Lobe PBR & Cubemap IBL
+- **Rust glTF Parser & WASM ABI (`crates/bary-core/src/gltf.rs`, `crates/bary-wasm/src/lib.rs`)**:
+  - Parsed `KHR_materials_clearcoat` (`clearcoatFactor` & `clearcoatRoughnessFactor`, clamped `[0, 1]`) and exposed both via `glb_material_copy_f32` (16 floats / exact 64 bytes) with zero extra heap allocations.
+- **WebGPU Dual-Lobe Clearcoat BRDF & PMREM IBL (`packages/engine/src/renderer/shaders.ts`, `scene/{material,gltf}.ts`)**:
+  - Wired `clearcoat` & `clearcoatRoughness` directly into `MaterialGPU.extParams.zw` (zero GPU buffer stride increase!), implemented energy-conserving base-layer coat attenuation (`1 - clearcoat * F_cc`), dedicated GGX clearcoat specular lobe (`evaluateClearcoatBRDF`) for directional & point lights, and secondary cubemap IBL reflection lobe sampled at `ccRough * MAX_IBL_LOD` across HDR & SDR shaders.
+- **`bary/three` Drop-In Layer (`packages/engine/src/compat/three.ts`)**:
+  - Forwarded `MeshPhysicalMaterial.clearcoat` and `MeshPhysicalMaterial.clearcoatRoughness` into `MaterialTable`.
+
 ## [2.4.2] - 2026-12-27
 
 ### Added — glTF 2.0 Material Extensions: `KHR_materials_emissive_strength`, `KHR_materials_ior` & `KHR_materials_unlit`

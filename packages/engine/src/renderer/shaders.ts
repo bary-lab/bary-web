@@ -415,6 +415,31 @@ fn puddleNoise(p: vec2<f32>) -> f32 {
   return clamp((a + b) * 0.45 + 0.52, 0.0, 1.0);
 }
 
+fn evaluateClearcoatBRDF(
+  N: vec3<f32>,
+  V: vec3<f32>,
+  L: vec3<f32>,
+  radiance: vec3<f32>,
+  clearcoat: f32,
+  ccRoughness: f32
+) -> vec3<f32> {
+  if (clearcoat <= 0.001) {
+    return vec3<f32>(0.0);
+  }
+  let NdotL = max(dot(N, L), 0.0);
+  if (NdotL <= 0.0) {
+    return vec3<f32>(0.0);
+  }
+  let H = normalize(V + L);
+  let NdotV = max(dot(N, V), 0.001);
+  let r = clamp(ccRoughness, 0.03, 1.0);
+  let D = distributionGGX(N, H, r);
+  let G = geometrySmith(N, V, L, r);
+  let F = fresnelSchlick(max(dot(H, V), 0.0), vec3<f32>(0.04));
+  let spec = (D * G * F) / max(4.0 * NdotV * NdotL, 1e-5);
+  return spec * clearcoat * radiance * NdotL;
+}
+
 fn shadePBR_HDR(
   worldPos: vec3<f32>,
   N: vec3<f32>,
@@ -426,6 +451,8 @@ fn shadePBR_HDR(
   ao: f32,
   alpha: f32,
   ior: f32,
+  clearcoatIn: f32,
+  ccRoughIn: f32,
   isUnlit: bool,
   softShadows: bool
 ) -> vec4<f32> {
@@ -469,13 +496,18 @@ fn shadePBR_HDR(
   let V = safeNormalize3(scene.cameraPos.xyz - worldPos, vec3<f32>(0.0, 0.0, 1.0));
   let NdotV = max(dot(N, V), 0.001);
   let F0 = mix(vec3<f32>(dielectricF0FromIor(ior)), albedo, metallic);
+  let clearcoat = clamp(clearcoatIn, 0.0, 1.0);
+  let ccRough = clamp(ccRoughIn, 0.03, 1.0);
+  let ccFresnelV = fresnelSchlick(NdotV, vec3<f32>(0.04)).x;
+  let coatAtten = 1.0 - clearcoat * ccFresnelV;
 
   // 1. Directional sun/moon light + normal-biased Soft Vogel Disk or fast PCF shadows
   let Ldir = safeNormalize3(-scene.dirLightDir.xyz, vec3<f32>(0.0, 1.0, 0.0));
   let NdotL = max(dot(N, Ldir), 0.0);
   let shadowCoord = computeNormalBiasedShadowCoord(worldPos, N, Ldir);
   let shadow = select(sampleShadowPCF4(shadowCoord, NdotL), sampleShadowVogel12(shadowCoord, NdotL, fragXY), softShadows);
-  var Lo = evaluateBRDF(N, V, Ldir, scene.dirLightColor.rgb, albedo, metallic, roughness, F0) * shadow;
+  var Lo = (evaluateBRDF(N, V, Ldir, scene.dirLightColor.rgb, albedo, metallic, roughness, F0) * coatAtten
+          + evaluateClearcoatBRDF(N, V, Ldir, scene.dirLightColor.rgb, clearcoat, ccRough)) * shadow;
 
   // 2. Dynamic point lights (up to 32)
   let lightCount = u32(scene.hemiGround.w);
@@ -490,11 +522,12 @@ fn shadePBR_HDR(
       let ratio = clamp(1.0 - dist / maxR, 0.0, 1.0);
       let atten = (ratio * ratio) / (1.0 + distSq * 0.10);
       let rad = pl.colorInt.rgb * (pl.colorInt.w * atten);
-      Lo = Lo + evaluateBRDF(N, V, L, rad, albedo, metallic, roughness, F0);
+      Lo = Lo + evaluateBRDF(N, V, L, rad, albedo, metallic, roughness, F0) * coatAtten
+              + evaluateClearcoatBRDF(N, V, L, rad, clearcoat, ccRough);
     }
   }
 
-  // 3. True Split-Sum PMREM Cubemap IBL
+  // 3. True Split-Sum PMREM Cubemap IBL (+ Khronos KHR_materials_clearcoat coat lobe)
   let F = fresnelSchlickRoughness(NdotV, F0, roughness);
   let kD = (vec3<f32>(1.0) - F) * (1.0 - metallic);
   let irradiance = textureSampleLevel(irradianceCubemap, iblSampler, N, 0.0).rgb;
@@ -505,9 +538,17 @@ fn shadePBR_HDR(
   let brdf = textureSampleLevel(brdfLut, iblSampler, vec2<f32>(NdotV, roughness), 0.0).rg;
   let specularIBL = prefilteredSpec * (F * brdf.x + brdf.y);
 
+  var clearcoatIBL = vec3<f32>(0.0);
+  if (clearcoat > 0.001) {
+    let ccPrefiltered = textureSampleLevel(envCubemap, iblSampler, R, ccRough * MAX_IBL_LOD).rgb;
+    let ccBrdf = textureSampleLevel(brdfLut, iblSampler, vec2<f32>(NdotV, ccRough), 0.0).rg;
+    let ccF = fresnelSchlickRoughness(NdotV, vec3<f32>(0.04), ccRough);
+    clearcoatIBL = ccPrefiltered * (ccF * ccBrdf.x + ccBrdf.y) * clearcoat;
+  }
+
   let iblIntensity = scene.cameraPos.w;
   let hemiFill = mix(scene.hemiGround.rgb, scene.hemiSky.rgb, N.y * 0.5 + 0.5) * (scene.hemiSky.w * 0.28);
-  let ambient = ((kD * (diffuseIBL + hemiFill * albedo) + specularIBL) * iblIntensity) * ao;
+  let ambient = (((kD * (diffuseIBL + hemiFill * albedo) + specularIBL) * coatAtten + clearcoatIBL) * iblIntensity) * ao;
 
   var color = ambient + Lo + emissive;
 
@@ -589,6 +630,8 @@ fn fs_main(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @location
     mat.emissive.w,
     select(1.0, alpha, alphaMode == 2u),
     mat.extParams.x,
+    mat.extParams.z,
+    mat.extParams.w,
     isUnlit,
     false
   );
@@ -616,16 +659,22 @@ fn fs_main_sdr(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @loca
   let N = select(rawN, -rawN, isDoubleSided && !effectiveFront);
 
   let V = safeNormalize3(scene.cameraPos.xyz - in.worldPos, vec3<f32>(0.0, 0.0, 1.0));
+  let NdotV = max(dot(N, V), 0.001);
   let albedo = mat.baseColor.rgb;
   let metallic = clamp(mat.pbrParams.x, 0.0, 1.0);
   let roughness = clamp(mat.pbrParams.y, 0.04, 1.0);
   let F0 = mix(vec3<f32>(dielectricF0FromIor(mat.extParams.x)), albedo, metallic);
+  let clearcoat = clamp(mat.extParams.z, 0.0, 1.0);
+  let ccRough = clamp(mat.extParams.w, 0.03, 1.0);
+  let ccFresnelV = fresnelSchlick(NdotV, vec3<f32>(0.04)).x;
+  let coatAtten = 1.0 - clearcoat * ccFresnelV;
 
   let Ldir = safeNormalize3(-scene.dirLightDir.xyz, vec3<f32>(0.0, 1.0, 0.0));
   let NdotL = max(dot(N, Ldir), 0.0);
   let shadowCoord = computeNormalBiasedShadowCoord(in.worldPos, N, Ldir);
   let shadow = sampleShadowPCF4(shadowCoord, NdotL);
-  var Lo = evaluateBRDF(N, V, Ldir, scene.dirLightColor.rgb, albedo, metallic, roughness, F0) * shadow;
+  var Lo = (evaluateBRDF(N, V, Ldir, scene.dirLightColor.rgb, albedo, metallic, roughness, F0) * coatAtten
+          + evaluateClearcoatBRDF(N, V, Ldir, scene.dirLightColor.rgb, clearcoat, ccRough)) * shadow;
 
   let lightCount = u32(scene.hemiGround.w);
   for (var i = 0u; i < lightCount; i = i + 1u) {
@@ -638,15 +687,18 @@ fn fs_main_sdr(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @loca
       let L = toLight / max(dist, 1e-4);
       let ratio = clamp(1.0 - dist / maxR, 0.0, 1.0);
       let atten = (ratio * ratio) / (1.0 + distSq * 0.08);
-      Lo = Lo + evaluateBRDF(N, V, L, pl.colorInt.rgb * (pl.colorInt.w * atten), albedo, metallic, roughness, F0);
+      let rad = pl.colorInt.rgb * (pl.colorInt.w * atten);
+      Lo = Lo + evaluateBRDF(N, V, L, rad, albedo, metallic, roughness, F0) * coatAtten
+              + evaluateClearcoatBRDF(N, V, L, rad, clearcoat, ccRough);
     }
   }
 
   let R = reflect(-V, N);
   let hemiDiff = mix(scene.hemiGround.rgb, scene.hemiSky.rgb, N.y * 0.5 + 0.5) * scene.hemiSky.w;
   let hemiSpec = mix(scene.hemiGround.rgb * 1.4, scene.skyHorizon.rgb * 1.8, clamp(R.y * 0.5 + 0.5, 0.0, 1.0));
-  let F = fresnelSchlickRoughness(max(dot(N, V), 0.001), F0, roughness);
-  let ambient = ((1.0 - metallic) * albedo * hemiDiff + F * hemiSpec * (1.0 - roughness * 0.72)) * mat.emissive.w;
+  let F = fresnelSchlickRoughness(NdotV, F0, roughness);
+  let ccEnv = select(vec3<f32>(0.0), hemiSpec * (clearcoat * ccFresnelV * (1.0 - ccRough * 0.72)), clearcoat > 0.001);
+  let ambient = (((1.0 - metallic) * albedo * hemiDiff + F * hemiSpec * (1.0 - roughness * 0.72)) * coatAtten + ccEnv) * mat.emissive.w;
 
   return toSdrDisplay(ambient + Lo + emissive, outAlpha);
 }
@@ -728,6 +780,8 @@ fn evalTexturedHDR(in: VertexOut, isFront: bool, softShadows: bool) -> vec4<f32>
     ao,
     select(1.0, alpha, alphaMode == 2u),
     mat.extParams.x,
+    mat.extParams.z,
+    mat.extParams.w,
     isUnlit,
     softShadows
   );

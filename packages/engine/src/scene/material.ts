@@ -47,6 +47,10 @@ export interface PBRMaterialDescriptor {
   ior?: number;
   /** `KHR_materials_unlit` constant-color shading mode (default `false`). */
   unlit?: boolean;
+  /** `KHR_materials_clearcoat` clearcoat layer intensity (`0..1`, default `0`). */
+  clearcoat?: number;
+  /** `KHR_materials_clearcoat` clearcoat roughness (`0..1`, default `0.04`). */
+  clearcoatRoughness?: number;
   normalScale?: number;
   aoStrength?: number;
   /** `'opaque' | 'mask' | 'blend'` or numeric `0 = OPAQUE, 1 = MASK, 2 = BLEND`. */
@@ -149,6 +153,14 @@ export class MaterialTable {
     if (desc.emissiveStrength !== undefined) {
       this.buffer[o + 17] = Number.isFinite(desc.emissiveStrength) ? Math.max(0.0, desc.emissiveStrength) : 1.0;
     }
+    if (desc.clearcoat !== undefined) {
+      this.buffer[o + 18] = Number.isFinite(desc.clearcoat) ? Math.min(1.0, Math.max(0.0, desc.clearcoat)) : 0.0;
+    }
+    if (desc.clearcoatRoughness !== undefined) {
+      this.buffer[o + 19] = Number.isFinite(desc.clearcoatRoughness)
+        ? Math.min(1.0, Math.max(0.03, desc.clearcoatRoughness))
+        : 0.04;
+    }
     if (desc.textureGroupId !== undefined) this.textureGroups[id] = desc.textureGroupId >>> 0;
     this.dirty = true;
   }
@@ -185,6 +197,14 @@ export class MaterialTable {
     return id >= 0 && id < this.count ? ((this.buffer[id * MATERIAL_FLOATS + 6] | 0) & MAT_FLAG_UNLIT) !== 0 : false;
   }
 
+  clearcoatOf(id: number): number {
+    return id >= 0 && id < this.count ? this.buffer[id * MATERIAL_FLOATS + 18] : 0.0;
+  }
+
+  clearcoatRoughnessOf(id: number): number {
+    return id >= 0 && id < this.count ? this.buffer[id * MATERIAL_FLOATS + 19] : 0.04;
+  }
+
   private write(id: number, desc: PBRMaterialDescriptor): void {
     const o = id * MATERIAL_FLOATS;
     const bc = desc.baseColor ?? [1, 1, 1, 1];
@@ -215,8 +235,14 @@ export class MaterialTable {
     this.buffer[o + 15] = alphaMode;
     this.buffer[o + 16] = normalizeIor(desc.ior);
     this.buffer[o + 17] = emissiveStrength;
-    this.buffer[o + 18] = 0.0; // reserved: clearcoat
-    this.buffer[o + 19] = 0.0; // reserved: clearcoatRoughness
+    this.buffer[o + 18] =
+      desc.clearcoat !== undefined && Number.isFinite(desc.clearcoat)
+        ? Math.min(1.0, Math.max(0.0, desc.clearcoat))
+        : 0.0;
+    this.buffer[o + 19] =
+      desc.clearcoatRoughness !== undefined && Number.isFinite(desc.clearcoatRoughness)
+        ? Math.min(1.0, Math.max(0.03, desc.clearcoatRoughness))
+        : 0.04;
 
     this.textureGroups[id] = (desc.textureGroupId ?? 0) >>> 0;
     this.alphaModes[id] = alphaMode;

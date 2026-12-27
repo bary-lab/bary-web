@@ -424,6 +424,8 @@ export async function loadGLBAssetIntoScene(
       emissiveStrength: m.emissiveStrength,
       ior: m.ior,
       unlit: m.unlit,
+      clearcoat: m.clearcoat,
+      clearcoatRoughness: m.clearcoatRoughness,
       aoStrength: m.occlusionStrength,
       alphaMode: m.alphaMode,
       alphaCutoff: m.alphaCutoff,

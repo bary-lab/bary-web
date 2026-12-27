@@ -1031,6 +1031,8 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
     return {
       ...super.toBaryDescriptor(tintColor),
       ior: this.ior,
+      clearcoat: this.clearcoat,
+      clearcoatRoughness: this.clearcoatRoughness,
     };
   }
 }

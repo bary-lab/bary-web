@@ -198,6 +198,10 @@ export interface ParsedGlbMaterial {
   ior: number;
   /** `KHR_materials_unlit` constant-color shading flag (default `false`). */
   unlit: boolean;
+  /** `KHR_materials_clearcoat` clearcoat layer intensity (`0..1`, default `0`). */
+  clearcoat: number;
+  /** `KHR_materials_clearcoat` clearcoat roughness (`0..1`, default `0`). */
+  clearcoatRoughness: number;
   alphaMode: number;
   alphaCutoff: number;
   doubleSided: boolean;
@@ -763,7 +767,7 @@ export class WasmWorld {
       for (let i = 0; i < matCount; i++) {
         this.exports.glb_material_copy_f32(glbPtr, i, f32Out);
         this.exports.glb_material_copy_i32(glbPtr, i, i32Out);
-        const f = this.guard.sliceF32(f32Out, 14);
+        const f = this.guard.sliceF32(f32Out, 16);
         const im = this.guard.i32.subarray(i32Out >>> 2, (i32Out >>> 2) + 8);
         materials.push({
           baseColor: [f[0], f[1], f[2], f[3]],
@@ -775,6 +779,8 @@ export class WasmWorld {
           doubleSided: f[11] > 0.5,
           emissiveStrength: f[12],
           ior: f[13],
+          clearcoat: f[14],
+          clearcoatRoughness: f[15],
           baseColorImage: im[0],
           normalImage: im[1],
           metallicRoughnessImage: im[2],

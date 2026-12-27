@@ -10,7 +10,8 @@
 //! - `KHR_draco_mesh_compression` primitive buffer descriptors (decoded cleanly via Draco WASM)
 //! - Complete PBR Metallic-Roughness materials (`alphaMode`, `alphaCutoff`, `doubleSided`,
 //!   `occlusionTexture` w/ `texCoord` 0/1, `emissiveTexture`, `normalTexture`,
-//!   `KHR_materials_emissive_strength`, `KHR_materials_ior`, `KHR_materials_unlit`)
+//!   `KHR_materials_emissive_strength`, `KHR_materials_ior`, `KHR_materials_unlit`,
+//!   `KHR_materials_clearcoat`)
 //! - Keyframe `animations` (`STEP`, `LINEAR`, `CUBICSPLINE` for T/R/S)
 //! - Skeletal `skins` (`joints` + `inverseBindMatrices`)
 //! - Adversarial zero-panic hardening (checked arithmetic, recursion limit, cyclic node graph detection).
@@ -128,6 +129,10 @@ pub struct ParsedMaterial {
     pub ior: f32,
     /// `KHR_materials_unlit` constant-color shading mode (default `false`).
     pub unlit: bool,
+    /// `KHR_materials_clearcoat` clearcoat layer intensity (`0.0..=1.0`, default `0.0`).
+    pub clearcoat: f32,
+    /// `KHR_materials_clearcoat` clearcoat layer roughness (`0.0..=1.0`, default `0.0`).
+    pub clearcoat_roughness: f32,
     pub alpha_mode: u8,
     pub alpha_cutoff: f32,
     pub double_sided: bool,
@@ -1648,6 +1653,19 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
             let unlit = mat_exts
                 .and_then(|e| e.get("KHR_materials_unlit"))
                 .is_some();
+            let cc_ext = mat_exts.and_then(|e| e.get("KHR_materials_clearcoat"));
+            let clearcoat = cc_ext
+                .and_then(|k| k.get("clearcoatFactor"))
+                .and_then(Json::as_f32)
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(0.0, 1.0))
+                .unwrap_or(0.0);
+            let clearcoat_roughness = cc_ext
+                .and_then(|k| k.get("clearcoatRoughnessFactor"))
+                .and_then(Json::as_f32)
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(0.0, 1.0))
+                .unwrap_or(0.0);
 
             let alpha_mode = match mat.get("alphaMode").and_then(Json::as_str).unwrap_or("OPAQUE") {
                 "MASK" => ALPHA_MASK,
@@ -1687,6 +1705,8 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
                 emissive_strength,
                 ior,
                 unlit,
+                clearcoat,
+                clearcoat_roughness,
                 alpha_mode,
                 alpha_cutoff,
                 double_sided,
@@ -3016,5 +3036,62 @@ mod tests {
         assert!((m2.emissive_strength - 1.0).abs() < 1e-4);
         assert!((m2.ior - 1.5).abs() < 1e-4);
         assert!(!m2.unlit);
+        assert!((m2.clearcoat - 0.0).abs() < 1e-4);
+        assert!((m2.clearcoat_roughness - 0.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn parses_khr_materials_clearcoat() {
+        let pos: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let mut bin = Vec::new();
+        for f in pos {
+            bin.extend_from_slice(&f.to_le_bytes());
+        }
+        let json = format!(
+            r#"{{
+              "asset": {{ "version": "2.0" }},
+              "extensionsUsed": ["KHR_materials_clearcoat"],
+              "buffers": [{{ "byteLength": {} }}],
+              "bufferViews": [{{ "buffer": 0, "byteOffset": 0, "byteLength": {} }}],
+              "accessors": [{{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }}],
+              "materials": [
+                {{
+                  "name": "CarPaintRed",
+                  "pbrMetallicRoughness": {{ "baseColorFactor": [0.7, 0.04, 0.04, 1.0], "metallicFactor": 0.4, "roughnessFactor": 0.35 }},
+                  "extensions": {{
+                    "KHR_materials_clearcoat": {{ "clearcoatFactor": 0.92, "clearcoatRoughnessFactor": 0.06 }}
+                  }}
+                }}
+              ],
+              "meshes": [{{ "primitives": [{{ "attributes": {{ "POSITION": 0 }}, "material": 0 }}] }}],
+              "nodes": [{{ "mesh": 0 }}],
+              "scenes": [{{ "nodes": [0] }}],
+              "scene": 0
+            }}"#,
+            bin.len(),
+            bin.len()
+        );
+        let mut json_bytes = json.into_bytes();
+        while !json_bytes.len().is_multiple_of(4) {
+            json_bytes.push(b' ');
+        }
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+        let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut glb = Vec::with_capacity(total_len);
+        glb.extend_from_slice(&GLB_MAGIC.to_le_bytes());
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(total_len as u32).to_le_bytes());
+        glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&CHUNK_JSON.to_le_bytes());
+        glb.extend_from_slice(&json_bytes);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&CHUNK_BIN.to_le_bytes());
+        glb.extend_from_slice(&bin);
+
+        let parsed = parse_glb(&glb).expect("clearcoat GLB must parse");
+        assert!((parsed.materials[0].clearcoat - 0.92).abs() < 1e-4);
+        assert!((parsed.materials[0].clearcoat_roughness - 0.06).abs() < 1e-4);
     }
 }
