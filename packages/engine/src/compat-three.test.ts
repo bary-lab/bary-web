@@ -466,4 +466,79 @@ describe('bary/three — v2.4.0 Drop-In Three.js Compatibility Layer', () => {
     expect(lastTime).toBeCloseTo(0.0, 5);
     expect(events).toEqual(['loop:Pulse:1', 'finished:Pulse:1']);
   });
+
+  it('converts MeshPhysicalMaterial sheen/specular/attenuation colors sRGB->linear and propagates parented camera world transforms (v2.4.58)', () => {
+    // 1. Mid-gray sRGB 0x808080 (~0.502) converts to ~0.216 linear (NOT raw 0.502!)
+    const phys = new THREE.MeshPhysicalMaterial({
+      color: 0x808080,
+      sheen: 1.0,
+      sheenColor: 0x808080,
+      specularIntensity: 1.0,
+      specularColor: 0x808080,
+      transmission: 0.9,
+      thickness: 0.5,
+      attenuationColor: 0x808080,
+    });
+    const desc = phys.toBaryDescriptor();
+    expect(desc.sheenColor[0]).toBeCloseTo(desc.baseColor[0], 4);
+    expect(desc.specularColor[0]).toBeCloseTo(desc.baseColor[0], 4);
+    expect(desc.attenuationColor[0]).toBeCloseTo(desc.baseColor[0], 4);
+    expect(desc.attenuationColor[0]).toBeLessThan(0.25);
+
+    // 2. Parented camera mounted inside a translated & rotated Group resolves world pose in Raycaster & WebGPURenderer
+    const rig = new THREE.Group();
+    rig.position.set(10, 2, 0);
+    rig.rotation.y = Math.PI / 2; // local -Z rotates toward -X!
+    const cam = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+    cam.position.set(0, 0, 0);
+    rig.add(cam);
+
+    const rc = new THREE.Raycaster();
+    rc.setFromCamera({ x: 0, y: 0 }, cam);
+    expect(rc.ray.origin.x).toBeCloseTo(10, 4);
+    expect(rc.ray.origin.y).toBeCloseTo(2, 4);
+    expect(rc.ray.direction.x).toBeCloseTo(-1, 4);
+    expect(Math.abs(rc.ray.direction.z)).toBeLessThan(1e-3);
+
+    // And renderer syncs world eye/target into engine.scene.camera
+    let syncedEye: [number, number, number] = [0, 0, 0];
+    let syncedTarget: [number, number, number] = [0, 0, 0];
+    const fakeEng = {
+      world: { views: () => ({ positions: new Float32Array(16), rotations: new Float32Array(16), scales: new Float32Array(16) }), markSlotDirty() {} },
+      scene: {
+        camera: {
+          projection: 'perspective',
+          orthoHalfHeight: 5,
+          fov: 45,
+          near: 0.1,
+          far: 100,
+          shiftX: 0,
+          shiftY: 0,
+          aspect: 1,
+          up: [0, 1, 0],
+          setPosition(x: number, y: number, z: number) { syncedEye = [x, y, z]; },
+          lookAt(x: number, y: number, z: number) { syncedTarget = [x, y, z]; },
+        },
+        lights: { clearPointLights() {}, pointLights: [], setDirectionalLight() {}, setHemisphereLight() {} },
+        spawnGroup: () => ({ id: 0, slot: 0, alive: true, setPosition() {}, setRotation() {}, setScale() {} }),
+        spawn: () => ({ id: 1, slot: 1, alive: true, setVisible() {}, setCastShadow() {} }),
+        registerMaterial: () => 0,
+      },
+      renderer: {
+        shadowsEnabled: false, exposure: 1, toneMapping: 'aces', skyHorizon: [0, 0, 0], skyZenith: [0, 0, 0],
+        fogColor: [0, 0, 0], fogDensity: 0, fogHeightFalloff: 0, fogBaseHeight: 0, fogAnisotropy: 0,
+        backgroundBlurriness: 0, backgroundIntensity: 1, backgroundRotation: 0, iblIntensity: 1,
+      },
+      render() {},
+      stats: { drawCalls: 0, frameCount: 1 },
+    };
+    const renderer = new THREE.WebGLRenderer({ canvas: { width: 640, height: 480 } as unknown as HTMLCanvasElement });
+    (renderer as unknown as { engine: typeof fakeEng }).engine = fakeEng;
+    const scene = new THREE.Scene();
+    scene.add(rig);
+    renderer.render(scene, cam);
+    expect(syncedEye[0]).toBeCloseTo(10, 4);
+    expect(syncedEye[1]).toBeCloseTo(2, 4);
+    expect(syncedTarget[0]).toBeCloseTo(9, 4);
+  });
 });

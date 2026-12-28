@@ -1124,17 +1124,20 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
 
   override toBaryDescriptor(tintColor?: Color) {
     const s = this.sheen;
+    const sc = this.sheenColor.toLinearTuple();
+    const sp = this.specularColor.toLinearTuple();
+    const ac = this.attenuationColor.toLinearTuple();
     return {
       ...super.toBaryDescriptor(tintColor),
       ior: this.ior,
       clearcoat: this.clearcoat,
       clearcoatRoughness: this.clearcoatRoughness,
       sheenColor: s > 0
-        ? ([this.sheenColor.r * s, this.sheenColor.g * s, this.sheenColor.b * s] as [number, number, number])
+        ? ([sc[0] * s, sc[1] * s, sc[2] * s] as [number, number, number])
         : ([0, 0, 0] as [number, number, number]),
       sheenRoughness: this.sheenRoughness,
       specularFactor: this.specularIntensity,
-      specularColor: [this.specularColor.r, this.specularColor.g, this.specularColor.b] as [number, number, number],
+      specularColor: sp,
       iridescence: this.iridescence,
       iridescenceIor: this.iridescenceIOR,
       iridescenceThickness: this.iridescenceThicknessRange[1],
@@ -1143,7 +1146,7 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
       transmission: this.transmission,
       thicknessFactor: this.thickness,
       attenuationDistance: this.attenuationDistance,
-      attenuationColor: [this.attenuationColor.r, this.attenuationColor.g, this.attenuationColor.b] as [number, number, number],
+      attenuationColor: ac,
       dispersion: this.dispersion,
     };
   }
@@ -1637,6 +1640,9 @@ export class PerspectiveCamera extends Object3D {
   /** @internal */
   readonly _target = new Vector3(0, 0, 0);
 
+  /** @internal */
+  _hasExplicitLookAt = false;
+
   constructor(fov = 50, aspect = 1, near = 0.1, far = 2000) {
     super();
     this.fov = fov;
@@ -1646,6 +1652,7 @@ export class PerspectiveCamera extends Object3D {
   }
 
   lookAt(x: number | Vector3, y = 0, z = 0): void {
+    this._hasExplicitLookAt = true;
     if (x instanceof Vector3) {
       this._target.copy(x);
     } else {
@@ -1720,6 +1727,8 @@ export class OrthographicCamera extends Object3D {
   readonly up = new Vector3(0, 1, 0);
   /** @internal */
   readonly _target = new Vector3(0, 0, 0);
+  /** @internal */
+  _hasExplicitLookAt = false;
 
   constructor(left = -1, right = 1, top = 1, bottom = -1, near = 0.1, far = 2000) {
     super();
@@ -1732,6 +1741,7 @@ export class OrthographicCamera extends Object3D {
   }
 
   lookAt(x: number | Vector3, y = 0, z = 0): void {
+    this._hasExplicitLookAt = true;
     if (x instanceof Vector3) {
       this._target.copy(x);
     } else {
@@ -1797,6 +1807,36 @@ export interface RaycasterIntersection {
   instanceId?: number;
 }
 
+function resolveCameraWorldPose(
+  camera: PerspectiveCamera | OrthographicCamera,
+): { eye: Vec3Tuple; target: Vec3Tuple; up: Vec3Tuple } {
+  if (!camera.parent) {
+    return {
+      eye: [camera.position.x, camera.position.y, camera.position.z],
+      target: [camera._target.x, camera._target.y, camera._target.z],
+      up: [camera.up.x, camera.up.y, camera.up.z],
+    };
+  }
+  camera.updateWorldMatrix(true, false);
+  const e = camera.matrixWorld.elements;
+  const eye: Vec3Tuple = [e[12], e[13], e[14]];
+  const up = normalize3(e[4], e[5], e[6]);
+  if (camera._hasExplicitLookAt) {
+    return {
+      eye,
+      target: [camera._target.x, camera._target.y, camera._target.z],
+      up: [camera.up.x, camera.up.y, camera.up.z],
+    };
+  }
+  // Default camera view direction is local -Z transformed into world space
+  const fwd = normalize3(-e[8], -e[9], -e[10]);
+  return {
+    eye,
+    target: [eye[0] + fwd[0], eye[1] + fwd[1], eye[2] + fwd[2]],
+    up,
+  };
+}
+
 /**
  * Exact Ray-vs-OBB (transformed local-space AABB slab) raycaster compatible with `THREE.Raycaster`.
  * Works both headless (Node/Vitest) and alongside live `BaryEngine` WebGPU scenes, supporting
@@ -1828,9 +1868,7 @@ export class Raycaster {
     const vp = new Float32Array(16);
     const invVP = new Float32Array(16);
 
-    const eye: Vec3Tuple = [camera.position.x, camera.position.y, camera.position.z];
-    const target: Vec3Tuple = [camera._target.x, camera._target.y, camera._target.z];
-    const up: Vec3Tuple = [camera.up.x, camera.up.y, camera.up.z];
+    const { eye, target, up } = resolveCameraWorldPose(camera);
 
     mat4LookAtRH(view, eye, target, up);
     const isOrtho = camera instanceof OrthographicCamera;
@@ -2130,8 +2168,14 @@ export class WebGPURenderer {
     fCam.shiftX = camera.shiftX;
     fCam.shiftY = camera.shiftY;
     fCam.aspect = this.domElement.width / Math.max(1, this.domElement.height);
-    fCam.setPosition(camera.position.x, camera.position.y, camera.position.z);
-    fCam.lookAt(camera._target.x, camera._target.y, camera._target.z);
+    const camPose = resolveCameraWorldPose(camera);
+    fCam.setPosition(camPose.eye[0], camPose.eye[1], camPose.eye[2]);
+    fCam.lookAt(camPose.target[0], camPose.target[1], camPose.target[2]);
+    if (fCam.up) {
+      fCam.up[0] = camPose.up[0];
+      fCam.up[1] = camPose.up[1];
+      fCam.up[2] = camPose.up[2];
+    }
 
     // 3. Register newly added objects & sync lights (supports 10,000+ OOP Meshes & InstancedMesh!)
     eng.scene.lights.clearPointLights();

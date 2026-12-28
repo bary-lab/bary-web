@@ -2,6 +2,14 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.58] - 2026-12-28
+
+### Fixed — `MeshPhysicalMaterial` sRGB→Linear Color-Space Parity & Parented Camera World-Pose Propagation (`0 B` WASM Growth)
+- **Fixed Washed-Out Gamma-Encoded Optical Colors (`packages/engine/src/compat/three.ts`)**:
+  - Converted `MeshPhysicalMaterial.{sheenColor, specularColor, attenuationColor}` through `.toLinearTuple()` inside `toBaryDescriptor()` (matching `baseColor`, `emissive`, and lights), eliminating ~2.2× sRGB washout on Beer-Lambert glass absorption, Charlie velvet sheen, and `KHR_materials_specular` tints.
+- **Fixed Parented Camera World-Transform Propagation (`packages/engine/src/compat/three.ts`, `compat-three.test.ts`)**:
+  - Added `resolveCameraWorldPose()` used by both `WebGPURenderer.render()` and `Raycaster.setFromCamera()` so cameras mounted inside translated/rotated `Group` rigs render and raycast from their true world eye/forward/up pose while honoring explicit world-space `camera.lookAt()` calls (**0 B WASM growth**).
+
 ## [2.4.57] - 2026-12-28
 
 ### Added — `bary/three` `AnimationAction` `LoopOnce`/`LoopRepeat`/`LoopPingPong`, `clampWhenFinished` & `AnimationMixer` Events (`0 B` WASM Growth)
