@@ -70,6 +70,8 @@ export interface IRSceneLike {
     skyHorizon?: ColorRGB;
     skyZenith?: ColorRGB;
     toneMapping?: ToneMappingMode;
+    fogColor?: ColorRGB;
+    fogDensity?: number;
   };
   readonly physics?: {
     addBody(
@@ -325,6 +327,14 @@ export function importSceneIR(
     if (snapshot.environment.toneMapping) {
       scene.renderer.toneMapping = snapshot.environment.toneMapping;
     }
+    if (snapshot.environment.fogColor) {
+      scene.renderer.fogColor = [...snapshot.environment.fogColor] as ColorRGB;
+    }
+    if (snapshot.environment.fogDensity !== undefined) {
+      scene.renderer.fogDensity = Math.max(0, snapshot.environment.fogDensity);
+    } else if ('fogDensity' in scene.renderer) {
+      scene.renderer.fogDensity = 0;
+    }
   }
 
   // 2. Active Camera
@@ -535,12 +545,44 @@ export function exportSceneIR(
       };
 
   const liveToneMapping = scene.renderer?.toneMapping;
+  const liveFogDensity = scene.renderer?.fogDensity;
+  const liveFogColor = scene.renderer?.fogColor;
+  const fogPatch: Partial<Pick<IREnvironment, 'fogColor' | 'fogDensity'>> =
+    liveFogDensity !== undefined
+      ? liveFogDensity > 0
+        ? {
+            fogDensity: roundClean(liveFogDensity),
+            ...(liveFogColor
+              ? {
+                  fogColor: [
+                    roundClean(liveFogColor[0]),
+                    roundClean(liveFogColor[1]),
+                    roundClean(liveFogColor[2]),
+                  ] as ColorRGB,
+                }
+              : {}),
+          }
+        : {}
+      : {};
   const environment: IREnvironment = binding
     ? {
         ...binding.sourceIR.environment,
         ambientIntensity: roundClean(scene.lights.hemisphere.intensity),
         exposure: roundClean(scene.renderer?.exposure ?? binding.sourceIR.environment.exposure),
         ...(liveToneMapping ? { toneMapping: liveToneMapping } : {}),
+        ...(liveFogDensity !== undefined
+          ? {
+              fogDensity: liveFogDensity > 0 ? roundClean(liveFogDensity) : undefined,
+              fogColor:
+                liveFogDensity > 0 && liveFogColor
+                  ? ([
+                      roundClean(liveFogColor[0]),
+                      roundClean(liveFogColor[1]),
+                      roundClean(liveFogColor[2]),
+                    ] as ColorRGB)
+                  : undefined,
+            }
+          : {}),
       }
     : {
         background: scene.renderer?.skyHorizon
@@ -553,7 +595,10 @@ export function exportSceneIR(
         ambientIntensity: roundClean(scene.lights.hemisphere.intensity),
         exposure: roundClean(scene.renderer?.exposure ?? 1.0),
         ...(liveToneMapping ? { toneMapping: liveToneMapping } : {}),
+        ...fogPatch,
       };
+  if (environment.fogDensity === undefined) delete environment.fogDensity;
+  if (environment.fogColor === undefined) delete environment.fogColor;
 
   // Cameras
   const liveCamState: Omit<IRCamera, 'id' | 'name' | 'active'> = {

@@ -63,6 +63,8 @@ export interface IREnvironment {
   exposure: number;
   hdriPreset?: IRHdriPreset;
   toneMapping?: IRToneMapping;
+  fogColor?: ColorRGB;
+  fogDensity?: number;
 }
 
 export type IRCameraProjection = 'perspective' | 'orthographic';
@@ -449,6 +451,17 @@ export function validateSceneIR(input: unknown): IRParseResult {
           severity: 'error',
         });
       }
+    }
+    if (env.fogColor !== undefined) {
+      checkTuple(env.fogColor, 3, '$.environment.fogColor', errors);
+    }
+    if (env.fogDensity !== undefined && (!isFiniteNumber(env.fogDensity) || env.fogDensity < 0)) {
+      errors.push({
+        path: '$.environment.fogDensity',
+        code: 'INVALID_FOG_DENSITY',
+        message: 'environment.fogDensity must be a finite number >= 0.',
+        severity: 'error',
+      });
     }
   }
 

@@ -2,6 +2,18 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.45] - 2026-12-28
+
+### Added — Official 45th-Patch Release: `BarySceneIR v1` Atmospheric Fog Parity (`v2.4.41 → v2.4.45` Milestone)
+- **`BarySceneIR v1` Atmospheric Fog Interop (`packages/engine/src/ir/{schema,bridge}.ts`, `ir-fog.test.ts`)**:
+  - Added validated optional `fogColor?: ColorRGB` and `fogDensity?: number` (`INVALID_FOG_DENSITY` guard) to `IREnvironment` with lossless bidirectional `importSceneIR` / `exportSceneIR` sync into `scene.renderer.{fogColor, fogDensity}` (**0 B WASM growth**, 1:1 cross-repo parity with `bary v2.5.45`).
+- **Cumulative `v2.4.41 → v2.4.45` Official Release Highlights**:
+  - **Projection-Agnostic Screen-Space Contact Shadows (`v2.4.41`)**: 8-step IGN-jittered world-space depth raymarch inside the existing `atmosTex` pass (`0` extra textures/VRAM, works identically under perspective & orthographic CAD cameras).
+  - **Generalized Binary-Refined SSR (`v2.4.42`)**: Silhouette-safe normal reconstruction, viewer-oriented reflections, IGN dithering, projection-agnostic world-space thickness, 4-step binary search refinement, and `ssrSurfaceMode` (`wet-asphalt` | `studio-floor` | `all-surfaces`).
+  - **`GLBInstance` Hierarchy Ergonomics & `OrbitControls.flyTo()` (`v2.4.43`)**: Tight Arvo world-bounds (`computeWorldBounds()`), `setVisible`, `setCastShadow`, `setMaterialOverride`/`restoreMaterials`, plus shortest-arc cubic camera `flyTo()` with instant user-input cancellation.
+  - **Orthographic `SKY_WGSL` Parallel Rays, `bary/three` `Fog`/`FogExp2` & Live Flag Sync (`v2.4.44`)**: Eliminated perspective sky warping in ortho views, added `THREE.Fog`/`FogExp2` + `Scene` environment controls, and fixed live post-spawn `mesh.visible`/`castShadow` dirty syncing.
+  - **End-to-End `BarySceneIR v1` Atmospheric Fog Parity (`v2.4.45`)**: Verified across `127/127` Vitest tests (`34/34` files), `49/49` Rust tests, `< 40 KB` zero-CDN HTML, and **`83.38 KB` gzip WASM** (`<= 85.00 KB` budget)!
+
 ## [2.4.44] - 2026-12-28
 
 ### Added & Fixed — Orthographic `SKY_WGSL` Parallel Ray Fix, `bary/three` `Fog`/`FogExp2` & Live `visible`/`castShadow` Runtime Sync
