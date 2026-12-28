@@ -77,6 +77,8 @@ export interface PBRMaterialDescriptor {
   attenuationDistance?: number;
   /** `KHR_materials_volume` linear RGB absorption color at `attenuationDistance` (default `[1, 1, 1]`). */
   attenuationColor?: ColorRGB;
+  /** `KHR_materials_dispersion` chromatic glass dispersion (`20 / Abbe`, default `0`). */
+  dispersion?: number;
   normalScale?: number;
   aoStrength?: number;
   /** `'opaque' | 'mask' | 'blend'` or numeric `0 = OPAQUE, 1 = MASK, 2 = BLEND`. */
@@ -125,6 +127,17 @@ export function computeBeerLambertAttenuation(
   return [evalCh(attenuationColor[0]), evalCh(attenuationColor[1]), evalCh(attenuationColor[2])];
 }
 
+/**
+ * Computes Khronos `KHR_materials_dispersion` RGB refractive indices `(iorR, iorG, iorB)`
+ * from base `ior` and `dispersion = 20 / AbbeNumber` (`halfSpread = (ior - 1) * 0.025 * dispersion`).
+ */
+export function computeDispersionIors(ior: number, dispersion: number): [number, number, number] {
+  const baseIor = Math.max(1.01, Number.isFinite(ior) ? ior : 1.5);
+  const disp = Number.isFinite(dispersion) && dispersion > 0 ? Math.min(dispersion, 20.0) : 0.0;
+  const halfSpread = (baseIor - 1.0) * 0.025 * disp;
+  return [Math.max(1.01, baseIor - halfSpread), baseIor, baseIor + halfSpread];
+}
+
 export class MaterialTable {
   private readonly buffer = new Float32Array(MAX_MATERIALS * MATERIAL_FLOATS);
   private readonly textureGroups = new Uint32Array(MAX_MATERIALS);
@@ -132,6 +145,7 @@ export class MaterialTable {
   private readonly doubleSidedFlags = new Uint8Array(MAX_MATERIALS);
   private readonly thicknesses = new Float32Array(MAX_MATERIALS);
   private readonly attenuationDistances = new Float32Array(MAX_MATERIALS);
+  private readonly anisotropyRotations = new Float32Array(MAX_MATERIALS);
   private count = 0;
   dirty = true;
 
@@ -258,7 +272,12 @@ export class MaterialTable {
       const rot = Number.isFinite(desc.anisotropyRotation) ? desc.anisotropyRotation : 0.0;
       this.buffer[o + 33] = Math.cos(rot);
       this.buffer[o + 34] = Math.sin(rot);
-      this.buffer[o + 35] = rot;
+      this.anisotropyRotations[id] = rot;
+    }
+    if (desc.dispersion !== undefined) {
+      this.buffer[o + 35] = Number.isFinite(desc.dispersion)
+        ? Math.min(20.0, Math.max(0.0, desc.dispersion))
+        : 0.0;
     }
     if (desc.attenuationColor) {
       this.buffer[o + 36] = Math.min(1.0, Math.max(0.0, desc.attenuationColor[0]));
@@ -360,6 +379,10 @@ export class MaterialTable {
   }
 
   anisotropyRotationOf(id: number): number {
+    return id >= 0 && id < this.count ? this.anisotropyRotations[id] : 0.0;
+  }
+
+  dispersionOf(id: number): number {
     return id >= 0 && id < this.count ? this.buffer[id * MATERIAL_FLOATS + 35] : 0.0;
   }
 
@@ -466,7 +489,11 @@ export class MaterialTable {
         : 0.0;
     this.buffer[o + 33] = Math.cos(anisoRot);
     this.buffer[o + 34] = Math.sin(anisoRot);
-    this.buffer[o + 35] = anisoRot;
+    this.buffer[o + 35] =
+      desc.dispersion !== undefined && Number.isFinite(desc.dispersion)
+        ? Math.min(20.0, Math.max(0.0, desc.dispersion))
+        : 0.0;
+    this.anisotropyRotations[id] = anisoRot;
     const ac = desc.attenuationColor ?? [1, 1, 1];
     const thickness =
       desc.thicknessFactor !== undefined && Number.isFinite(desc.thicknessFactor)

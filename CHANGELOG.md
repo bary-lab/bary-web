@@ -2,6 +2,16 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.21] - 2026-12-28
+
+### Added — glTF 2.0 `KHR_materials_dispersion` (Chromatic Glass Dispersion) — 11/11 Khronos PBR Next Extensions!
+- **Rust WASM Parser & Zero-Growth Packing (`crates/bary-core/src/gltf.rs`, `crates/bary-wasm/src/lib.rs`, `scene/material.ts`, `wasm/kernel.ts`)**:
+  - Parsed `KHR_materials_dispersion.dispersion` (`20 / AbbeNumber`, clamped `0..20`) in the Rust WASM GLB kernel using the reserved `out[35]` ABI slot and packed it directly into `MaterialGPU::anisotropyParams.w` (**0 B GPU struct growth** — stays `160 B = 10 × vec4<f32>`, while CPU-side `anisotropyRotations` preserves exact `anisotropyRotationOf()`).
+  - Exported `computeDispersionIors(ior, dispersion)` and added `MaterialTable.dispersionOf(id)`.
+- **3-Channel Chromatic Refraction Shaders, `BarySceneIR v1` & `bary/three` (`renderer/shaders.ts`, `scene/gltf.ts`, `ir/{schema,bridge}.ts`, `compat/three.ts`)**:
+  - Added physical Fraunhofer RGB IOR dispersion (`halfSpread = (ior - 1) * 0.025 * dispersion`, per-channel Snell `refract` with TIR fallback and strictly achromatic reflection) across all 3 WebGPU PBR shaders (both Cinema HDR PMREM and Direct-SDR fast-path, zero extra texture samples when `dispersion == 0`).
+  - Wired `IRMaterial.dispersion` lossless round-trip in `BarySceneIR v1` and `MeshPhysicalMaterial.dispersion` in `bary/three` — achieving **11/11 Khronos PBR Next extensions**!
+
 ## [2.4.20] - 2026-12-28
 
 ### Added — Official 20th-Patch Release: Full 10/10 Khronos PBR `BarySceneIR v1` + Standalone HTML Beer-Lambert Parity (`v2.4.16 → v2.4.20` Milestone)

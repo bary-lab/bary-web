@@ -779,7 +779,7 @@ pub extern "C" fn glb_material_copy_f32(ptr: *const ParsedGlb, idx: u32, out_ptr
             out[32] = m.attenuation_color[0];
             out[33] = m.attenuation_color[1];
             out[34] = m.attenuation_color[2];
-            out[35] = 0.0;
+            out[35] = m.dispersion;
         }
     }
 }

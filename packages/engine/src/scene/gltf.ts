@@ -606,6 +606,7 @@ export async function loadGLBAssetIntoScene(
       thicknessFactor: m.thicknessFactor,
       attenuationDistance: m.attenuationDistance,
       attenuationColor: m.attenuationColor,
+      dispersion: m.dispersion,
       aoStrength: m.occlusionStrength,
       alphaMode: m.alphaMode,
       alphaCutoff: m.alphaCutoff,

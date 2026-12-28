@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.20';
+export const BARY_VERSION = '2.4.21';
 
 export {
   createEngine,
@@ -56,6 +56,7 @@ export {
   normalizeIor,
   dielectricF0FromIor,
   computeBeerLambertAttenuation,
+  computeDispersionIors,
   type AlphaModeName,
   type AlphaModeInput,
   type PBRMaterialDescriptor,

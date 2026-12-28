@@ -4,6 +4,7 @@ import {
   MATERIAL_FLOATS,
   MaterialTable,
   computeBeerLambertAttenuation,
+  computeDispersionIors,
   dielectricF0FromIor,
   normalizeIor,
 } from './scene/material.js';
@@ -32,6 +33,7 @@ function buildSyntheticKhrGlb(): Uint8Array {
       'KHR_materials_anisotropy',
       'KHR_materials_transmission',
       'KHR_materials_volume',
+      'KHR_materials_dispersion',
     ],
     buffers: [{ byteLength: bin.byteLength }],
     bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: binRaw.byteLength }],
@@ -68,6 +70,9 @@ function buildSyntheticKhrGlb(): Uint8Array {
             thicknessFactor: 1.4,
             attenuationDistance: 0.7,
             attenuationColor: [0.2, 0.85, 0.5],
+          },
+          KHR_materials_dispersion: {
+            dispersion: 0.45,
           },
         },
       },
@@ -162,6 +167,7 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
       thicknessFactor: 1.5,
       attenuationDistance: 0.75,
       attenuationColor: [0.15, 0.82, 0.45],
+      dispersion: 0.52,
     });
     expect(table.iorOf(id)).toBe(0.0);
     expect(table.emissiveStrengthOf(id)).toBeCloseTo(2.0, 5);
@@ -180,7 +186,17 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
     expect(table.thicknessOf(id)).toBeCloseTo(1.5, 5);
     expect(table.attenuationDistanceOf(id)).toBeCloseTo(0.75, 5);
     expect(table.attenuationColorOf(id)[1]).toBeCloseTo(0.82, 5);
+    expect(table.dispersionOf(id)).toBeCloseTo(0.52, 5);
+    expect(table.dataView()[id * MATERIAL_FLOATS + 35]).toBeCloseTo(0.52, 5); // dispersion in anisotropyParams.w
     expect(table.dataView()[id * MATERIAL_FLOATS + 39]).toBeCloseTo(2.0, 5); // opticalDepth = 1.5 / 0.75
+
+    // Verify exact Khronos KHR_materials_dispersion RGB IOR spread (iorR < iorG < iorB)
+    const [iorR, iorG, iorB] = computeDispersionIors(2.417, 0.45);
+    expect(iorG).toBeCloseTo(2.417, 5);
+    expect(iorR).toBeLessThan(iorG);
+    expect(iorB).toBeGreaterThan(iorG);
+    expect(iorB - iorG).toBeCloseTo(iorG - iorR, 5);
+    expect(computeDispersionIors(1.5, 0)).toEqual([1.5, 1.5, 1.5]);
 
     // Verify exact Khronos Beer-Lambert law T = c^(thickness / attenuationDistance)
     const beer = computeBeerLambertAttenuation([0.25, 0.5, 1.0], 1.5, 0.75);
@@ -211,6 +227,7 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
       thickness: 1.2,
       attenuationDistance: 0.6,
       attenuationColor: 0x33dd77,
+      dispersion: 0.48,
     });
     const dDesc = diamond.toBaryDescriptor();
     expect(dDesc.ior).toBeCloseTo(2.42, 5);
@@ -228,6 +245,7 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
     expect(dDesc.thicknessFactor).toBeCloseTo(1.2, 5);
     expect(dDesc.attenuationDistance).toBeCloseTo(0.6, 5);
     expect(dDesc.attenuationColor[1]).toBeGreaterThan(0.7);
+    expect(dDesc.dispersion).toBeCloseTo(0.48, 5);
 
     const sign = new THREE.MeshBasicMaterial({ color: 0x00ffaa, side: THREE.DoubleSide });
     const signDesc = sign.toBaryDescriptor();
@@ -266,6 +284,7 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
       expect(parsed.materials[0].attenuationColor[0]).toBeCloseTo(0.2, 4);
       expect(parsed.materials[0].attenuationColor[1]).toBeCloseTo(0.85, 4);
       expect(parsed.materials[0].attenuationColor[2]).toBeCloseTo(0.5, 4);
+      expect(parsed.materials[0].dispersion).toBeCloseTo(0.45, 4);
 
       expect(parsed.materials[1].emissiveStrength).toBeCloseTo(1.0, 4);
       expect(parsed.materials[1].ior).toBeCloseTo(0.0, 4);
@@ -296,7 +315,8 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
       expect(src).toContain('fn distributionGGXAniso(');
       expect(src).toContain('fn visibilityGGXAniso(');
       expect(src).toContain('fn anisoBentReflect(');
-      expect(src).toContain('let refractDir = refract(-V, N, eta);');
+      expect(src).toContain('let refractDir = refract(-V, N, 1.0 / baseIor);');
+      expect(src).toContain('let halfSpread = (baseIor - 1.0) * 0.025 * disp;');
       expect(src).toContain('fn evalIridSensitivity(');
       expect(src).toContain('fn evalIridescence(');
       expect(src).toContain('fn fresnelSchlickF90(');

@@ -96,6 +96,7 @@ export interface IRMaterial {
   thicknessFactor?: number;
   attenuationDistance?: number;
   attenuationColor?: ColorRGB;
+  dispersion?: number;
   alphaMode?: IRAlphaMode;
   alphaCutoff?: number;
   doubleSided?: boolean;
@@ -593,6 +594,9 @@ export function validateSceneIR(input: unknown): IRParseResult {
         errors.push({ path: `${base}.attenuationDistance`, code: 'INVALID_ATTENUATION_DISTANCE', message: 'Material attenuationDistance must be > 0.', severity: 'error' });
       }
       if (mat.attenuationColor !== undefined) checkTuple(mat.attenuationColor, 3, `${base}.attenuationColor`, errors);
+      if (mat.dispersion !== undefined && (!isFiniteNumber(mat.dispersion) || mat.dispersion < 0 || mat.dispersion > 20)) {
+        errors.push({ path: `${base}.dispersion`, code: 'INVALID_DISPERSION', message: 'Material dispersion must be in [0, 20].', severity: 'error' });
+      }
       if (mat.alphaMode !== undefined && (typeof mat.alphaMode !== 'string' || !VALID_ALPHA_MODES.has(mat.alphaMode))) {
         errors.push({ path: `${base}.alphaMode`, code: 'INVALID_ALPHA_MODE', message: 'alphaMode must be opaque|mask|blend.', severity: 'error' });
       }

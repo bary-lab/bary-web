@@ -264,6 +264,7 @@ function materialToDescriptor(mat: IRMaterial): PBRMaterialDescriptor {
     thicknessFactor: mat.thicknessFactor,
     attenuationDistance: mat.attenuationDistance,
     attenuationColor: mat.attenuationColor ? ([...mat.attenuationColor] as ColorRGB) : undefined,
+    dispersion: mat.dispersion,
     alphaMode: alphaModeToNumber(mat.alphaMode),
     alphaCutoff: mat.alphaCutoff ?? 0.5,
     doubleSided: mat.doubleSided ?? false,
@@ -651,6 +652,7 @@ export function exportSceneIR(
       const attDist = scene.materials.attenuationDistanceOf(numericId);
       const attCol = scene.materials.attenuationColorOf(numericId);
       const hasAttCol = attCol[0] < 0.999 || attCol[1] < 0.999 || attCol[2] < 0.999;
+      const disp = roundClean(scene.materials.dispersionOf(numericId));
       return {
         ...orig,
         baseColor: [
@@ -695,6 +697,7 @@ export function exportSceneIR(
         ...(thick > 0 ? { thicknessFactor: thick } : {}),
         ...(Number.isFinite(attDist) && attDist > 0 ? { attenuationDistance: roundClean(attDist) } : {}),
         ...(hasAttCol ? { attenuationColor: [roundClean(attCol[0]), roundClean(attCol[1]), roundClean(attCol[2])] as ColorRGB } : {}),
+        ...(disp > 0 ? { dispersion: disp } : {}),
         alphaCutoff: roundClean(matData[o + 12]),
         alphaMode: numberToAlphaMode(scene.materials.alphaModeOf(numericId)),
         doubleSided: scene.materials.isDoubleSided(numericId),
@@ -716,6 +719,7 @@ export function exportSceneIR(
       const attDist = scene.materials.attenuationDistanceOf(i);
       const attCol = scene.materials.attenuationColorOf(i);
       const hasAttCol = attCol[0] < 0.999 || attCol[1] < 0.999 || attCol[2] < 0.999;
+      const disp = roundClean(scene.materials.dispersionOf(i));
       materials.push({
         id: `mat_${i}`,
         name: i === 0 ? 'DefaultMaterial' : `Material_${i}`,
@@ -757,6 +761,7 @@ export function exportSceneIR(
         ...(thick > 0 ? { thicknessFactor: thick } : {}),
         ...(Number.isFinite(attDist) && attDist > 0 ? { attenuationDistance: roundClean(attDist) } : {}),
         ...(hasAttCol ? { attenuationColor: [roundClean(attCol[0]), roundClean(attCol[1]), roundClean(attCol[2])] as ColorRGB } : {}),
+        ...(disp > 0 ? { dispersion: disp } : {}),
         alphaMode: numberToAlphaMode(scene.materials.alphaModeOf(i)),
         alphaCutoff: roundClean(matData[o + 12]),
         doubleSided: scene.materials.isDoubleSided(i),

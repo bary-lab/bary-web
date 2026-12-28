@@ -258,7 +258,7 @@ struct MaterialGPU {
   sheenParams: vec4<f32>,    // rgb: linear sheenColor (KHR_materials_sheen), w: sheenRoughness
   specularParams: vec4<f32>, // rgb: linear specularColor (KHR_materials_specular), w: specularFactor
   iridescenceParams: vec4<f32>, // x: iridescenceFactor, y: iridescenceIor, z: thicknessNm, w: transmission (KHR_materials_transmission)
-  anisotropyParams: vec4<f32>, // x: strength (0..1), y: cos(rot), z: sin(rot), w: rotRad
+  anisotropyParams: vec4<f32>, // x: strength (0..1), y: cos(rot), z: sin(rot), w: dispersion (KHR_materials_dispersion, 20/Abbe)
   volumeParams: vec4<f32>, // rgb: linear attenuationColor (KHR_materials_volume), w: opticalDepth (thickness/attenuationDistance, 0=thin)
 };
 
@@ -674,7 +674,7 @@ fn shadePBR_HDR(
   specFactorIn: f32,
   iridParamsIn: vec3<f32>,
   transmissionIn: f32,
-  anisoParamsIn: vec3<f32>,
+  anisoParamsIn: vec4<f32>,
   volumeParamsIn: vec4<f32>,
   isUnlit: bool,
   softShadows: bool
@@ -804,11 +804,28 @@ fn shadePBR_HDR(
   let specularIBL = prefilteredSpec * (FssEss + FmsEms);
   var refractIBL = vec3<f32>(0.0);
   if (transmission > 0.005) {
-    let eta = 1.0 / max(ior, 1.01);
-    let refractDir = refract(-V, N, eta);
-    let useTir = dot(refractDir, refractDir) < 1e-4;
-    let tDir = select(refractDir, Rcc, useTir);
-    let refrSpec = textureSampleLevel(envCubemap, iblSampler, tDir, roughness * MAX_IBL_LOD * 0.65).rgb;
+    let baseIor = max(ior, 1.01);
+    let disp = max(anisoParamsIn.w, 0.0);
+    let refrLod = roughness * MAX_IBL_LOD * 0.65;
+    var refrSpec: vec3<f32>;
+    if (disp > 1e-4) {
+      let halfSpread = (baseIor - 1.0) * 0.025 * disp;
+      let dR = refract(-V, N, 1.0 / max(baseIor - halfSpread, 1.01));
+      let dG = refract(-V, N, 1.0 / baseIor);
+      let dB = refract(-V, N, 1.0 / (baseIor + halfSpread));
+      let tR = select(dR, Rcc, dot(dR, dR) < 1e-4);
+      let tG = select(dG, Rcc, dot(dG, dG) < 1e-4);
+      let tB = select(dB, Rcc, dot(dB, dB) < 1e-4);
+      refrSpec = vec3<f32>(
+        textureSampleLevel(envCubemap, iblSampler, tR, refrLod).r,
+        textureSampleLevel(envCubemap, iblSampler, tG, refrLod).g,
+        textureSampleLevel(envCubemap, iblSampler, tB, refrLod).b
+      );
+    } else {
+      let refractDir = refract(-V, N, 1.0 / baseIor);
+      let tDir = select(refractDir, Rcc, dot(refractDir, refractDir) < 1e-4);
+      refrSpec = textureSampleLevel(envCubemap, iblSampler, tDir, refrLod).rgb;
+    }
     var volAtten = vec3<f32>(1.0);
     if (volumeParamsIn.w > 1e-5) {
       let safeAtt = clamp(volumeParamsIn.rgb, vec3<f32>(1e-4), vec3<f32>(1.0));
@@ -935,7 +952,7 @@ fn fs_main(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @location
     mat.specularParams.w,
     mat.iridescenceParams.xyz,
     mat.iridescenceParams.w,
-    mat.anisotropyParams.xyz,
+    mat.anisotropyParams,
     mat.volumeParams,
     isUnlit,
     false
@@ -1039,7 +1056,23 @@ fn fs_main_sdr(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @loca
     let safeAttSdr = clamp(mat.volumeParams.rgb, vec3<f32>(1e-4), vec3<f32>(1.0));
     volAttenSdr = exp(log(safeAttSdr) * min(mat.volumeParams.w / max(NdotV, 0.35), 24.0));
   }
-  let refrSdr = select(vec3<f32>(0.0), hemiSpec * albedo * volAttenSdr * transmission * (vec3<f32>(1.0) - F), transmission > 0.005);
+  var refrEnvSdr = hemiSpec;
+  if (transmission > 0.005 && mat.anisotropyParams.w > 1e-4) {
+    let baseIorSdr = max(mat.extParams.x, 1.01);
+    let hsSdr = (baseIorSdr - 1.0) * 0.025 * mat.anisotropyParams.w;
+    let dR = refract(-V, N, 1.0 / max(baseIorSdr - hsSdr, 1.01));
+    let dG = refract(-V, N, 1.0 / baseIorSdr);
+    let dB = refract(-V, N, 1.0 / (baseIorSdr + hsSdr));
+    let yR = select(dR.y, R.y, dot(dR, dR) < 1e-4);
+    let yG = select(dG.y, R.y, dot(dG, dG) < 1e-4);
+    let yB = select(dB.y, R.y, dot(dB, dB) < 1e-4);
+    refrEnvSdr = vec3<f32>(
+      mix(scene.hemiGround.r * 1.4, scene.skyHorizon.r * 1.8, clamp(yR * 0.5 + 0.5, 0.0, 1.0)),
+      mix(scene.hemiGround.g * 1.4, scene.skyHorizon.g * 1.8, clamp(yG * 0.5 + 0.5, 0.0, 1.0)),
+      mix(scene.hemiGround.b * 1.4, scene.skyHorizon.b * 1.8, clamp(yB * 0.5 + 0.5, 0.0, 1.0))
+    );
+  }
+  let refrSdr = select(vec3<f32>(0.0), refrEnvSdr * albedo * volAttenSdr * transmission * (vec3<f32>(1.0) - F), transmission > 0.005);
   let ccEnv = select(vec3<f32>(0.0), hemiSpec * (clearcoat * ccFresnelV * (1.0 - ccRough * 0.72)), clearcoat > 0.001);
   let sheenEnv = select(vec3<f32>(0.0), hemiSpec * sheenColor * sheenAlbedoV, maxSheen > 0.001);
   let ambient = ((((1.0 - metallic) * (1.0 - transmission) * albedo * hemiDiff + F * msComp * hemiSpec * (1.0 - roughness * 0.72) + refrSdr) * sheenScale + sheenEnv) * coatAtten + ccEnv) * mat.emissive.w;
@@ -1142,7 +1175,7 @@ fn evalTexturedHDR(in: VertexOut, isFront: bool, softShadows: bool) -> vec4<f32>
     mat.specularParams.w,
     mat.iridescenceParams.xyz,
     mat.iridescenceParams.w,
-    mat.anisotropyParams.xyz,
+    mat.anisotropyParams,
     mat.volumeParams,
     isUnlit,
     softShadows

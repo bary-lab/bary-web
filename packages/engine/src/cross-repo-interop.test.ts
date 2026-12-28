@@ -155,6 +155,7 @@ function buildBaryStudioCanonicalPayload(): string {
           thicknessFactor: 1.25,
           attenuationDistance: 0.65,
           attenuationColor: [0.18, 0.88, 0.48],
+          dispersion: 0.42,
           alphaMode: 'blend',
           alphaCutoff: 0.5,
           doubleSided: true,
@@ -341,6 +342,7 @@ describe('Cross-Repo bary-studio <-> bary (bary.scene.v1) Contract Parity', () =
     expect(exportedGlass.thicknessFactor).toBeCloseTo(1.25, 5);
     expect(exportedGlass.attenuationDistance).toBeCloseTo(0.65, 5);
     expect(exportedGlass.attenuationColor).toEqual([0.18, 0.88, 0.48]);
+    expect(exportedGlass.dispersion).toBeCloseTo(0.42, 5);
     expect(exportedGlass.emissiveStrength).toBeCloseTo(1.8, 5);
     expect(exportedGlass.alphaMode).toBe('blend');
     expect(exportedGlass.doubleSided).toBe(true);
@@ -457,6 +459,7 @@ describe('Cross-Repo bary-studio <-> bary (bary.scene.v1) Contract Parity', () =
     expect(rawGlass?.thicknessFactor).toBeCloseTo(1.25, 4);
     expect(rawGlass?.attenuationDistance).toBeCloseTo(0.65, 4);
     expect(rawGlass?.attenuationColor?.[1]).toBeCloseTo(0.88, 4);
+    expect(rawGlass?.dispersion).toBeCloseTo(0.42, 4);
 
     world.dispose();
   });

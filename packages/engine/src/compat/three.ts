@@ -1001,6 +1001,7 @@ export interface MeshPhysicalMaterialParameters extends MeshStandardMaterialPara
   anisotropyRotation?: number;
   attenuationDistance?: number;
   attenuationColor?: number | string | Color;
+  dispersion?: number;
 }
 
 export class MeshPhysicalMaterial extends MeshStandardMaterial {
@@ -1021,6 +1022,7 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
   anisotropyRotation: number;
   attenuationDistance: number;
   readonly attenuationColor: Color;
+  dispersion: number;
 
   constructor(params: MeshPhysicalMaterialParameters = {}) {
     super(params);
@@ -1043,6 +1045,7 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
     this.anisotropyRotation = Number.isFinite(params.anisotropyRotation) ? params.anisotropyRotation! : 0.0;
     this.attenuationDistance = params.attenuationDistance ?? Infinity;
     this.attenuationColor = new Color(params.attenuationColor ?? 0xffffff);
+    this.dispersion = Number.isFinite(params.dispersion) ? Math.max(0, Math.min(20, params.dispersion!)) : 0.0;
   }
 
   protected override _resolveAlphaMode(): number {
@@ -1081,6 +1084,7 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
       thicknessFactor: this.thickness,
       attenuationDistance: this.attenuationDistance,
       attenuationColor: [this.attenuationColor.r, this.attenuationColor.g, this.attenuationColor.b] as [number, number, number],
+      dispersion: this.dispersion,
     };
   }
 }

@@ -248,6 +248,8 @@ export interface ParsedGlbMaterial {
   attenuationDistance: number;
   /** `KHR_materials_volume` linear RGB absorption tint at `attenuationDistance`. */
   attenuationColor: ColorRGB;
+  /** `KHR_materials_dispersion` chromatic dispersion strength (`20 / Abbe`, default `0`). */
+  dispersion: number;
   alphaMode: number;
   alphaCutoff: number;
   doubleSided: boolean;
@@ -919,6 +921,7 @@ export class WasmWorld {
           thicknessFactor: f[30],
           attenuationDistance: f[31] > 0 ? f[31] : Infinity,
           attenuationColor: [f[32], f[33], f[34]],
+          dispersion: f[35],
           baseColorImage: im[0],
           normalImage: im[1],
           metallicRoughnessImage: im[2],

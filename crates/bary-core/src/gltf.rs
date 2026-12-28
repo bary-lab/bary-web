@@ -195,6 +195,8 @@ pub struct ParsedMaterial {
     pub attenuation_distance: f32,
     /// `KHR_materials_volume` linear RGB color at `attenuation_distance` (default `[1, 1, 1]`).
     pub attenuation_color: [f32; 3],
+    /// `KHR_materials_dispersion` chromatic dispersion strength (`20 / Abbe`, default `0.0`).
+    pub dispersion: f32,
     pub alpha_mode: u8,
     pub alpha_cutoff: f32,
     pub double_sided: bool,
@@ -1838,6 +1840,13 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
                     }
                 }
             }
+            let dispersion = mat_exts
+                .and_then(|e| e.get("KHR_materials_dispersion"))
+                .and_then(|k| k.get("dispersion"))
+                .and_then(Json::as_f32)
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(0.0, 20.0))
+                .unwrap_or(0.0);
 
             let mut alpha_mode = match mat.get("alphaMode").and_then(Json::as_str).unwrap_or("OPAQUE") {
                 "MASK" => ALPHA_MASK,
@@ -1895,6 +1904,7 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
                 thickness_factor,
                 attenuation_distance,
                 attenuation_color,
+                dispersion,
                 alpha_mode,
                 alpha_cutoff,
                 double_sided,
@@ -3666,5 +3676,29 @@ mod tests {
         assert!((parsed.materials[0].attenuation_color[0] - 0.18).abs() < 1e-4);
         assert!((parsed.materials[0].attenuation_color[1] - 0.88).abs() < 1e-4);
         assert!((parsed.materials[0].attenuation_color[2] - 0.42).abs() < 1e-4);
+    }
+
+    #[test]
+    fn parses_khr_materials_dispersion() {
+        let json = r#"{
+          "asset": { "version": "2.0" },
+          "extensionsUsed": ["KHR_materials_ior", "KHR_materials_transmission", "KHR_materials_dispersion"],
+          "materials": [
+            {
+              "name": "DiamondPrism",
+              "pbrMetallicRoughness": { "baseColorFactor": [1.0, 1.0, 1.0, 1.0], "roughnessFactor": 0.02 },
+              "extensions": {
+                "KHR_materials_ior": { "ior": 2.417 },
+                "KHR_materials_transmission": { "transmissionFactor": 0.98 },
+                "KHR_materials_dispersion": { "dispersion": 0.45 }
+              }
+            }
+          ]
+        }"#;
+        let glb = build_test_glb(json, &[]);
+        let parsed = parse_glb(&glb).expect("KHR_materials_dispersion GLB must parse");
+        assert!((parsed.materials[0].ior - 2.417).abs() < 1e-4);
+        assert!((parsed.materials[0].transmission - 0.98).abs() < 1e-4);
+        assert!((parsed.materials[0].dispersion - 0.45).abs() < 1e-4);
     }
 }
