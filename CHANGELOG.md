@@ -2,6 +2,15 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.63] - 2026-12-28
+
+### Fixed — `verify-3d` Orthographic/Lens-Shift Frustum Audit, Orthographic `autoFixSceneIR` Reframing & Nishita Auto-Sun Lighting Parity (`0 B` WASM Growth)
+- **Fixed False `OUT_OF_FRUSTUM` on CAD Orthographic & Tilt-Shift Cameras (`packages/engine/src/verify/verify3d.ts`, `autofix.ts`, `ir-verify-mcp.test.ts`)**:
+  - Updated `checkCameraFraming()` to build `mat4OrthoWebGPU` for `projection: 'orthographic'` cameras and apply `applyCameraLensShift(proj, shiftX, shiftY, aspect)` matching the GPU renderer 1:1.
+  - Fixed `autoFixSceneIR` `frameCameraToScene()` to resize `orthoHalfHeight` (and reset stale shift) when reframing orthographic cameras instead of endlessly pushing camera position back.
+- **Fixed False `DARK_SCENE` on Sunlit Nishita Physical Sky Scenes (`packages/engine/src/verify/verify3d.ts`)**:
+  - Evaluated `computeNishitaSunLight()` inside the lighting audit when `hdriPreset === 'nishita_physical'` (or `sunElevationDeg`/`sunAzimuthDeg` is set) with zero explicit lights, passing sunlit scenes cleanly while still flagging below-horizon night scenes (**0 B WASM growth**).
+
 ## [2.4.62] - 2026-12-28
 
 ### Added — `bary/three` `BufferAttribute`, Custom Procedural `BufferGeometry` Transforms & `ConeGeometry` (`0 B` WASM Growth)

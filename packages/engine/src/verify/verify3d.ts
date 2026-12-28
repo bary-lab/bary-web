@@ -1,14 +1,17 @@
 import type { IRPatchOp } from '../ir/bridge.js';
 import type { BarySceneIR, IRCamera, IRNode } from '../ir/schema.js';
 import {
+  applyCameraLensShift,
   dot3,
   extractFrustumPlanesWebGPU,
   mat4LookAtRH,
   mat4Multiply,
+  mat4OrthoWebGPU,
   mat4PerspectiveWebGPU,
   normalize3,
   type Vec3Tuple,
 } from '../math/types.js';
+import { computeNishitaSunLight } from '../scene/lights.js';
 import {
   computeWorldNodeGeometries,
   isFiniteNodeTransform,
@@ -183,13 +186,15 @@ function checkCameraFraming(
   checkStructural: boolean,
   issues: VerifyIssue[],
 ): number {
+  const isOrtho = cam.projection === 'orthographic';
+  const orthoHalfH = cam.orthoHalfHeight ?? 5;
   const validCam =
     cam.position.every(Number.isFinite) &&
     cam.target.every(Number.isFinite) &&
     cam.up.every(Number.isFinite) &&
-    Number.isFinite(cam.fovDeg) &&
-    cam.fovDeg > 0 &&
-    cam.fovDeg < 180 &&
+    (isOrtho
+      ? Number.isFinite(orthoHalfH) && orthoHalfH > 0
+      : Number.isFinite(cam.fovDeg) && cam.fovDeg > 0 && cam.fovDeg < 180) &&
     Number.isFinite(cam.near) &&
     cam.near > 0 &&
     Number.isFinite(cam.far) &&
@@ -210,7 +215,22 @@ function checkCameraFraming(
   const vp = new Float32Array(16);
   const planes = new Float32Array(24);
   mat4LookAtRH(view, cam.position, cam.target, cam.up);
-  mat4PerspectiveWebGPU(proj, (cam.fovDeg * Math.PI) / 180, aspect, cam.near, cam.far);
+  const shiftX = Number.isFinite(cam.shiftX) ? Math.max(-2, Math.min(2, cam.shiftX!)) : 0;
+  const shiftY = Number.isFinite(cam.shiftY) ? Math.max(-2, Math.min(2, cam.shiftY!)) : 0;
+  if (isOrtho) {
+    const safeAspect = Math.max(aspect, 1e-4);
+    const halfW = orthoHalfH * safeAspect;
+    mat4OrthoWebGPU(proj, -halfW, halfW, -orthoHalfH, orthoHalfH, cam.near, cam.far);
+    if (Math.abs(shiftX) > 1e-6 || Math.abs(shiftY) > 1e-6) {
+      proj[12] -= safeAspect >= 1 ? 2 * shiftX : (2 * shiftX) / safeAspect;
+      proj[13] -= safeAspect >= 1 ? 2 * shiftY * safeAspect : 2 * shiftY;
+    }
+  } else {
+    mat4PerspectiveWebGPU(proj, (cam.fovDeg * Math.PI) / 180, aspect, cam.near, cam.far);
+    if (Math.abs(shiftX) > 1e-6 || Math.abs(shiftY) > 1e-6) {
+      applyCameraLensShift(proj, aspect, shiftX, shiftY);
+    }
+  }
   mat4Multiply(vp, proj, view);
   extractFrustumPlanesWebGPU(planes, vp);
 
@@ -664,6 +684,26 @@ export function verifySceneIR(ir: BarySceneIR, options: VerifyOptions = {}): Ver
 
   const ambient = Number.isFinite(ir.environment?.ambientIntensity) ? ir.environment.ambientIntensity : 0;
   const exposure = Number.isFinite(ir.environment?.exposure) ? ir.environment.exposure : 0;
+  // Physical Nishita sky auto-injects a shadow-casting directional sun in both native bary & bary-web
+  const hasNishitaAutoSun =
+    activeLightsCount === 0 &&
+    (ir.environment?.hdriPreset === 'nishita_physical' ||
+      ir.environment?.sunElevationDeg !== undefined ||
+      ir.environment?.sunAzimuthDeg !== undefined);
+  if (hasNishitaAutoSun) {
+    const sun = computeNishitaSunLight(
+      ir.environment.sunElevationDeg ?? 32,
+      ir.environment.sunAzimuthDeg ?? 38,
+      { ambientIntensity: ambient },
+    );
+    if (sun.intensity > 0) {
+      const luma = 0.2126 * sun.color[0] + 0.7152 * sun.color[1] + 0.0722 * sun.color[2];
+      if (luma > 0) {
+        activeLightsCount++;
+        activeLightContribution += sun.intensity * luma;
+      }
+    }
+  }
   const effectiveLuminance = Math.max(0, (activeLightContribution + ambient) * Math.max(0, exposure));
 
   if (activeLightsCount === 0 || exposure <= 0 || effectiveLuminance < minLuminance) {

@@ -602,5 +602,48 @@ describe('bary v2.2.0 — BarySceneIR v1, verify-3d, HTML exporter & MCP server'
       expect((lines[5].result as { structuredContent: { rawBytes: number; verifyPassed: boolean } }).structuredContent.verifyPassed).toBe(true);
       expect((lines[5].result as { structuredContent: { rawBytes: number } }).structuredContent.rawBytes).toBeLessThan(40_000);
     });
+
+    it('accurately verifies orthographic frustums, lens-shift framing, ortho autoFix & Nishita physical auto-sun (v2.4.63)', () => {
+      // 1. Orthographic camera with tight orthoHalfHeight catches out-of-frustum CAD object & autoFix enlarges orthoHalfHeight
+      const orthoIR = generateDemoSceneIR('clean');
+      orthoIR.cameras[0].projection = 'orthographic';
+      orthoIR.cameras[0].orthoHalfHeight = 0.25; // far too tight for the pedestal showcase!
+      const badOrtho = verifySceneIR(orthoIR);
+      expect(badOrtho.issues.some((i) => i.code === 'OUT_OF_FRUSTUM')).toBe(true);
+
+      const fixedOrtho = autoFixSceneIR(orthoIR);
+      expect(fixedOrtho.fixed).toBe(true);
+      expect(fixedOrtho.ir.cameras[0].projection).toBe('orthographic');
+      expect(fixedOrtho.ir.cameras[0].orthoHalfHeight!).toBeGreaterThan(2.0);
+      expect(fixedOrtho.after.passed).toBe(true);
+
+      // 2. Architectural vertical lens shift moves a high object cleanly into frustum (no false OUT_OF_FRUSTUM!)
+      const shiftedIR = generateDemoSceneIR('clean');
+      shiftedIR.nodes = shiftedIR.nodes.filter((n) => n.id === 'node_floor' || n.id === 'node_pedestal_base');
+      const hero = shiftedIR.nodes.find((n) => n.id === 'node_pedestal_base')!;
+      hero.position = [0, 7.5, 0];
+      hero.grounded = false;
+      shiftedIR.cameras[0].position = [0, 1.5, 8];
+      shiftedIR.cameras[0].target = [0, 1.5, 0];
+      shiftedIR.cameras[0].fovDeg = 45;
+      shiftedIR.cameras[0].shiftY = 0;
+      expect(verifySceneIR(shiftedIR).issues.some((i) => i.code === 'OUT_OF_FRUSTUM')).toBe(true);
+      shiftedIR.cameras[0].shiftY = 0.75; // tilt-shift upward brings high tower into view!
+      expect(verifySceneIR(shiftedIR).issues.some((i) => i.code === 'OUT_OF_FRUSTUM')).toBe(false);
+
+      // 3. Nishita physical sky with 0 explicit lights passes daytime lighting audit, but flags DARK_SCENE at night
+      const nishitaIR = generateDemoSceneIR('clean');
+      nishitaIR.lights = [];
+      nishitaIR.environment.hdriPreset = 'nishita_physical';
+      nishitaIR.environment.sunElevationDeg = 28;
+      nishitaIR.environment.sunAzimuthDeg = 120;
+      const dayAudit = verifySceneIR(nishitaIR);
+      expect(dayAudit.issues.some((i) => i.code === 'DARK_SCENE')).toBe(false);
+      expect(dayAudit.passed).toBe(true);
+
+      nishitaIR.environment.sunElevationDeg = -10; // below horizon -> dark night
+      const nightAudit = verifySceneIR(nishitaIR);
+      expect(nightAudit.issues.some((i) => i.code === 'DARK_SCENE')).toBe(true);
+    });
   });
 });

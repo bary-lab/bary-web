@@ -120,6 +120,11 @@ function frameCameraToScene(draft: BarySceneIR, aspect: number): void {
   ];
   cam.near = roundNum(Math.max(0.05, Math.min(0.25, (dist - radius) * 0.1)));
   cam.far = roundNum(Math.max(200, dist + radius * 8));
+  if (cam.projection === 'orthographic') {
+    cam.orthoHalfHeight = roundNum((radius / Math.min(1, Math.max(0.5, aspect))) * 1.35);
+    cam.shiftX = 0;
+    cam.shiftY = 0;
+  }
 }
 
 /**
