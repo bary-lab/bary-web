@@ -101,8 +101,8 @@ describe('glTF 2.0 COLOR_0 Per-Vertex Color Pipeline (v2.4.33)', () => {
         p.vertex.buffers[1].attributes[0]?.shaderLocation === 5 &&
         p.vertex.buffers[1].attributes[0]?.format === 'unorm8x4',
     );
-    // All 15 HDR + 15 SDR PBR pipelines bind slot-1 unorm8x4 COLOR_0
-    expect(colorSlotPipes.length).toBe(30);
+    // All 15 HDR + 15 SDR PBR + 2 ALPHA_MASK cutout shadow pipelines bind slot-1 unorm8x4 COLOR_0
+    expect(colorSlotPipes.length).toBe(32);
 
     const box = new THREE.BoxGeometry(1, 1, 1);
     const vCount = box._baryGeo.vertexCount;

@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { LightRig, computePcssPenumbraTexels } from './scene/lights.js';
-import { PBR_SKINNED_WGSL, PBR_UNTEXTURED_WGSL, PBR_WGSL } from './renderer/shaders.js';
+import {
+  PBR_SKINNED_WGSL,
+  PBR_UNTEXTURED_WGSL,
+  PBR_WGSL,
+  SHADOW_SKINNED_MASK_WGSL,
+  SHADOW_STATIC_MASK_WGSL,
+} from './renderer/shaders.js';
 import * as THREE from './compat/three.js';
 
 describe('Contact-Hardening PCSS Soft Shadows (v2.4.12)', () => {
@@ -54,6 +60,26 @@ describe('Contact-Hardening PCSS Soft Shadows (v2.4.12)', () => {
       const firstReturn = fnBody.indexOf('return ');
       expect(firstSample).toBeGreaterThan(-1);
       expect(firstReturn).toBeGreaterThan(firstSample);
+    }
+  });
+
+  it('embeds uniform-control-flow ALPHA_MASK cutout shadow shaders for both static and skinned meshes (v2.4.68)', () => {
+    for (const src of [SHADOW_STATIC_MASK_WGSL, SHADOW_SKINNED_MASK_WGSL]) {
+      expect(src).toContain('fn vs_shadow_mask(');
+      expect(src).toContain('fn fs_shadow_mask(');
+      expect(src).toContain('textureSample(baseColorTex, linearSampler, in.uv0)');
+      expect(src).toContain('if (alpha < mat.extra.x)');
+      expect(src).toContain('discard;');
+
+      // Strict WebGPU uniform control flow: textureSample MUST occur before any branching/discard!
+      const fsStart = src.indexOf('fn fs_shadow_mask(');
+      const fsBody = src.slice(fsStart);
+      const samplePos = fsBody.indexOf('textureSample(');
+      const ifPos = fsBody.indexOf('if (');
+      const discardPos = fsBody.indexOf('discard;');
+      expect(samplePos).toBeGreaterThan(-1);
+      expect(ifPos).toBeGreaterThan(samplePos);
+      expect(discardPos).toBeGreaterThan(ifPos);
     }
   });
 });

@@ -2,6 +2,13 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.68] - 2026-12-28
+
+### Fixed — Pixel-Accurate `ALPHA_MASK` Cutout Shadows Across Static & Skinned WebGPU Batches (`0 B` WASM Growth)
+- **Two-Tier Cutout Shadow Pipelines (`packages/engine/src/renderer/{shaders,pipeline}.ts`, `pcss-shadows.test.ts`)**:
+  - Added dedicated `SHADOW_STATIC_MASK_WGSL` and `SHADOW_SKINNED_MASK_WGSL` (`vs_shadow_mask` / `fs_shadow_mask` with strict WebGPU uniform-control-flow `textureSample(baseColorTex)` + vertex `COLOR_0.a` + `baseColor.a` alpha cutoff discard) for `ALPHA_MASK` batches across both the 2-cascade directional shadow atlas and perspective spot-light shadow pass.
+  - Preserved zero-fragment hardware early-Z depth-only shadow pipelines for `ALPHA_OPAQUE` batches, bringing `bary-web` cutout shadows to 1:1 parity with native `bary v2.5.66` (**0 B WASM growth**).
+
 ## [2.4.67] - 2026-12-28
 
 ### Added — `bary/three` `Object3D` World-Preserving `attach()`, `clone()`/`copy()`, Traversal & Local-Axis Transform Helpers (`0 B` WASM Growth)

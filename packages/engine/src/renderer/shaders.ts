@@ -110,6 +110,45 @@ struct ShadowCameraUniform {
 };
 `;
 
+const MATERIAL_GPU_STRUCT_WGSL = /* wgsl */ `
+struct MaterialGPU {
+  baseColor: vec4<f32>,      // r, g, b, alpha
+  pbrParams: vec4<f32>,      // x: metallic, y: roughness, z: texFlags (bit 5 = KHR_materials_unlit), w: normalScale
+  emissive: vec4<f32>,       // rgb: emissive factor, w: aoStrength
+  extra: vec4<f32>,          // x: alphaCutoff, y: occTexCoord, z: doubleSided, w: alphaMode
+  extParams: vec4<f32>,      // x: ior (KHR_materials_ior), y: emissiveStrength, z: clearcoat, w: clearcoatRoughness
+  sheenParams: vec4<f32>,    // rgb: linear sheenColor (KHR_materials_sheen), w: sheenRoughness
+  specularParams: vec4<f32>, // rgb: linear specularColor (KHR_materials_specular), w: specularFactor
+  iridescenceParams: vec4<f32>, // x: iridescenceFactor, y: iridescenceIor, z: thicknessNm, w: transmission (KHR_materials_transmission)
+  anisotropyParams: vec4<f32>, // x: strength (0..1), y: cos(rot), z: sin(rot), w: dispersion (KHR_materials_dispersion, 20/Abbe)
+  volumeParams: vec4<f32>, // rgb: linear attenuationColor (KHR_materials_volume), w: opticalDepth (thickness/attenuationDistance, 0=thin)
+};
+`;
+
+const SHADOW_MASK_FRAGMENT_WGSL = /* wgsl */ `
+@group(1) @binding(0) var baseColorTex: texture_2d<f32>;
+@group(1) @binding(5) var linearSampler: sampler;
+
+struct ShadowMaskOut {
+  @builtin(position) clipPos: vec4<f32>,
+  @location(0) uv0: vec2<f32>,
+  @location(1) vertAlpha: f32,
+  @location(2) @interpolate(flat) matId: u32,
+};
+
+@fragment
+fn fs_shadow_mask(in: ShadowMaskOut) {
+  let bcSample = textureSample(baseColorTex, linearSampler, in.uv0);
+  let mat = materials[in.matId];
+  let texFlags = u32(mat.pbrParams.z);
+  let useBaseTex = (texFlags & 1u) != 0u;
+  let alpha = mat.baseColor.a * in.vertAlpha * select(1.0, bcSample.a, useBaseTex);
+  if (alpha < mat.extra.x) {
+    discard;
+  }
+}
+`;
+
 export const SHADOW_STATIC_WGSL = /* wgsl */ `
 ${SHADOW_CAMERA_UNIFORM_WGSL}
 
@@ -167,6 +206,86 @@ fn vs_shadow(
   // World-space joint matrices directly per glTF 2.0 §3.7.3.1
   let worldPos = skinMat * vec4<f32>(in.position, 1.0);
   return shadowCam.viewProj * worldPos;
+}
+`;
+
+export const SHADOW_STATIC_MASK_WGSL = /* wgsl */ `
+${SHADOW_CAMERA_UNIFORM_WGSL}
+${MATERIAL_GPU_STRUCT_WGSL}
+
+@group(0) @binding(0) var<uniform> shadowCam: ShadowCameraUniform;
+@group(0) @binding(1) var<storage, read> worldMatrices: array<mat4x4<f32>>;
+@group(0) @binding(2) var<storage, read> visibleInstances: array<u32>;
+@group(0) @binding(3) var<uniform> drawBatch: vec4<u32>;
+@group(0) @binding(4) var<storage, read> instanceMeta: array<vec4<u32>>;
+@group(0) @binding(5) var<storage, read> materials: array<MaterialGPU>;
+
+${SHADOW_MASK_FRAGMENT_WGSL}
+
+struct ShadowMaskVertexIn {
+  @location(0) position: vec3<f32>,
+  @location(2) uv0: vec2<f32>,
+  @location(5) vertColor: vec4<f32>,
+};
+
+@vertex
+fn vs_shadow_mask(in: ShadowMaskVertexIn, @builtin(instance_index) instIdx: u32) -> ShadowMaskOut {
+  let slot = visibleInstances[drawBatch.x + instIdx];
+  let model = worldMatrices[slot];
+  let worldPos = model * vec4<f32>(in.position, 1.0);
+  var out: ShadowMaskOut;
+  out.clipPos = shadowCam.viewProj * worldPos;
+  out.uv0 = in.uv0;
+  out.vertAlpha = in.vertColor.a;
+  out.matId = instanceMeta[slot].y;
+  return out;
+}
+`;
+
+export const SHADOW_SKINNED_MASK_WGSL = /* wgsl */ `
+${SHADOW_CAMERA_UNIFORM_WGSL}
+${SKIN_TYPES_WGSL}
+${MATERIAL_GPU_STRUCT_WGSL}
+
+@group(0) @binding(0) var<uniform> shadowCam: ShadowCameraUniform;
+@group(0) @binding(1) var<storage, read> worldMatrices: array<mat4x4<f32>>;
+@group(0) @binding(2) var<storage, read> visibleInstances: array<u32>;
+@group(0) @binding(3) var<uniform> drawBatch: vec4<u32>;
+@group(0) @binding(4) var<storage, read> instanceMeta: array<vec4<u32>>;
+@group(0) @binding(5) var<storage, read> materials: array<MaterialGPU>;
+@group(0) @binding(6) var<storage, read> skinVertices: array<SkinVertex>;
+@group(0) @binding(7) var<storage, read> jointMatrices: array<mat4x4<f32>>;
+
+${SHADOW_MASK_FRAGMENT_WGSL}
+
+struct ShadowMaskVertexIn {
+  @location(0) position: vec3<f32>,
+  @location(2) uv0: vec2<f32>,
+  @location(5) vertColor: vec4<f32>,
+};
+
+@vertex
+fn vs_shadow_mask(
+  in: ShadowMaskVertexIn,
+  @builtin(vertex_index) vertIdx: u32,
+  @builtin(instance_index) instIdx: u32
+) -> ShadowMaskOut {
+  let slot = visibleInstances[drawBatch.x + instIdx];
+  let inst = instanceMeta[slot];
+  let localVert = vertIdx - drawBatch.z;
+  let sv = skinVertices[drawBatch.y + localVert];
+  let skinMat =
+      jointMatrices[inst.w + sv.joints.x] * sv.weights.x
+    + jointMatrices[inst.w + sv.joints.y] * sv.weights.y
+    + jointMatrices[inst.w + sv.joints.z] * sv.weights.z
+    + jointMatrices[inst.w + sv.joints.w] * sv.weights.w;
+  let worldPos = skinMat * vec4<f32>(in.position, 1.0);
+  var out: ShadowMaskOut;
+  out.clipPos = shadowCam.viewProj * worldPos;
+  out.uv0 = in.uv0;
+  out.vertAlpha = in.vertColor.a;
+  out.matId = inst.y;
+  return out;
 }
 `;
 
@@ -300,19 +419,7 @@ const MAX_IBL_LOD: f32 = 5.0;
 
 ${SCENE_UNIFORMS_WGSL}
 ${TONE_MAP_WGSL}
-
-struct MaterialGPU {
-  baseColor: vec4<f32>,      // r, g, b, alpha
-  pbrParams: vec4<f32>,      // x: metallic, y: roughness, z: texFlags (bit 5 = KHR_materials_unlit), w: normalScale
-  emissive: vec4<f32>,       // rgb: emissive factor, w: aoStrength
-  extra: vec4<f32>,          // x: alphaCutoff, y: occTexCoord, z: doubleSided, w: alphaMode
-  extParams: vec4<f32>,      // x: ior (KHR_materials_ior), y: emissiveStrength, z: clearcoat, w: clearcoatRoughness
-  sheenParams: vec4<f32>,    // rgb: linear sheenColor (KHR_materials_sheen), w: sheenRoughness
-  specularParams: vec4<f32>, // rgb: linear specularColor (KHR_materials_specular), w: specularFactor
-  iridescenceParams: vec4<f32>, // x: iridescenceFactor, y: iridescenceIor, z: thicknessNm, w: transmission (KHR_materials_transmission)
-  anisotropyParams: vec4<f32>, // x: strength (0..1), y: cos(rot), z: sin(rot), w: dispersion (KHR_materials_dispersion, 20/Abbe)
-  volumeParams: vec4<f32>, // rgb: linear attenuationColor (KHR_materials_volume), w: opticalDepth (thickness/attenuationDistance, 0=thin)
-};
+${MATERIAL_GPU_STRUCT_WGSL}
 
 struct PointLightGPU {
   posRange: vec4<f32>,   // xyz: world position, w: range

@@ -9,7 +9,9 @@ import {
   PBR_SKINNED_WGSL,
   PBR_UNTEXTURED_WGSL,
   PBR_WGSL,
+  SHADOW_SKINNED_MASK_WGSL,
   SHADOW_SKINNED_WGSL,
+  SHADOW_STATIC_MASK_WGSL,
   SHADOW_STATIC_WGSL,
   SKY_WGSL,
 } from './renderer/shaders.js';
@@ -275,7 +277,7 @@ describe('bary 2.0 core + real WASM integration', () => {
   });
 
   it('exposes 2.4.x semver version and throws typed BaryWebGPUError when WebGPU is unavailable', async () => {
-    expect(BARY_VERSION).toBe('2.4.67');
+    expect(BARY_VERSION).toBe('2.4.68');
     await expect(createEngine({ canvas: {} as HTMLCanvasElement })).rejects.toMatchObject({
       name: 'BaryWebGPUError',
       code: 'WEBGPU_UNSUPPORTED',
@@ -322,6 +324,8 @@ describe('bary 2.0 core + real WASM integration', () => {
       CULL_WGSL,
       SHADOW_STATIC_WGSL,
       SHADOW_SKINNED_WGSL,
+      SHADOW_STATIC_MASK_WGSL,
+      SHADOW_SKINNED_MASK_WGSL,
       SKY_WGSL,
       PBR_UNTEXTURED_WGSL,
       PBR_WGSL,

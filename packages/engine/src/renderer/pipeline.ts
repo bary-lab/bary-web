@@ -16,7 +16,7 @@ import {
   computeSpotShadowMatrix,
 } from '../scene/lights.js';
 import { MATERIAL_STRIDE_BYTES, MaterialTable, MAX_MATERIALS } from '../scene/material.js';
-import { ALPHA_BLEND, CHUNK_SIZE, FLAG_ALIVE, FLAG_VISIBLE, type WasmWorld } from '../wasm/kernel.js';
+import { ALPHA_BLEND, ALPHA_MASK, CHUNK_SIZE, FLAG_ALIVE, FLAG_VISIBLE, type WasmWorld } from '../wasm/kernel.js';
 import { BaryAssetError } from '../errors.js';
 import {
   parseRadianceHDR,
@@ -31,7 +31,9 @@ import {
   PBR_SKINNED_WGSL,
   PBR_UNTEXTURED_WGSL,
   PBR_WGSL,
+  SHADOW_SKINNED_MASK_WGSL,
   SHADOW_SKINNED_WGSL,
+  SHADOW_STATIC_MASK_WGSL,
   SHADOW_STATIC_WGSL,
   SKY_WGSL,
 } from './shaders.js';
@@ -608,10 +610,14 @@ export class WebGPURenderer {
   private readonly cullPipeline: GPUComputePipeline;
   private readonly shadowStaticLayout: GPUBindGroupLayout;
   private readonly shadowSkinnedLayout: GPUBindGroupLayout;
+  private readonly shadowStaticMaskLayout: GPUBindGroupLayout;
+  private readonly shadowSkinnedMaskLayout: GPUBindGroupLayout;
   private readonly shadowStaticBackPipeline: GPURenderPipeline;
   private readonly shadowStaticBackCWPipeline: GPURenderPipeline;
   private readonly shadowStaticDoublePipeline: GPURenderPipeline;
   private readonly shadowSkinnedPipeline: GPURenderPipeline;
+  private readonly shadowStaticMaskPipeline: GPURenderPipeline;
+  private readonly shadowSkinnedMaskPipeline: GPURenderPipeline;
   private readonly skyLayout: GPUBindGroupLayout;
   private readonly pbrGlobalLayout: GPUBindGroupLayout;
   private readonly pbrSkinnedGlobalLayout: GPUBindGroupLayout;
@@ -626,10 +632,16 @@ export class WebGPURenderer {
   private spotCullBG: GPUBindGroup | null = null;
   private shadowStaticNearBG!: GPUBindGroup;
   private shadowSkinnedNearBG!: GPUBindGroup;
+  private shadowStaticMaskNearBG!: GPUBindGroup;
+  private shadowSkinnedMaskNearBG!: GPUBindGroup;
   private shadowStaticFarBG!: GPUBindGroup;
   private shadowSkinnedFarBG!: GPUBindGroup;
+  private shadowStaticMaskFarBG!: GPUBindGroup;
+  private shadowSkinnedMaskFarBG!: GPUBindGroup;
   private shadowStaticSpotBG: GPUBindGroup | null = null;
   private shadowSkinnedSpotBG: GPUBindGroup | null = null;
+  private shadowStaticMaskSpotBG: GPUBindGroup | null = null;
+  private shadowSkinnedMaskSpotBG: GPUBindGroup | null = null;
   private skyBG: GPUBindGroup;
   private pbrGlobalBG!: GPUBindGroup;
   private pbrSkinnedGlobalBG!: GPUBindGroup;
@@ -856,6 +868,30 @@ export class WebGPURenderer {
       ],
     });
 
+    this.shadowStaticMaskLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform', hasDynamicOffset: true } },
+        { binding: 4, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+      ],
+    });
+
+    this.shadowSkinnedMaskLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform', hasDynamicOffset: true } },
+        { binding: 4, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+        { binding: 6, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 7, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      ],
+    });
+
     this.skyLayout = device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
@@ -962,6 +998,47 @@ export class WebGPURenderer {
         module: shadowSkinnedMod,
         entryPoint: 'vs_shadow',
         buffers: [{ arrayStride: VERTEX_STRIDE_BYTES, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] }],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 1, depthBiasSlopeScale: 1.5 },
+    });
+
+    const shadowMaskVertLayout: GPUVertexBufferLayout = {
+      arrayStride: VERTEX_STRIDE_BYTES,
+      attributes: [
+        { shaderLocation: 0, offset: 0, format: 'float32x3' },
+        { shaderLocation: 2, offset: 24, format: 'float32x2' },
+      ],
+    };
+    const shadowStaticMaskMod = device.createShaderModule({ code: SHADOW_STATIC_MASK_WGSL });
+    this.shadowStaticMaskPipeline = device.createRenderPipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.shadowStaticMaskLayout, this.pbrTextureLayout] }),
+      vertex: {
+        module: shadowStaticMaskMod,
+        entryPoint: 'vs_shadow_mask',
+        buffers: [shadowMaskVertLayout, colorVertLayout],
+      },
+      fragment: {
+        module: shadowStaticMaskMod,
+        entryPoint: 'fs_shadow_mask',
+        targets: [],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 1, depthBiasSlopeScale: 1.5 },
+    });
+
+    const shadowSkinnedMaskMod = device.createShaderModule({ code: SHADOW_SKINNED_MASK_WGSL });
+    this.shadowSkinnedMaskPipeline = device.createRenderPipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.shadowSkinnedMaskLayout, this.pbrTextureLayout] }),
+      vertex: {
+        module: shadowSkinnedMaskMod,
+        entryPoint: 'vs_shadow_mask',
+        buffers: [shadowMaskVertLayout, colorVertLayout],
+      },
+      fragment: {
+        module: shadowSkinnedMaskMod,
+        entryPoint: 'fs_shadow_mask',
+        targets: [],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 1, depthBiasSlopeScale: 1.5 },
@@ -1458,10 +1535,40 @@ export class WebGPURenderer {
           { binding: 6, resource: { buffer: this.jointMatricesBuffer } },
         ],
       });
+    const makeShadowStaticMaskBG = (camBuf: GPUBuffer, visBuf: GPUBuffer) =>
+      this.device.createBindGroup({
+        layout: this.shadowStaticMaskLayout,
+        entries: [
+          { binding: 0, resource: { buffer: camBuf } },
+          { binding: 1, resource: { buffer: this.worldMatricesBuffer } },
+          { binding: 2, resource: { buffer: visBuf } },
+          { binding: 3, resource: { buffer: this.drawBatchUniformBuffer, offset: 0, size: 16 } },
+          { binding: 4, resource: { buffer: this.instanceMetaBuffer } },
+          { binding: 5, resource: { buffer: this.materialsBuffer } },
+        ],
+      });
+    const makeShadowSkinnedMaskBG = (camBuf: GPUBuffer, visBuf: GPUBuffer) =>
+      this.device.createBindGroup({
+        layout: this.shadowSkinnedMaskLayout,
+        entries: [
+          { binding: 0, resource: { buffer: camBuf } },
+          { binding: 1, resource: { buffer: this.worldMatricesBuffer } },
+          { binding: 2, resource: { buffer: visBuf } },
+          { binding: 3, resource: { buffer: this.drawBatchUniformBuffer, offset: 0, size: 16 } },
+          { binding: 4, resource: { buffer: this.instanceMetaBuffer } },
+          { binding: 5, resource: { buffer: this.materialsBuffer } },
+          { binding: 6, resource: { buffer: this.skinVertexBuffer } },
+          { binding: 7, resource: { buffer: this.jointMatricesBuffer } },
+        ],
+      });
     this.shadowStaticNearBG = makeShadowStaticBG(this.shadowNearCamBuffer, this.shadowVisibleBuffer);
     this.shadowSkinnedNearBG = makeShadowSkinnedBG(this.shadowNearCamBuffer, this.shadowVisibleBuffer);
+    this.shadowStaticMaskNearBG = makeShadowStaticMaskBG(this.shadowNearCamBuffer, this.shadowVisibleBuffer);
+    this.shadowSkinnedMaskNearBG = makeShadowSkinnedMaskBG(this.shadowNearCamBuffer, this.shadowVisibleBuffer);
     this.shadowStaticFarBG = makeShadowStaticBG(this.shadowFarCamBuffer, this.shadowVisibleBuffer);
     this.shadowSkinnedFarBG = makeShadowSkinnedBG(this.shadowFarCamBuffer, this.shadowVisibleBuffer);
+    this.shadowStaticMaskFarBG = makeShadowStaticMaskBG(this.shadowFarCamBuffer, this.shadowVisibleBuffer);
+    this.shadowSkinnedMaskFarBG = makeShadowSkinnedMaskBG(this.shadowFarCamBuffer, this.shadowVisibleBuffer);
 
     if (this.spotIndirectBuffer && this.spotVisibleBuffer) {
       this.spotCullBG = this.device.createBindGroup({
@@ -1477,6 +1584,8 @@ export class WebGPURenderer {
       });
       this.shadowStaticSpotBG = makeShadowStaticBG(this.spotShadowCamBuffer, this.spotVisibleBuffer);
       this.shadowSkinnedSpotBG = makeShadowSkinnedBG(this.spotShadowCamBuffer, this.spotVisibleBuffer);
+      this.shadowStaticMaskSpotBG = makeShadowStaticMaskBG(this.spotShadowCamBuffer, this.spotVisibleBuffer);
+      this.shadowSkinnedMaskSpotBG = makeShadowSkinnedMaskBG(this.spotShadowCamBuffer, this.spotVisibleBuffer);
     }
 
     const spotMapView = this.spotShadowMapView ?? this.dummySpotShadowView;
@@ -2054,32 +2163,43 @@ export class WebGPURenderer {
       });
       if (opaqueBatches.length > 0) {
         shadowPass.setVertexBuffer(0, this.vertexBuffer);
+        shadowPass.setVertexBuffer(1, this.vertexColorBuffer);
         shadowPass.setIndexBuffer(this.indexBuffer, 'uint32');
-        const cascades: Array<[number, GPUBindGroup, GPUBindGroup]> = [
-          [0, this.shadowStaticNearBG, this.shadowSkinnedNearBG],
-          [SHADOW_MAP_SIZE, this.shadowStaticFarBG, this.shadowSkinnedFarBG],
+        const cascades: Array<[number, GPUBindGroup, GPUBindGroup, GPUBindGroup, GPUBindGroup]> = [
+          [0, this.shadowStaticNearBG, this.shadowSkinnedNearBG, this.shadowStaticMaskNearBG, this.shadowSkinnedMaskNearBG],
+          [SHADOW_MAP_SIZE, this.shadowStaticFarBG, this.shadowSkinnedFarBG, this.shadowStaticMaskFarBG, this.shadowSkinnedMaskFarBG],
         ];
-        for (const [vx, staticBG, skinnedBG] of cascades) {
+        for (const [vx, staticBG, skinnedBG, staticMaskBG, skinnedMaskBG] of cascades) {
           shadowPass.setViewport(vx, 0, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE, 0, 1);
           shadowPass.setScissorRect(vx, 0, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
           let lastPipe: GPURenderPipeline | null = null;
+          let boundTexGroup = -1;
           for (const b of opaqueBatches) {
-            const pipe = b.skinned
-              ? this.shadowSkinnedPipeline
-              : b.doubleSided
-                ? this.shadowStaticDoublePipeline
-                : b.negativeScale
-                  ? this.shadowStaticBackCWPipeline
-                  : this.shadowStaticBackPipeline;
+            const isMask = b.alphaMode === ALPHA_MASK;
+            const pipe = isMask
+              ? (b.skinned ? this.shadowSkinnedMaskPipeline : this.shadowStaticMaskPipeline)
+              : b.skinned
+                ? this.shadowSkinnedPipeline
+                : b.doubleSided
+                  ? this.shadowStaticDoublePipeline
+                  : b.negativeScale
+                    ? this.shadowStaticBackCWPipeline
+                    : this.shadowStaticBackPipeline;
             if (pipe !== lastPipe) {
               shadowPass.setPipeline(pipe);
               lastPipe = pipe;
+              boundTexGroup = -1;
             }
             shadowPass.setBindGroup(
               0,
-              b.skinned ? skinnedBG : staticBG,
+              isMask ? (b.skinned ? skinnedMaskBG : staticMaskBG) : (b.skinned ? skinnedBG : staticBG),
               [b.batchId * DRAW_BATCH_DYNAMIC_STRIDE],
             );
+            if (isMask && b.textureGroupId !== boundTexGroup) {
+              const group = this.textures.groups[b.textureGroupId] ?? this.textures.groups[0];
+              shadowPass.setBindGroup(1, group.bindGroup);
+              boundTexGroup = b.textureGroupId;
+            }
             shadowPass.drawIndexedIndirect(this.shadowIndirectBuffer, b.batchId * INDIRECT_STRIDE_BYTES);
             drawCalls++;
           }
@@ -2094,6 +2214,8 @@ export class WebGPURenderer {
       this.spotShadowMapView &&
       this.shadowStaticSpotBG &&
       this.shadowSkinnedSpotBG &&
+      this.shadowStaticMaskSpotBG &&
+      this.shadowSkinnedMaskSpotBG &&
       this.spotIndirectBuffer
     ) {
       const spotPass = encoder.beginRenderPass({
@@ -2107,25 +2229,38 @@ export class WebGPURenderer {
       });
       if (opaqueBatches.length > 0) {
         spotPass.setVertexBuffer(0, this.vertexBuffer);
+        spotPass.setVertexBuffer(1, this.vertexColorBuffer);
         spotPass.setIndexBuffer(this.indexBuffer, 'uint32');
         let lastPipe: GPURenderPipeline | null = null;
+        let boundTexGroup = -1;
         for (const b of opaqueBatches) {
-          const pipe = b.skinned
-            ? this.shadowSkinnedPipeline
-            : b.doubleSided
-              ? this.shadowStaticDoublePipeline
-              : b.negativeScale
-                ? this.shadowStaticBackCWPipeline
-                : this.shadowStaticBackPipeline;
+          const isMask = b.alphaMode === ALPHA_MASK;
+          const pipe = isMask
+            ? (b.skinned ? this.shadowSkinnedMaskPipeline : this.shadowStaticMaskPipeline)
+            : b.skinned
+              ? this.shadowSkinnedPipeline
+              : b.doubleSided
+                ? this.shadowStaticDoublePipeline
+                : b.negativeScale
+                  ? this.shadowStaticBackCWPipeline
+                  : this.shadowStaticBackPipeline;
           if (pipe !== lastPipe) {
             spotPass.setPipeline(pipe);
             lastPipe = pipe;
+            boundTexGroup = -1;
           }
           spotPass.setBindGroup(
             0,
-            b.skinned ? this.shadowSkinnedSpotBG : this.shadowStaticSpotBG,
+            isMask
+              ? (b.skinned ? this.shadowSkinnedMaskSpotBG : this.shadowStaticMaskSpotBG)
+              : (b.skinned ? this.shadowSkinnedSpotBG : this.shadowStaticSpotBG),
             [b.batchId * DRAW_BATCH_DYNAMIC_STRIDE],
           );
+          if (isMask && b.textureGroupId !== boundTexGroup) {
+            const group = this.textures.groups[b.textureGroupId] ?? this.textures.groups[0];
+            spotPass.setBindGroup(1, group.bindGroup);
+            boundTexGroup = b.textureGroupId;
+          }
           spotPass.drawIndexedIndirect(this.spotIndirectBuffer, b.batchId * INDIRECT_STRIDE_BYTES);
           drawCalls++;
         }
