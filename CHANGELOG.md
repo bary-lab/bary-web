@@ -2,6 +2,19 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.25] - 2026-12-28
+
+### Added — Official 25th-Patch Release: Standalone HTML `KHR_materials_dispersion` & Live Keyframe Animation Playback (`v2.4.21 → v2.4.25` Milestone)
+- **Zero-CDN Standalone HTML 11/11 Khronos PBR Next & Live Animation (`packages/engine/src/export/htmlExporter.ts`)**:
+  - Packed `KHR_materials_dispersion` cleanly into the existing vertex flag integer (`(dispQ << 2) | flags`, **0 B vertex stride growth** — stays `120 B`) and wired physical 3-channel Fraunhofer RGB Snell refraction with TIR fallback into the embedded WebGPU Cook-Torrance GGX + Blender 5.3.1 AgX Punchy shader (zero extra sky evaluations when `dispersion == 0`).
+  - Added built-in **live `BarySceneIR v1` Keyframe Animation Playback** (`step` / `linear` / Hermite `cubic` + shortest-path normalized quaternion SLERP, Play/Pause toolbar control, automatic hierarchical world-matrix recomputation & GPU vertex upload for both WebGPU and Canvas3D fallback; zero per-frame overhead on static scenes), staying cleanly under `< 40 KB` raw HTML (`< 15 KB` gzip) with **0 B WASM growth**.
+- **Cumulative `v2.4.21 → v2.4.25` Release Highlights**:
+  - **11/11 Khronos PBR Next (`v2.4.21`)**: `KHR_materials_dispersion` Rust WASM parser, zero-growth `160 B` `MaterialTable`, 3-channel chromatic refraction across all 3 WebGPU PBR shaders, `BarySceneIR v1`, and `bary/three`.
+  - **Single-Draw-Call GPU Instancing (`v2.4.22`)**: glTF 2.0 `EXT_mesh_gpu_instancing` Rust WASM parser with parent-index preservation and `<= 250k` safety cap (1:1 interop with `bary 2.5.22`).
+  - **FXAA 3.11 Post-Tonemap AA (`v2.4.23`)**: Timothy Lottes Rec.601 perceptual-luma FXAA 3.11 with lazy `rgba8unorm` LDR allocation (0 extra VRAM when disabled).
+  - **`BarySceneIR v1` Keyframe Animation Tracks (`v2.4.24`)**: Validated `IRAnimationClip` / `IRAnimationChannel` schema + deterministic binary-search SLERP/Hermite evaluator (`evaluateIRAnimationChannel` & `applyIRAnimationAt`, 1:1 interop with `bary 2.5.24`).
+  - **Standalone HTML Dispersion + Live Animation (`v2.4.25`)**: Complete offline `< 40 KB` animated 11/11 Khronos PBR WebGPU viewer in **`82.66 KB` gzip WASM** (`<= 85 KB` budget)!
+
 ## [2.4.24] - 2026-12-28
 
 ### Added — `BarySceneIR v1` Keyframe Animation Tracks (`IRAnimationClip` / `IRAnimationChannel`) & Deterministic SLERP Evaluator

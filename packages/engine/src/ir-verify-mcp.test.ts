@@ -358,6 +358,50 @@ describe('bary v2.2.0 — BarySceneIR v1, verify-3d, HTML exporter & MCP server'
       expect(res.rawBytes).toBeLessThan(40_000);
       expect(res.gzipBytes).toBeLessThan(15_000);
     });
+
+    it('embeds KHR_materials_dispersion RGB refraction and live BarySceneIR keyframe animation playback cleanly', async () => {
+      const ir = generateDemoSceneIR('clean');
+      ir.materials.push({
+        id: 'mat_diamond',
+        name: 'Dispersive Diamond',
+        baseColor: [0.99, 0.99, 1.0, 1.0],
+        metallic: 0.0,
+        roughness: 0.04,
+        ior: 2.417,
+        transmission: 0.98,
+        dispersion: 0.88,
+      });
+      ir.animations = [
+        {
+          id: 'anim_turret_spin',
+          name: 'TurretSpin',
+          duration: 3.0,
+          loop: true,
+          channels: [
+            {
+              nodeId: ir.nodes[0].id,
+              path: 'rotation',
+              interpolation: 'linear',
+              times: [0, 3],
+              values: [0, 0, 0, 1, 0, 0.707107, 0, 0.707107],
+            },
+          ],
+        },
+      ];
+
+      const res = await exportSceneToHTMLWithMetrics(ir);
+      expect(res.html).toContain('let disp = f32(flags >> 2u) * 0.01;');
+      expect(res.html).toContain('id="btn-anim"');
+      expect(res.html).toContain('anim_turret_spin');
+      expect(res.html).toContain('stepAnim(');
+      expect(res.rawBytes).toBeLessThan(40_000);
+      expect(res.gzipBytes).toBeLessThan(15_000);
+
+      // Verify embedded JS parses with zero syntax errors
+      const scriptMatch = res.html.match(/<script>([\s\S]*?)<\/script>\s*<\/body>/);
+      expect(scriptMatch).toBeTruthy();
+      expect(() => new Function(scriptMatch![1])).not.toThrow();
+    });
   });
 
   describe('Zero-dependency MCP JSON-RPC 2.0 server & stdio round-trip', () => {
