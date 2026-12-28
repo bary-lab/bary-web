@@ -14,7 +14,7 @@ import {
   type LoadGLBOptions,
   type LoadedGLBResult,
 } from './gltf.js';
-import { LightRig } from './lights.js';
+import { computeNishitaSunLight, LightRig, type NishitaSunLightResult } from './lights.js';
 import { MaterialTable, type PBRMaterialDescriptor } from './material.js';
 
 export type SceneMoodPreset = 'day' | 'sunset' | 'tokyo-night' | 'studio';
@@ -509,6 +509,25 @@ export class Scene {
   /** Restores the built-in zero-download procedural studio IBL environment. */
   resetHDRI(): void {
     this._renderer.resetEnvironment();
+  }
+
+  /**
+   * Configures the primary directional sun light using the physical Nishita Rayleigh/Mie/Ozone
+   * air-mass transmittance model matching native `bary` 1:1.
+   */
+  setNishitaSun(
+    elevationDeg = 32,
+    azimuthDeg = 38,
+    options: { turbidity?: number; ozone?: number; ambientIntensity?: number; castShadow?: boolean } = {},
+  ): NishitaSunLightResult {
+    const sun = computeNishitaSunLight(elevationDeg, azimuthDeg, options);
+    this.lights.setDirectionalLight({
+      direction: sun.direction,
+      color: sun.color,
+      intensity: sun.intensity,
+      castShadow: options.castShadow ?? sun.intensity > 0,
+    });
+    return sun;
   }
 
   raycastCanvas(canvas: HTMLCanvasElement, clientX: number, clientY: number): SceneRaycastHit | null {

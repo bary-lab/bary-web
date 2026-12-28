@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.55';
+export const BARY_VERSION = '2.4.56';
 
 export {
   createEngine,
@@ -48,6 +48,7 @@ export {
   wattsToAreaRadiance,
   lumensToCandela,
   luxToDirectionalIntensity,
+  computeNishitaSunLight,
   computePcssPenumbraTexels,
   computeTightShadowFrustum,
   computeSpotShadowMatrix,
@@ -55,6 +56,7 @@ export {
   computeAreaLightRollRad,
   reconstructAreaLightBasis,
   evaluateAreaLightIrradiance,
+  type NishitaSunLightResult,
   type DirectionalLightConfig,
   type HemisphereLightConfig,
   type PointLightConfig,

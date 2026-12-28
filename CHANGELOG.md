@@ -2,6 +2,13 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.56] - 2026-12-28
+
+### Fixed & Added — Physical Nishita Atmospheric Auto-Sun & Air-Mass Transmittance Parity (`0 B` WASM Growth)
+- **Fixed Missing Sun Lighting on Native `bary` Nishita `BarySceneIR v1` Imports (`packages/engine/src/ir/bridge.ts`, `scene/lights.ts`, `scene/scene.ts`, `index.ts`)**:
+  - Previously, importing a `BarySceneIR v1` scene exported from `bary` with `hdriPreset: 'nishita_physical'` (or explicit `sunElevationDeg`/`sunAzimuthDeg`) and no explicit directional light zeroed `scene.lights.directional.intensity = 0`, dropping sun shadows and golden-hour illumination.
+  - Exported `computeNishitaSunLight(elevationDeg, azimuthDeg, options?)` implementing the exact Kasten–Young air-mass + Rayleigh/Mie/Ozone RGB transmittance model matching native `bary` (`crates/bary-render/src/types.rs`) 1:1, added `scene.setNishitaSun()`, and automatically injected the physical shadow-casting sun during `importSceneIR()` while keeping explicit directional lights authoritative and preserving lossless `exportSceneIR()` round-trips (**0 B WASM growth**).
+
 ## [2.4.55] - 2026-12-28
 
 ### Added — Official 55th-Patch Release: `BarySceneIR v1` Cinema Optics, HDRI Yaw & Nishita Sun Parity (`v2.4.51 → v2.4.55` Milestone)

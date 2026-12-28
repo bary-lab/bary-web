@@ -57,6 +57,56 @@ export function luxToDirectionalIntensity(lux: number, efficacyLmPerW = 100): nu
   return lx / eff;
 }
 
+export interface NishitaSunLightResult {
+  /** World-space light travel direction FROM sun TOWARD scene (unit vector). */
+  direction: Vec3Tuple;
+  /** World-space unit vector pointing TOWARD the sun disk. */
+  toSun: Vec3Tuple;
+  /** Rayleigh + Mie + Ozone air-mass attenuated linear RGB transmittance color. */
+  color: ColorRGB;
+  /** Physical directional irradiance scaled by `ambientIntensity` and horizon fade. */
+  intensity: number;
+  /** Atmospheric optical air mass (Kasten & Young approximation). */
+  airMass: number;
+}
+
+/**
+ * Computes physical Nishita Rayleigh/Mie/Ozone solar direction, air-mass color transmittance,
+ * and directional intensity matching native `bary` (`crates/bary-render/src/types.rs`) 1:1.
+ */
+export function computeNishitaSunLight(
+  elevationDeg = 32,
+  azimuthDeg = 38,
+  options: { turbidity?: number; ozone?: number; ambientIntensity?: number } = {},
+): NishitaSunLightResult {
+  const el = Number.isFinite(elevationDeg) ? Math.max(-15, Math.min(90, elevationDeg)) : 32;
+  const az = Number.isFinite(azimuthDeg) ? azimuthDeg : 38;
+  const elRad = (el * Math.PI) / 180;
+  const azRad = (az * Math.PI) / 180;
+  const toSun = normalize3(
+    -Math.cos(elRad) * Math.cos(azRad),
+    Math.sin(elRad),
+    Math.cos(elRad) * Math.sin(azRad),
+  );
+  const direction: Vec3Tuple = [-toSun[0], -toSun[1], -toSun[2]];
+  const sunY = Math.max(0.02, toSun[1]);
+  const airMass = 1 / (sunY + 0.15 * Math.pow(Math.max(0.5, sunY * 90 + 3.885), -1.253));
+  const turb = Number.isFinite(options.turbidity) ? Math.max(1.2, Math.min(10, options.turbidity!)) : 2.4;
+  const oz = Number.isFinite(options.ozone) ? Math.max(0, Math.min(3, options.ozone!)) : 1.0;
+  const betaR = 0.058 + 0.021 * turb * 0.55 + 0.006 * oz;
+  const betaG = 0.135 + 0.021 * turb * 0.55 + 0.018 * oz;
+  const betaB = 0.331 + 0.021 * turb * 0.55 + 0.001 * oz;
+  const color: ColorRGB = [
+    Math.exp(-betaR * airMass * 0.88),
+    Math.exp(-betaG * airMass * 0.88),
+    Math.exp(-betaB * airMass * 0.88),
+  ];
+  const amb = Number.isFinite(options.ambientIntensity) ? Math.max(0.25, options.ambientIntensity!) : 0.58;
+  const horizonFade = el <= -2 ? 0 : el < 2 ? (el + 2) / 4 : 1;
+  const intensity = 3.8 * amb * horizonFade;
+  return { direction, toSun, color, intensity, airMass };
+}
+
 export interface DirectionalLightConfig {
   /** World-space direction FROM light TOWARD scene (normalized internally). */
   direction: Vec3Tuple;

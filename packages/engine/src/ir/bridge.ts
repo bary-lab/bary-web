@@ -8,7 +8,7 @@ import {
 import { normalize3, type ColorRGB, type ColorRGBA, type QuatTuple, type Vec3Tuple } from '../math/types.js';
 import type { PerspectiveCamera } from '../scene/camera.js';
 import type { EntityHandle } from '../scene/entity.js';
-import type { LightRig } from '../scene/lights.js';
+import { computeNishitaSunLight, type LightRig } from '../scene/lights.js';
 import { MATERIAL_FLOATS, type MaterialTable, type PBRMaterialDescriptor } from '../scene/material.js';
 import type { ToneMappingMode } from '../renderer/tonemap.js';
 import type { Scene, SceneMoodPreset, SpawnGroupOptions, SpawnOptions } from '../scene/scene.js';
@@ -451,7 +451,25 @@ export function importSceneIR(
     }
   }
   if (!primaryDirectionalSet) {
-    scene.lights.setDirectionalLight({ intensity: 0, castShadow: false });
+    const wantsNishitaSun =
+      snapshot.environment.hdriPreset === 'nishita_physical' ||
+      snapshot.environment.sunElevationDeg !== undefined ||
+      snapshot.environment.sunAzimuthDeg !== undefined;
+    if (wantsNishitaSun) {
+      const sun = computeNishitaSunLight(
+        snapshot.environment.sunElevationDeg ?? 32,
+        snapshot.environment.sunAzimuthDeg ?? 38,
+        { ambientIntensity: snapshot.environment.ambientIntensity },
+      );
+      scene.lights.setDirectionalLight({
+        direction: sun.direction,
+        color: sun.color,
+        intensity: sun.intensity,
+        castShadow: sun.intensity > 0,
+      });
+    } else {
+      scene.lights.setDirectionalLight({ intensity: 0, castShadow: false });
+    }
   }
 
   // 4. Materials

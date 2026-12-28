@@ -3,7 +3,7 @@ import { BARY_SCENE_IR_SCHEMA, BARY_SCENE_IR_VERSION, validateSceneIR, type Bary
 import { exportSceneIR, importSceneIR, type IRSceneLike } from './ir/bridge.js';
 import { PerspectiveCamera } from './scene/camera.js';
 import { EntityHandle } from './scene/entity.js';
-import { LightRig } from './scene/lights.js';
+import { computeNishitaSunLight, LightRig } from './scene/lights.js';
 import { MaterialTable } from './scene/material.js';
 import { WasmWorld } from './wasm/kernel.js';
 import { loadBaryWasm } from './wasm/loader.js';
@@ -220,6 +220,77 @@ describe('BarySceneIR v1 atmospheric fog interop (v2.4.45)', () => {
     expect(exported.environment.backgroundRotation).toBeCloseTo(0.7854, 4);
     expect(exported.environment.sunElevationDeg).toBeCloseTo(12.5, 4);
     expect(exported.environment.sunAzimuthDeg).toBeCloseTo(215.0, 4);
+
+    world.dispose();
+  });
+
+  it('computes physical Nishita sun direction/transmittance and auto-injects shadow-casting sun on Nishita IR import (v2.4.56)', async () => {
+    const golden = computeNishitaSunLight(6, 135, { ambientIntensity: 0.8 });
+    const midday = computeNishitaSunLight(65, 135, { ambientIntensity: 0.8 });
+
+    // Golden-hour sun sits lower (smaller |dir.y|), has higher air mass, and warmer red-over-blue transmittance than midday
+    expect(golden.direction[1]).toBeLessThan(0);
+    expect(Math.abs(golden.direction[1])).toBeLessThan(Math.abs(midday.direction[1]));
+    expect(golden.airMass).toBeGreaterThan(midday.airMass * 2);
+    expect(golden.color[0]).toBeGreaterThan(golden.color[2] * 2);
+    expect(midday.color[2]).toBeGreaterThan(golden.color[2] * 2);
+    expect(golden.intensity).toBeGreaterThan(2.5);
+
+    // Night sun below horizon fades smoothly to zero
+    const night = computeNishitaSunLight(-5, 90);
+    expect(night.intensity).toBe(0);
+
+    const mod = await loadBaryWasm();
+    const world = new WasmWorld(mod, 32);
+    const lights = new LightRig();
+    const sceneLike: IRSceneLike = {
+      world,
+      camera: new PerspectiveCamera(),
+      materials: new MaterialTable(),
+      lights,
+      registerMaterial: () => 0,
+      spawn: () => new EntityHandle(world, world.spawn(0, 0, 1)),
+      spawnGroup: () => new EntityHandle(world, world.spawn(0xffff_ffff, 0, 0)),
+    };
+
+    // Nishita scene with NO explicit directional lights auto-injects physical shadow-casting sun
+    const nishitaIr = makeBaseIR({
+      hdriPreset: 'nishita_physical',
+      ambientIntensity: 0.8,
+      sunElevationDeg: 10,
+      sunAzimuthDeg: 120,
+    });
+    const binding = importSceneIR(nishitaIr, sceneLike);
+    expect(lights.directional.intensity).toBeGreaterThan(2.5);
+    expect(lights.directional.castShadow).toBe(true);
+    expect(lights.directional.direction[1]).toBeLessThan(-0.15);
+    expect(lights.directional.color[0]).toBeGreaterThan(lights.directional.color[2]);
+
+    // Lossless round-trip with binding does NOT emit spurious extra directional light
+    const roundTripped = exportSceneIR(sceneLike, { binding });
+    expect(roundTripped.lights).toHaveLength(0);
+    expect(roundTripped.environment.sunElevationDeg).toBeCloseTo(10, 4);
+    expect(roundTripped.environment.sunAzimuthDeg).toBeCloseTo(120, 4);
+
+    // Explicit directional light still takes precedence over Nishita auto-sun
+    const overrideIr: BarySceneIR = {
+      ...nishitaIr,
+      lights: [
+        {
+          id: 'light_custom_sun',
+          name: 'CustomKey',
+          kind: 'directional',
+          color: [0.2, 0.4, 1.0],
+          intensity: 5.5,
+          direction: [0, -1, 0],
+          castShadow: false,
+        },
+      ],
+    };
+    importSceneIR(overrideIr, sceneLike);
+    expect(lights.directional.intensity).toBeCloseTo(5.5, 4);
+    expect(lights.directional.color).toEqual([0.2, 0.4, 1.0]);
+    expect(lights.directional.castShadow).toBe(false);
 
     world.dispose();
   });
