@@ -13,6 +13,23 @@ import {
  * Radiance `.hdr` (RGBE) equirectangular HDRI prefiltering into the exact same GPU cubemaps.
  */
 
+export type ProceduralIBLPreset = 'day' | 'studio' | 'sunset' | 'tokyo-night';
+
+/** Maps a named procedural IBL preset to its WGSL `EnvParams.preset` u32 ID. */
+export function proceduralIBLPresetToId(preset: ProceduralIBLPreset): number {
+  switch (preset) {
+    case 'studio':
+      return 1;
+    case 'sunset':
+      return 2;
+    case 'tokyo-night':
+      return 3;
+    case 'day':
+    default:
+      return 0;
+  }
+}
+
 export interface SetEnvironmentHDROptions {
   /** Linear radiance multiplier applied during PMREM & irradiance baking (default `1.0`). */
   exposureScale?: number;
@@ -123,7 +140,7 @@ struct EnvParams {
   face: u32,
   mode: u32,      // 0 = specular prefilter, 1 = diffuse irradiance
   roughness: f32,
-  pad: f32,
+  preset: u32,    // 0 = day, 1 = studio softbox dome, 2 = sunset, 3 = tokyo-night neon
 };
 
 @group(0) @binding(0) var<uniform> params: EnvParams;
@@ -160,9 +177,53 @@ fn cubeFaceDir(face: u32, uv: vec2<f32>) -> vec3<f32> {
   }
 }
 
-// Rich procedural sunlit architectural studio environment (softboxes + warm sun + cool sky + bounce)
-fn sampleStudioEnv(dir: vec3<f32>) -> vec3<f32> {
+// Multi-preset procedural HDR environment (0=day, 1=studio softbox dome, 2=sunset, 3=tokyo-night)
+fn sampleStudioEnv(dir: vec3<f32>, preset: u32) -> vec3<f32> {
   let y = dir.y;
+  if (preset == 1u) {
+    // Luxury commercial studio softbox dome (dark charcoal cyc + 3 crisp rectangular softboxes)
+    let cyc = mix(vec3<f32>(0.035, 0.038, 0.045), vec3<f32>(0.09, 0.095, 0.11), smoothstep(-0.2, 0.6, y));
+    var col = cyc;
+    // Overhead main bank softbox
+    let topBank = smoothstep(0.66, 0.80, y) * smoothstep(0.58, 0.42, abs(dir.x)) * smoothstep(0.42, 0.28, abs(dir.z));
+    col = col + vec3<f32>(4.6, 4.45, 4.2) * topBank;
+    // Warm right-front key strip softbox
+    let keyStrip = smoothstep(0.52, 0.68, dir.x) * smoothstep(0.52, 0.25, abs(dir.z - 0.30)) * smoothstep(-0.05, 0.12, y) * smoothstep(0.76, 0.56, y);
+    col = col + vec3<f32>(4.2, 3.75, 3.15) * keyStrip;
+    // Cool left-back rim strip softbox
+    let rimStrip = smoothstep(0.50, 0.68, -dir.x) * smoothstep(0.55, 0.28, abs(dir.z + 0.25)) * smoothstep(0.0, 0.16, y) * smoothstep(0.72, 0.52, y);
+    col = col + vec3<f32>(2.5, 3.1, 4.0) * rimStrip;
+    return col;
+  }
+  if (preset == 2u) {
+    // Golden sunset: deep indigo zenith, fiery crimson-amber horizon, low sun disk
+    let skyGrad = mix(vec3<f32>(1.15, 0.42, 0.18), vec3<f32>(0.10, 0.15, 0.36), pow(clamp(y, 0.0, 1.0), 0.55));
+    let groundGrad = mix(vec3<f32>(0.24, 0.12, 0.09), vec3<f32>(0.06, 0.04, 0.05), clamp(-y, 0.0, 1.0));
+    var col = mix(groundGrad, skyGrad, smoothstep(-0.12, 0.14, y));
+    let sunDir = normalize(vec3<f32>(-0.58, 0.24, -0.72));
+    let sunDot = max(dot(dir, sunDir), 0.0);
+    col = col + vec3<f32>(8.5, 4.4, 1.5) * pow(sunDot, 48.0);
+    col = col + vec3<f32>(2.1, 0.95, 0.35) * pow(sunDot, 6.0) * 0.65;
+    return col;
+  }
+  if (preset == 3u) {
+    // Tokyo night neon glow: deep midnight zenith + cyan/magenta/amber urban horizon skyline
+    let skyGrad = mix(vec3<f32>(0.06, 0.09, 0.22), vec3<f32>(0.012, 0.018, 0.055), pow(clamp(y, 0.0, 1.0), 0.6));
+    let groundGrad = mix(vec3<f32>(0.04, 0.035, 0.07), vec3<f32>(0.015, 0.015, 0.025), clamp(-y, 0.0, 1.0));
+    var col = mix(groundGrad, skyGrad, smoothstep(-0.12, 0.12, y));
+    let horizonBand = exp(-abs(y - 0.05) * 9.5);
+    let cyanGlow = smoothstep(-0.1, 0.7, dir.x) * horizonBand;
+    let magentaGlow = smoothstep(-0.1, 0.7, -dir.x) * horizonBand;
+    let amberGlow = smoothstep(0.1, 0.85, -dir.z) * horizonBand;
+    col = col + vec3<f32>(0.15, 1.85, 2.65) * cyanGlow;
+    col = col + vec3<f32>(2.45, 0.22, 1.55) * magentaGlow;
+    col = col + vec3<f32>(2.2, 1.15, 0.25) * amberGlow * 0.7;
+    let moonDir = normalize(vec3<f32>(0.42, 0.78, 0.46));
+    col = col + vec3<f32>(0.55, 0.72, 1.2) * pow(max(dot(dir, moonDir), 0.0), 28.0);
+    return col;
+  }
+
+  // Preset 0 (day): Rich sunlit architectural studio environment
   let skyGrad = mix(vec3<f32>(0.55, 0.72, 0.86), vec3<f32>(0.24, 0.44, 0.74), clamp(y, 0.0, 1.0));
   let groundGrad = mix(vec3<f32>(0.22, 0.21, 0.23), vec3<f32>(0.10, 0.11, 0.14), clamp(-y, 0.0, 1.0));
   var col = mix(groundGrad, skyGrad, smoothstep(-0.15, 0.18, y));
@@ -233,14 +294,14 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
       let cosTheta = sqrt(1.0 - Xi.y);
       let sinTheta = sqrt(Xi.y);
       let sampleDir = normalize(right * (cos(phi) * sinTheta) + forward * (sin(phi) * sinTheta) + N * cosTheta);
-      accum = accum + sampleStudioEnv(sampleDir);
+      accum = accum + sampleStudioEnv(sampleDir, params.preset);
     }
     return vec4<f32>(accum / f32(SAMPLES), 1.0);
   }
 
   // Mip 0: direct studio lookup preserves crisp softbox highlights for mirrors & HDRI skybox
   if (params.roughness <= 0.005) {
-    return vec4<f32>(sampleStudioEnv(N), 1.0);
+    return vec4<f32>(sampleStudioEnv(N, params.preset), 1.0);
   }
 
   let roughness = max(params.roughness, 0.02);
@@ -254,7 +315,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     let L = normalize(2.0 * dot(V, H) * H - V);
     let NdotL = max(dot(N, L), 0.0);
     if (NdotL > 0.0) {
-      prefiltered = prefiltered + sampleStudioEnv(L) * NdotL;
+      prefiltered = prefiltered + sampleStudioEnv(L, params.preset) * NdotL;
       totalWeight = totalWeight + NdotL;
     }
   }
@@ -373,11 +434,6 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     return vec4<f32>(sampleEquirect(N), 1.0);
   }
 
-  // Mip 0: direct studio lookup preserves crisp softbox highlights for mirrors & HDRI skybox
-  if (params.roughness <= 0.005) {
-    return vec4<f32>(sampleStudioEnv(N), 1.0);
-  }
-
   let roughness = max(params.roughness, 0.02);
   let V = N;
   var prefiltered = vec3<f32>(0.0);
@@ -418,7 +474,17 @@ export class IBLResources {
   private equirectLayout: GPUBindGroupLayout | null = null;
   private equirectPipe: GPURenderPipeline | null = null;
   private equirectSampler: GPUSampler | null = null;
+  private _activePreset: ProceduralIBLPreset = 'day';
+  private _hasCustomHDRI = false;
   private disposed = false;
+
+  get activePreset(): ProceduralIBLPreset {
+    return this._activePreset;
+  }
+
+  get hasCustomHDRI(): boolean {
+    return this._hasCustomHDRI;
+  }
 
   constructor(device: GPUDevice) {
     this.device = device;
@@ -486,12 +552,13 @@ export class IBLResources {
     bPass.draw(3);
     bPass.end();
 
-    const uniformBuf = this.encodeProceduralStudio(enc);
+    const uniformBuf = this.encodeProceduralStudio(enc, 'day');
     device.queue.submit([enc.finish()]);
     uniformBuf.destroy();
   }
 
-  private encodeProceduralStudio(enc: GPUCommandEncoder): GPUBuffer {
+  private encodeProceduralStudio(enc: GPUCommandEncoder, preset: ProceduralIBLPreset): GPUBuffer {
+    const presetId = proceduralIBLPresetToId(preset);
     const totalSlots = this.mipCount * 6 + 6;
     const uniformBuf = this.device.createBuffer({
       size: totalSlots * 256,
@@ -509,6 +576,7 @@ export class IBLResources {
         u32View[base] = face;
         u32View[base + 1] = 0; // specular prefilter
         f32View[base + 2] = roughness;
+        u32View[base + 3] = presetId;
         slot++;
       }
     }
@@ -517,6 +585,7 @@ export class IBLResources {
       u32View[base] = face;
       u32View[base + 1] = 1; // diffuse irradiance
       f32View[base + 2] = 1.0;
+      u32View[base + 3] = presetId;
       slot++;
     }
     this.device.queue.writeBuffer(uniformBuf, 0, uArr);
@@ -679,15 +748,29 @@ export class IBLResources {
 
     equirectTex.destroy();
     uniformBuf.destroy();
+    this._hasCustomHDRI = true;
   }
 
-  /** Restores the built-in procedural sunlit studio cubemap in-place. */
-  resetStudioEnvironment(): void {
+  /**
+   * Re-bakes the PMREM specular & diffuse irradiance cubemaps in-place for a named procedural
+   * environment preset (`'day'`, `'studio'`, `'sunset'`, `'tokyo-night'`), skipping redundant
+   * GPU work if already active without a custom HDRI override.
+   */
+  setProceduralEnvironment(preset: ProceduralIBLPreset = 'day'): void {
+    if (this.disposed) return;
+    if (!this._hasCustomHDRI && this._activePreset === preset) return;
+    this.resetStudioEnvironment(preset);
+  }
+
+  /** Restores a built-in procedural cubemap preset in-place (defaults to `'day'`). */
+  resetStudioEnvironment(preset: ProceduralIBLPreset = 'day'): void {
     if (this.disposed) return;
     const enc = this.device.createCommandEncoder();
-    const uniformBuf = this.encodeProceduralStudio(enc);
+    const uniformBuf = this.encodeProceduralStudio(enc, preset);
     this.device.queue.submit([enc.finish()]);
     uniformBuf.destroy();
+    this._activePreset = preset;
+    this._hasCustomHDRI = false;
   }
 
   dispose(): void {

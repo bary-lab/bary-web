@@ -8,6 +8,7 @@ import {
   float32ToFloat16,
   packRgbaFloat32ToFloat16,
   parseRadianceHDR,
+  proceduralIBLPresetToId,
 } from './index.js';
 
 function createMockGpuDevice(maxDim = 8192) {
@@ -313,5 +314,50 @@ describe('Radiance .hdr (RGBE) Decoder, Float16 Packer & GPU Equirectangular PMR
     ibl.dispose();
     // Dispose cleans envCubemap, irradianceCubemap, brdfLut
     expect(getStats().destroyedTextures).toBe(4);
+  });
+
+  it('guards equirectangular WGSL against undefined symbols and bakes all 4 procedural IBL mood presets (v2.4.36)', () => {
+    // Regression guard: ENV_EQUIRECT_PREFILTER_WGSL must NEVER reference undefined sampleStudioEnv()
+    expect(IBL_SHADER_SOURCES.envEquirectPrefilter).not.toContain('sampleStudioEnv');
+    expect(IBL_SHADER_SOURCES.envPrefilter).toContain('preset: u32');
+    expect(IBL_SHADER_SOURCES.envPrefilter).toContain('if (preset == 1u)');
+    expect(IBL_SHADER_SOURCES.envPrefilter).toContain('if (preset == 2u)');
+    expect(IBL_SHADER_SOURCES.envPrefilter).toContain('if (preset == 3u)');
+
+    expect(proceduralIBLPresetToId('day')).toBe(0);
+    expect(proceduralIBLPresetToId('studio')).toBe(1);
+    expect(proceduralIBLPresetToId('sunset')).toBe(2);
+    expect(proceduralIBLPresetToId('tokyo-night')).toBe(3);
+
+    const { device, getStats } = createMockGpuDevice(128);
+    const ibl = new IBLResources(device);
+    expect(ibl.activePreset).toBe('day');
+    expect(ibl.hasCustomHDRI).toBe(false);
+    expect(getStats().renderPasses).toBe(43);
+
+    // Calling setProceduralEnvironment with already-active preset is a zero-cost no-op
+    ibl.setProceduralEnvironment('day');
+    expect(getStats().renderPasses).toBe(43);
+
+    // Switching to luxury studio softbox dome re-bakes 36 specular + 6 irradiance passes in-place
+    ibl.setProceduralEnvironment('studio');
+    expect(ibl.activePreset).toBe('studio');
+    expect(getStats().renderPasses).toBe(43 + 42);
+
+    // Switching to tokyo-night neon glow re-bakes again; verify preset u32=3 written into uniform buffer
+    ibl.setProceduralEnvironment('tokyo-night');
+    expect(ibl.activePreset).toBe('tokyo-night');
+    expect(getStats().renderPasses).toBe(43 + 42 + 42);
+    const writeCalls = (device.queue.writeBuffer as ReturnType<typeof vi.fn>).mock.calls;
+    const lastBuf = writeCalls[writeCalls.length - 1][2] as ArrayBuffer;
+    expect(new Uint32Array(lastBuf)[3]).toBe(3);
+
+    // Loading a custom HDRI sets hasCustomHDRI = true; resetting clears it back
+    ibl.setEnvironmentFromHDR({ width: 8, height: 4, exposure: 1, data: new Float32Array(8 * 4 * 4).fill(1) });
+    expect(ibl.hasCustomHDRI).toBe(true);
+    ibl.setProceduralEnvironment('sunset');
+    expect(ibl.hasCustomHDRI).toBe(false);
+    expect(ibl.activePreset).toBe('sunset');
+    ibl.dispose();
   });
 });

@@ -2,6 +2,18 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.36] - 2026-12-28
+
+### Fixed & Added — Equirectangular `.hdr` WGSL Compilation Bug Fix & Multi-Preset Procedural PMREM IBL (`day` / `studio` / `sunset` / `tokyo-night`)
+- **Critical `.hdr` Equirectangular Prefilter WGSL Fix (`packages/engine/src/renderer/ibl.ts`)**:
+  - Removed a stray dead-code reference to undefined `sampleStudioEnv(N)` inside `ENV_EQUIRECT_PREFILTER_WGSL` that caused WebGPU shader module compilation failure when loading equirectangular Radiance `.hdr` environments in live browsers, and added a permanent regression guard in `hdr-ibl.test.ts`.
+- **4-Preset Procedural PMREM Specular & Diffuse IBL Baking (`packages/engine/src/renderer/{ibl,pipeline}.ts`, `scene/scene.ts`, `index.ts`)**:
+  - Packed `preset: u32` (`0 = day`, `1 = studio`, `2 = sunset`, `3 = tokyo-night`) into the existing 16-byte `EnvParams` uniform (**0 extra uniform bytes, 0 extra VRAM, 0 B WASM growth**):
+    - **`studio`**: Dark charcoal studio cyc with 3 crisp overhead/key/rim rectangular photographic softbox panels (matching `bary`'s `SkyModel::StudioSoftboxDome`) for razor-sharp metallic & glass reflections.
+    - **`sunset`**: Deep indigo zenith, crimson-amber horizon, and low golden sun disk.
+    - **`tokyo-night`**: Midnight zenith with cyan, magenta, and amber urban neon skyline bands (matching `bary`'s `SkyModel::NightCityGlow`) so night metals reflect neon instead of daytime blue sky.
+  - Wired `scene.setMood(preset)` to automatically re-bake the matching PMREM & diffuse irradiance cubemaps in-place without overriding user-loaded `.hdr` environments (`renderer.hasCustomHDRI`), and exported `proceduralIBLPresetToId()` & `ProceduralIBLPreset`.
+
 ## [2.4.35] - 2026-12-28
 
 ### Added — Official 35th-Patch Release: `BarySceneIR v1` & Zero-CDN HTML Viewer Per-Vertex `COLOR_0` Parity (`v2.4.31 → v2.4.35` Milestone)

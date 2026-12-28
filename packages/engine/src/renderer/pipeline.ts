@@ -16,7 +16,7 @@ import {
   type DecodedHDRImage,
   type ParseHDROptions,
 } from './hdr.js';
-import { IBLResources, type SetEnvironmentHDROptions } from './ibl.js';
+import { IBLResources, type ProceduralIBLPreset, type SetEnvironmentHDROptions } from './ibl.js';
 import { PostProcessor } from './postprocess.js';
 import { toneMapModeToId, type ToneMappingMode } from './tonemap.js';
 import {
@@ -1936,9 +1936,19 @@ export class WebGPURenderer {
     return this.setEnvironmentHDR(buf, options);
   }
 
-  /** Restores the built-in procedural studio IBL cubemap. */
-  resetEnvironment(): void {
-    this.ibl.resetStudioEnvironment();
+  /** Whether a custom equirectangular `.hdr` HDRI is currently baked into the active PMREM cubemaps. */
+  get hasCustomHDRI(): boolean {
+    return this.ibl.hasCustomHDRI;
+  }
+
+  /** Bakes a named procedural IBL preset (`'day'`, `'studio'`, `'sunset'`, `'tokyo-night'`) into PMREM cubemaps. */
+  setProceduralEnvironment(preset: ProceduralIBLPreset): void {
+    this.ibl.setProceduralEnvironment(preset);
+  }
+
+  /** Restores the built-in procedural studio IBL cubemap (defaults to `'day'`). */
+  resetEnvironment(preset: ProceduralIBLPreset = 'day'): void {
+    this.ibl.resetStudioEnvironment(preset);
   }
 
   dispose(): void {

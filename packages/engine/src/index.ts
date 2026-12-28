@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.35';
+export const BARY_VERSION = '2.4.36';
 
 export {
   createEngine,
@@ -84,6 +84,8 @@ export {
 export {
   IBLResources,
   IBL_SHADER_SOURCES,
+  proceduralIBLPresetToId,
+  type ProceduralIBLPreset,
   type SetEnvironmentHDROptions,
 } from './renderer/ibl.js';
 export {

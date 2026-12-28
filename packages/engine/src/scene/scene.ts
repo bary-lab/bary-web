@@ -255,6 +255,9 @@ export class Scene {
       r.saturation = 1.05;
       r.vignette = 0.2;
     }
+    if (!r.hasCustomHDRI) {
+      r.setProceduralEnvironment(preset);
+    }
     return this;
   }
 
