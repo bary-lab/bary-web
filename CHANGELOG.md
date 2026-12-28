@@ -2,6 +2,14 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.27] - 2026-12-28
+
+### Added — Physical Thin-Lens Linear HDR Bokeh Depth of Field (16-Tap Golden-Angle Gather)
+- **Linear HDR Bokeh Depth of Field (`packages/engine/src/renderer/{postprocess,pipeline}.ts`, `engine.ts`, `index.ts`)**:
+  - Implemented physical 35mm full-frame thin-lens Circle-of-Confusion optics (`computeCircleOfConfusionPx(linearDepth, focusDistance, fStop, focalLengthMm, maxBlurPx, viewportHeight)`) and a uniform-safe 16-tap Golden-Angle Vogel Disk bokeh gather pass (`fs_dof`, supporting both 1× and 4× MSAA depth buffers) operating in linear HDR before Blender 5.3.1 AgX tone mapping and FXAA 3.11.
+  - Depth-aware foreground scatter / background silhouette masking prevents out-of-focus backgrounds from bleeding onto focused foreground edges; lazily allocates the `rgba16float` `dofTex` ONLY when `dofEnabled: true` (**0 extra VRAM & 0 GPU passes when disabled, 0 B WASM growth**).
+  - Forwarded `dofEnabled`, `dofFocusDistance`, `dofAperture`, `dofFocalLength`, `dofMaxBlur`, and `fxaaEnabled` through `EngineOptions` and `RendererOptions`.
+
 ## [2.4.26] - 2026-12-28
 
 ### Added — Architectural Optical Lens Shift (`shiftX` / `shiftY`) — 1:1 Blender & `bary` Camera Parity

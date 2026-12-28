@@ -143,6 +143,11 @@ export interface RendererOptions {
   backgroundRotation?: number;
   toneMapping?: ToneMappingMode;
   fxaaEnabled?: boolean;
+  dofEnabled?: boolean;
+  dofFocusDistance?: number;
+  dofAperture?: number;
+  dofFocalLength?: number;
+  dofMaxBlur?: number;
 }
 
 interface PipelineSet {
@@ -182,6 +187,11 @@ export class WebGPURenderer {
   ssaoEnabled: boolean;
   ssaoIntensity: number;
   fxaaEnabled: boolean;
+  dofEnabled: boolean;
+  dofFocusDistance: number;
+  dofAperture: number;
+  dofFocalLength: number;
+  dofMaxBlur: number;
   ssrEnabled: boolean;
   ssrIntensity: number;
   godRaysEnabled: boolean;
@@ -330,6 +340,11 @@ export class WebGPURenderer {
     this.backgroundRotation = options.backgroundRotation ?? 0.0;
     this.toneMapping = options.toneMapping ?? 'agx-punchy';
     this.fxaaEnabled = options.fxaaEnabled ?? (this.sampleCount === 1);
+    this.dofEnabled = options.dofEnabled ?? false;
+    this.dofFocusDistance = options.dofFocusDistance ?? 10.0;
+    this.dofAperture = options.dofAperture ?? 2.8;
+    this.dofFocalLength = options.dofFocalLength ?? 50.0;
+    this.dofMaxBlur = options.dofMaxBlur ?? 12.0;
 
     this.ibl = new IBLResources(device);
     this.post = new PostProcessor(device, format, this.sampleCount);
@@ -1156,7 +1171,7 @@ export class WebGPURenderer {
     const shadowVP = lights.computeShadowMatrix(camera.target, lights.directional.shadowExtent, SHADOW_MAP_SIZE);
     const useShadows = this.shadowsEnabled && lights.directional.castShadow;
     const useHdrPost =
-      this.bloomEnabled || this.ssaoEnabled || this.ssrEnabled || this.godRaysEnabled || this.fxaaEnabled;
+      this.bloomEnabled || this.ssaoEnabled || this.ssrEnabled || this.godRaysEnabled || this.fxaaEnabled || this.dofEnabled;
 
     const su = this.sceneUniformData;
     su.set(camera.viewProjMatrix, 0);
@@ -1612,6 +1627,11 @@ export class WebGPURenderer {
         saturation: this.saturation,
         toneMapping: this.toneMapping,
         fxaaEnabled: this.fxaaEnabled,
+        dofEnabled: this.dofEnabled,
+        dofFocusDistance: this.dofFocusDistance,
+        dofAperture: this.dofAperture,
+        dofFocalLength: this.dofFocalLength,
+        dofMaxBlur: this.dofMaxBlur,
       });
     }
 

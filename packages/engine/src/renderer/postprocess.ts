@@ -15,6 +15,31 @@ export const MIN_BLOOM_MIPS = 4;
 export const MAX_BLOOM_MIPS = 7;
 
 /**
+ * Physical thin-lens signed Circle-of-Confusion (CoC) radius in pixels (35mm full-frame 24 mm sensor height).
+ * Negative values indicate foreground out-of-focus (`linearDepth < focusDistance`);
+ * positive values indicate background out-of-focus (`linearDepth > focusDistance`);
+ * exact `0.0` at the focal plane (`linearDepth === focusDistance`).
+ */
+export function computeCircleOfConfusionPx(
+  linearDepth: number,
+  focusDistance = 10.0,
+  fStop = 2.8,
+  focalLengthMm = 50.0,
+  maxBlurPx = 12.0,
+  viewportHeight = 1080,
+): number {
+  if (!Number.isFinite(linearDepth) || linearDepth <= 0) return 0;
+  const fM = Math.max(8, Math.min(400, Number.isFinite(focalLengthMm) ? focalLengthMm : 50)) * 0.001;
+  const n = Math.max(0.7, Math.min(32, Number.isFinite(fStop) ? fStop : 2.8));
+  const focus = Math.max(fM + 0.05, Number.isFinite(focusDistance) ? focusDistance : 10);
+  const maxB = Math.max(0, Math.min(32, Number.isFinite(maxBlurPx) ? maxBlurPx : 12));
+  const h = Math.max(1, Number.isFinite(viewportHeight) ? viewportHeight : 1080);
+  const cocSensorM = ((linearDepth - focus) / Math.max(linearDepth, 1e-4)) * ((fM * fM) / (n * (focus - fM)));
+  const cocPx = (cocSensorM / 0.024) * h * 0.5;
+  return Math.max(-maxB, Math.min(maxB, cocPx));
+}
+
+/**
  * Computes Rec.601 sRGB perceptual luminance (`0.299 R + 0.587 G + 0.114 B`, clamped `[0, 1]`)
  * packed into the LDR alpha channel for Timothy Lottes FXAA 3.11 edge detection.
  */
@@ -539,6 +564,86 @@ export interface SanitizedSurfaceSize {
   valid: boolean;
 }
 
+function makeDofWGSL(msaa: boolean): string {
+  const depthDecl = msaa
+    ? `@group(0) @binding(2) var depthTex: texture_depth_multisampled_2d;`
+    : `@group(0) @binding(2) var depthTex: texture_depth_2d;`;
+  const loadDepth = (coordExpr: string) =>
+    `textureLoad(depthTex, clamp(${coordExpr}, vec2<i32>(0), maxCoord), 0)`;
+
+  return /* wgsl */ `
+${FULLSCREEN_VS}
+
+struct DofUniforms {
+  params: vec4<f32>, // x: fullW, y: fullH, z: near, w: far
+  lens: vec4<f32>,   // x: focusDist, y: cocScalePx, z: maxBlurPx, w: pad
+};
+
+@group(0) @binding(0) var<uniform> d: DofUniforms;
+@group(0) @binding(1) var hdrTex: texture_2d<f32>;
+${depthDecl}
+@group(0) @binding(3) var linSamp: sampler;
+
+fn linearizeDepthDof(depth: f32) -> f32 {
+  let near = d.params.z;
+  let far = d.params.w;
+  return (near * far) / max(far - depth * (far - near), 1e-4);
+}
+
+fn signedCocPx(z: f32) -> f32 {
+  let focus = d.lens.x;
+  let raw = ((z - focus) / max(z, 1e-4)) * d.lens.y;
+  return clamp(raw, -d.lens.z, d.lens.z);
+}
+
+@fragment
+fn fs_dof(in: VSOut) -> @location(0) vec4<f32> {
+  let fullSize = vec2<i32>(i32(d.params.x), i32(d.params.y));
+  let maxCoord = max(fullSize - vec2<i32>(1), vec2<i32>(0));
+  let invSize = vec2<f32>(1.0 / max(d.params.x, 1.0), 1.0 / max(d.params.y, 1.0));
+  let baseCoord = clamp(vec2<i32>(in.uv * d.params.xy), vec2<i32>(0), maxCoord);
+
+  let centerCol = textureSampleLevel(hdrTex, linSamp, in.uv, 0.0).rgb;
+  let z0 = linearizeDepthDof(${loadDepth('baseCoord')});
+  let coc0 = signedCocPx(z0);
+  let absCoc0 = abs(coc0);
+  let maxR = max(d.lens.z, 0.5);
+
+  let noise = fract(52.9829189 * fract(dot(in.pos.xy, vec2<f32>(0.06711056, 0.00583715))));
+  let baseAngle = noise * 6.2831853;
+
+  var accum = centerCol;
+  var weightSum = 1.0;
+
+  const TAPS: i32 = 16;
+  for (var i = 0; i < TAPS; i = i + 1) {
+    let fi = (f32(i) + 0.5) / f32(TAPS);
+    let ang = baseAngle + f32(i) * 2.39996323;
+    let rPx = maxR * sqrt(fi);
+    let offPx = vec2<f32>(cos(ang) * rPx, sin(ang) * rPx);
+    let sUv = clamp(in.uv + offPx * invSize, vec2<f32>(0.0), vec2<f32>(1.0));
+    let sCoord = clamp(vec2<i32>(sUv * d.params.xy), vec2<i32>(0), maxCoord);
+
+    let zs = linearizeDepthDof(${loadDepth('sCoord')});
+    let cocs = signedCocPx(zs);
+    let absCocs = abs(cocs);
+
+    // Depth-aware gather: foreground bokeh naturally bleeds over sharp background,
+    // while background blur is strictly masked from bleeding onto sharp foreground silhouettes.
+    let fgMask = select(0.0, 1.0, zs < z0 - 0.05 && absCocs >= rPx * 0.85);
+    let bgMask = select(0.0, 1.0, zs >= z0 - 0.15 && absCoc0 >= rPx * 0.85);
+    let tapW = max(fgMask, bgMask) * smoothstep(0.35, 1.25, max(absCoc0, absCocs));
+
+    let sCol = textureSampleLevel(hdrTex, linSamp, sUv, 0.0).rgb;
+    accum = accum + sCol * tapW;
+    weightSum = weightSum + tapW;
+  }
+
+  return vec4<f32>(accum / max(weightSum, 1e-4), 1.0);
+}
+`;
+}
+
 /**
  * Guards WebGPU surface/attachment dimensions against `0x0`, negative, `NaN`/`Infinity`,
  * and dimensions exceeding `device.limits.maxTextureDimension2D`.
@@ -567,6 +672,8 @@ export function getPostProcessShaderSources(): Record<string, string> {
     atmosSsrSingle: makeAtmosSsrWGSL(false),
     atmosSsrMsaa: makeAtmosSsrWGSL(true),
     blur: BLUR_WGSL,
+    dofSingle: makeDofWGSL(false),
+    dofMsaa: makeDofWGSL(true),
     composite: COMPOSITE_WGSL,
     fxaa: FXAA_WGSL,
   };
@@ -592,6 +699,11 @@ export interface PostProcessConfig {
   saturation: number;
   toneMapping?: ToneMappingMode;
   fxaaEnabled?: boolean;
+  dofEnabled?: boolean;
+  dofFocusDistance?: number;
+  dofAperture?: number;
+  dofFocalLength?: number;
+  dofMaxBlur?: number;
 }
 
 export class PostProcessor {
@@ -603,6 +715,7 @@ export class PostProcessor {
   private ssaoTex: GPUTexture | null = null;
   private ssaoBlurTex: GPUTexture | null = null;
   private atmosTex: GPUTexture | null = null;
+  private dofTex: GPUTexture | null = null;
   private ldrFxaaTex: GPUTexture | null = null;
   private bloomMips: GPUTexture[] = [];
   private bloomMipDims: Array<[number, number]> = [];
@@ -614,11 +727,13 @@ export class PostProcessor {
   private readonly ssaoUniformBuf: GPUBuffer;
   private readonly atmosUniformBuf: GPUBuffer;
   private readonly blurUniformBuf: GPUBuffer;
+  private readonly dofUniformBuf: GPUBuffer;
   private readonly compositeUniformBuf: GPUBuffer;
   private readonly fxaaUniformBuf: GPUBuffer;
   private readonly ssaoData = new Float32Array(8);
   private readonly atmosData = new Float32Array(44); // 2x mat4 + 3x vec4 = 176 bytes
   private readonly blurData = new Float32Array(16 * 64); // 16 x 256B dynamic slots (up to 7 bloom mips)
+  private readonly dofData = new Float32Array(8);
   private readonly compositeData = new Float32Array(8);
   private readonly fxaaData = new Float32Array(4);
 
@@ -630,6 +745,7 @@ export class PostProcessor {
 
   private readonly ssaoPipe: GPURenderPipeline;
   private readonly atmosPipe: GPURenderPipeline;
+  private readonly dofPipe: GPURenderPipeline;
   private readonly ssaoBlurPipe: GPURenderPipeline;
   private readonly bloomPrefilterPipe: GPURenderPipeline;
   private readonly bloomDownPipe: GPURenderPipeline;
@@ -640,11 +756,13 @@ export class PostProcessor {
 
   private ssaoBG!: GPUBindGroup;
   private atmosBG!: GPUBindGroup;
+  private dofBG: GPUBindGroup | null = null;
   private ssaoBlurBG!: GPUBindGroup;
   private bloomPrefilterBG!: GPUBindGroup;
   private bloomDownBGs: GPUBindGroup[] = [];
   private bloomUpBGs: GPUBindGroup[] = [];
   private compositeBG!: GPUBindGroup;
+  private compositeDofBG: GPUBindGroup | null = null;
   private fxaaBG: GPUBindGroup | null = null;
 
   constructor(
@@ -669,6 +787,10 @@ export class PostProcessor {
     });
     this.blurUniformBuf = device.createBuffer({
       size: 16 * 256,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.dofUniformBuf = device.createBuffer({
+      size: 32,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.compositeUniformBuf = device.createBuffer({
@@ -736,6 +858,14 @@ export class PostProcessor {
       layout: device.createPipelineLayout({ bindGroupLayouts: [this.atmosLayout] }),
       vertex: { module: atmosMod, entryPoint: 'vs_fs' },
       fragment: { module: atmosMod, entryPoint: 'fs_atmos_ssr', targets: [{ format: 'rgba16float' }] },
+      primitive: { topology: 'triangle-list' },
+    });
+
+    const dofMod = device.createShaderModule({ code: makeDofWGSL(isMsaa) });
+    this.dofPipe = device.createRenderPipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.atmosLayout] }),
+      vertex: { module: dofMod, entryPoint: 'vs_fs' },
+      fragment: { module: dofMod, entryPoint: 'fs_dof', targets: [{ format: 'rgba16float' }] },
       primitive: { topology: 'triangle-list' },
     });
 
@@ -1085,6 +1215,63 @@ export class PostProcessor {
       }
     }
 
+    // 3b. Optional Physical Thin-Lens Linear HDR Bokeh Depth of Field (lazy VRAM allocation)
+    let activeCompositeBG = this.compositeBG;
+    if (cfg.dofEnabled) {
+      if (!this.dofTex || !this.dofBG || !this.compositeDofBG) {
+        this.dofTex = this.device.createTexture({
+          size: [this.width, this.height, 1],
+          format: 'rgba16float',
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        });
+        this.dofBG = this.device.createBindGroup({
+          layout: this.atmosLayout,
+          entries: [
+            { binding: 0, resource: { buffer: this.dofUniformBuf } },
+            { binding: 1, resource: this.hdrColorTex!.createView() },
+            { binding: 2, resource: this.depthTex!.createView() },
+            { binding: 3, resource: this.sampler },
+          ],
+        });
+        this.compositeDofBG = this.device.createBindGroup({
+          layout: this.compositeLayout,
+          entries: [
+            { binding: 0, resource: { buffer: this.compositeUniformBuf } },
+            { binding: 1, resource: this.dofTex.createView() },
+            { binding: 2, resource: this.bloomMips[0].createView() },
+            { binding: 3, resource: this.ssaoBlurTex!.createView() },
+            { binding: 4, resource: this.atmosTex!.createView() },
+            { binding: 5, resource: this.sampler },
+          ],
+        });
+      }
+      const fM = Math.max(8, Math.min(400, cfg.dofFocalLength ?? 50)) * 0.001;
+      const nStop = Math.max(0.7, Math.min(32, cfg.dofAperture ?? 2.8));
+      const focusDist = Math.max(fM + 0.05, cfg.dofFocusDistance ?? 10.0);
+      const maxBlurPx = Math.max(0.5, Math.min(32, cfg.dofMaxBlur ?? 12.0));
+      const cocScalePx = ((fM * fM) / (nStop * (focusDist - fM))) * (this.height / 0.048);
+
+      this.dofData[0] = this.width;
+      this.dofData[1] = this.height;
+      this.dofData[2] = near;
+      this.dofData[3] = far;
+      this.dofData[4] = focusDist;
+      this.dofData[5] = cocScalePx;
+      this.dofData[6] = maxBlurPx;
+      this.dofData[7] = 0;
+      this.device.queue.writeBuffer(this.dofUniformBuf, 0, this.dofData);
+
+      const pDof = encoder.beginRenderPass({
+        colorAttachments: [{ view: this.dofTex.createView(), loadOp: 'clear', storeOp: 'store' }],
+      });
+      pDof.setPipeline(this.dofPipe);
+      pDof.setBindGroup(0, this.dofBG);
+      pDof.draw(3);
+      pDof.end();
+
+      activeCompositeBG = this.compositeDofBG;
+    }
+
     // 4. Final Blender AgX / ACES / Neutral Tone Mapping + IEC sRGB Composite -> Swapchain
     // Normalize additive mip energy across adaptive pyramid depths (3.0/steps matches 4-mip baseline)
     const bloomEnergyScale = steps > 0 ? 3.0 / steps : 1.0;
@@ -1118,7 +1305,7 @@ export class PostProcessor {
         colorAttachments: [{ view: this.ldrFxaaTex.createView(), loadOp: 'clear', storeOp: 'store' }],
       });
       pComp.setPipeline(this.compositeLdrPipe);
-      pComp.setBindGroup(0, this.compositeBG);
+      pComp.setBindGroup(0, activeCompositeBG);
       pComp.draw(3);
       pComp.end();
 
@@ -1140,7 +1327,7 @@ export class PostProcessor {
         colorAttachments: [{ view: swapView, loadOp: 'clear', storeOp: 'store' }],
       });
       pComp.setPipeline(this.compositePipe);
-      pComp.setBindGroup(0, this.compositeBG);
+      pComp.setBindGroup(0, activeCompositeBG);
       pComp.draw(3);
       pComp.end();
     }
@@ -1161,6 +1348,10 @@ export class PostProcessor {
     this.ssaoBlurTex = null;
     this.atmosTex?.destroy();
     this.atmosTex = null;
+    this.dofTex?.destroy();
+    this.dofTex = null;
+    this.dofBG = null;
+    this.compositeDofBG = null;
     this.ldrFxaaTex?.destroy();
     this.ldrFxaaTex = null;
     this.fxaaBG = null;
@@ -1181,6 +1372,7 @@ export class PostProcessor {
     this.ssaoUniformBuf.destroy();
     this.atmosUniformBuf.destroy();
     this.blurUniformBuf.destroy();
+    this.dofUniformBuf.destroy();
     this.compositeUniformBuf.destroy();
     this.fxaaUniformBuf.destroy();
   }

@@ -37,6 +37,12 @@ export interface EngineOptions extends WasmLoadOptions {
   skyZenith?: ColorRGB;
   backdropMode?: 'sky' | 'studio';
   toneMapping?: ToneMappingMode;
+  fxaaEnabled?: boolean;
+  dofEnabled?: boolean;
+  dofFocusDistance?: number;
+  dofAperture?: number;
+  dofFocalLength?: number;
+  dofMaxBlur?: number;
   powerPreference?: GPUPowerPreference;
   maxPixelRatio?: number;
   initialCapacity?: number;
@@ -476,6 +482,12 @@ export async function createEngine(options: EngineOptions): Promise<BaryEngine> 
     skyZenith: options.skyZenith,
     backdropMode: options.backdropMode,
     toneMapping: options.toneMapping,
+    fxaaEnabled: options.fxaaEnabled,
+    dofEnabled: options.dofEnabled,
+    dofFocusDistance: options.dofFocusDistance,
+    dofAperture: options.dofAperture,
+    dofFocalLength: options.dofFocalLength,
+    dofMaxBlur: options.dofMaxBlur,
   });
 
   const world = new WasmWorld(wasmModule, options.initialCapacity ?? 1024);
