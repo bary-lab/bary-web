@@ -2,6 +2,15 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.52] - 2026-12-28
+
+### Fixed & Added — Synchronized HDRI Environment Rotation Across PBR IBL & Skybox + CAD ViewCube Presets (Zero WASM Growth)
+- **Fixed HDRI Skybox vs PBR IBL Yaw Desynchronization (`packages/engine/src/renderer/{shaders,pipeline}.ts`, `compat/three.ts`, `index.ts`)**:
+  - Fixed a rendering bug where rotating an HDRI via `renderer.backgroundRotation` rotated `SKY_WGSL` while leaving diffuse irradiance (`irradianceCubemap`), GGX specular reflections, chromatic-dispersed & non-dispersive glass refractions, Charlie sheen, and clearcoat IBL frozen at `0°` in `PBR_WGSL`.
+  - Applied the exact shared Y-axis azimuth rotation (`scene.backgroundParams.zw`) across all 6 cubemap lookups in `PBR_WGSL` (**0 B `SceneUniforms` growth, 0 B WASM growth**), exported CPU mirror `rotateEnvDirection()`, and synced `THREE.Scene.environmentRotation` / `backgroundRotation` in `bary/three`.
+- **CAD ViewCube Standard View Presets (`packages/engine/src/controls/orbit.ts`, `index.ts`)**:
+  - Added `OrbitControls.setViewPreset('front' | 'back' | 'left' | 'right' | 'top' | 'bottom' | 'iso' | 'isoBack', options)` with smooth shortest-arc cubic ease-in-out flight or instant snap (`durationSec <= 0`), including exact 35.264° CAD isometric elevation.
+
 ## [2.4.51] - 2026-12-28
 
 ### Added & Fixed — Parented Light World-Transform Fix, `setViewOffset` Sub-Frustum Cameras & Physical Radiometric Unit Converters (Zero WASM Growth)

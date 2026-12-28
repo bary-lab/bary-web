@@ -1170,13 +1170,18 @@ fn shadePBR_HDR(
   let FmsEms = Fms * Ems;
   let kD = (1.0 - metallic) * clamp(vec3<f32>(1.0) - (FssEss + FmsEms), vec3<f32>(0.0), vec3<f32>(1.0));
 
-  let irradiance = textureSampleLevel(irradianceCubemap, iblSampler, N, 0.0).rgb;
+  let cosEnvR = scene.backgroundParams.z;
+  let sinEnvR = scene.backgroundParams.w;
+  let envN = normalize(vec3<f32>(N.x * cosEnvR + N.z * sinEnvR, N.y, -N.x * sinEnvR + N.z * cosEnvR));
+  let irradiance = textureSampleLevel(irradianceCubemap, iblSampler, envN, 0.0).rgb;
   let diffuseIBL = irradiance * albedo * (1.0 - transmission);
 
   let iblIntensity = scene.cameraPos.w;
   let R = anisoBentReflect(V, N, aB, anisotropy, roughness);
   let Rcc = reflect(-V, N);
-  let prefilteredSpec = textureSampleLevel(envCubemap, iblSampler, R, roughness * MAX_IBL_LOD).rgb;
+  let envR = normalize(vec3<f32>(R.x * cosEnvR + R.z * sinEnvR, R.y, -R.x * sinEnvR + R.z * cosEnvR));
+  let envRcc = normalize(vec3<f32>(Rcc.x * cosEnvR + Rcc.z * sinEnvR, Rcc.y, -Rcc.x * sinEnvR + Rcc.z * cosEnvR));
+  let prefilteredSpec = textureSampleLevel(envCubemap, iblSampler, envR, roughness * MAX_IBL_LOD).rgb;
   let specularIBL = prefilteredSpec * (FssEss + FmsEms);
   let hasOpaqueBackdrop = (drawBatch.w & 2u) != 0u;
   var refractIBL = vec3<f32>(0.0);
@@ -1202,10 +1207,13 @@ fn shadePBR_HDR(
       let tR = select(dR, Rcc, dot(dR, dR) < 1e-4);
       let tG = select(dG, Rcc, dot(dG, dG) < 1e-4);
       let tB = select(dB, Rcc, dot(dB, dB) < 1e-4);
+      let envTR = normalize(vec3<f32>(tR.x * cosEnvR + tR.z * sinEnvR, tR.y, -tR.x * sinEnvR + tR.z * cosEnvR));
+      let envTG = normalize(vec3<f32>(tG.x * cosEnvR + tG.z * sinEnvR, tG.y, -tG.x * sinEnvR + tG.z * cosEnvR));
+      let envTB = normalize(vec3<f32>(tB.x * cosEnvR + tB.z * sinEnvR, tB.y, -tB.x * sinEnvR + tB.z * cosEnvR));
       let refrSpec = vec3<f32>(
-        textureSampleLevel(envCubemap, iblSampler, tR, refrLod).r,
-        textureSampleLevel(envCubemap, iblSampler, tG, refrLod).g,
-        textureSampleLevel(envCubemap, iblSampler, tB, refrLod).b
+        textureSampleLevel(envCubemap, iblSampler, envTR, refrLod).r,
+        textureSampleLevel(envCubemap, iblSampler, envTG, refrLod).g,
+        textureSampleLevel(envCubemap, iblSampler, envTB, refrLod).b
       );
       if (hasOpaqueBackdrop) {
         let pR = projectRefractedUV(worldPos, tR, V, refrDist);
@@ -1229,7 +1237,8 @@ fn shadePBR_HDR(
     } else {
       let refractDir = refract(-V, N, 1.0 / baseIor);
       let tDir = select(refractDir, Rcc, dot(refractDir, refractDir) < 1e-4);
-      let refrSpec = textureSampleLevel(envCubemap, iblSampler, tDir, refrLod).rgb;
+      let envTDir = normalize(vec3<f32>(tDir.x * cosEnvR + tDir.z * sinEnvR, tDir.y, -tDir.x * sinEnvR + tDir.z * cosEnvR));
+      let refrSpec = textureSampleLevel(envCubemap, iblSampler, envTDir, refrLod).rgb;
       if (hasOpaqueBackdrop) {
         let proj = projectRefractedUV(worldPos, tDir, V, refrDist);
         let bgCol = sampleOpaqueSceneBlurred(proj.xy, roughness);
@@ -1241,13 +1250,13 @@ fn shadePBR_HDR(
   }
   let sheenIBL = select(
     vec3<f32>(0.0),
-    textureSampleLevel(envCubemap, iblSampler, Rcc, sheenRough * MAX_IBL_LOD).rgb * sheenColor * sheenAlbedoV,
+    textureSampleLevel(envCubemap, iblSampler, envRcc, sheenRough * MAX_IBL_LOD).rgb * sheenColor * sheenAlbedoV,
     maxSheen > 0.001
   );
 
   var clearcoatIBL = vec3<f32>(0.0);
   if (clearcoat > 0.001) {
-    let ccPrefiltered = textureSampleLevel(envCubemap, iblSampler, Rcc, ccRough * MAX_IBL_LOD).rgb;
+    let ccPrefiltered = textureSampleLevel(envCubemap, iblSampler, envRcc, ccRough * MAX_IBL_LOD).rgb;
     let ccBrdf = textureSampleLevel(brdfLut, iblSampler, vec2<f32>(NdotV, ccRough), 0.0).rg;
     let ccF = fresnelSchlickRoughness(NdotV, vec3<f32>(0.04), ccRough);
     clearcoatIBL = ccPrefiltered * (ccF * ccBrdf.x + ccBrdf.y) * clearcoat;

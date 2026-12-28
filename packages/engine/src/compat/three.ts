@@ -1582,7 +1582,9 @@ export class Scene extends Object3D {
   fog: Fog | FogExp2 | null = null;
   backgroundBlurriness?: number;
   backgroundIntensity?: number;
+  backgroundRotation?: number | Euler;
   environmentIntensity?: number;
+  environmentRotation?: number | Euler;
 }
 
 export class PerspectiveCamera extends Object3D {
@@ -2046,6 +2048,13 @@ export class WebGPURenderer {
     }
     if (scene.environmentIntensity !== undefined && Number.isFinite(scene.environmentIntensity)) {
       eng.renderer.iblIntensity = Math.max(0, scene.environmentIntensity);
+    }
+    const envYawSrc = scene.environmentRotation ?? scene.backgroundRotation;
+    if (envYawSrc !== undefined) {
+      const yaw = typeof envYawSrc === 'number' ? envYawSrc : envYawSrc.y;
+      if (Number.isFinite(yaw)) {
+        eng.renderer.backgroundRotation = yaw;
+      }
     }
     if (scene.fog instanceof FogExp2) {
       eng.renderer.fogColor = scene.fog.color.toLinearTuple();

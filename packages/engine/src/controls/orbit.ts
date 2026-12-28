@@ -14,6 +14,29 @@ export interface OrbitControlsOptions {
   autoRotateSpeed?: number;
 }
 
+export type OrbitViewPreset =
+  | 'front'
+  | 'back'
+  | 'left'
+  | 'right'
+  | 'top'
+  | 'bottom'
+  | 'iso'
+  | 'isoBack';
+
+export interface OrbitViewPresetOptions {
+  /** Flight duration in seconds (`<= 0` snaps immediately; default `0.45`). */
+  durationSec?: number;
+  /** Optional orbit radius override. */
+  radius?: number;
+  /** Optional orbit target override. */
+  target?: Vec3Tuple;
+  /** Optional orthographic half-height transition target. */
+  orthoHalfHeight?: number;
+  /** Invoked once when the camera reaches the preset view. */
+  onComplete?: () => void;
+}
+
 export interface OrbitFlyToOptions {
   /** Destination camera eye position (derives `radius`, `theta`, `phi` relative to `target`). */
   position?: Vec3Tuple;
@@ -238,6 +261,59 @@ export class OrbitControls {
     this.targetTheta = this.theta;
     this.targetPhi = this.phi;
     this.targetOrthoHalfHeight = this.orthoHalfHeight;
+  }
+
+  /**
+   * Smoothly transitions (or snaps when `durationSec <= 0`) to a standard CAD ViewCube orientation:
+   * `'front' | 'back' | 'left' | 'right' | 'top' | 'bottom' | 'iso' | 'isoBack'`.
+   */
+  setViewPreset(preset: OrbitViewPreset, options: OrbitViewPresetOptions = {}): void {
+    const isoPhi = Math.acos(1 / Math.sqrt(3)); // ~54.7356° from +Y (exact 35.264° CAD isometric elevation)
+    let theta = 0;
+    let phi = Math.PI * 0.5;
+    switch (preset) {
+      case 'front':
+        theta = 0;
+        phi = Math.PI * 0.5;
+        break;
+      case 'back':
+        theta = Math.PI;
+        phi = Math.PI * 0.5;
+        break;
+      case 'right':
+        theta = Math.PI * 0.5;
+        phi = Math.PI * 0.5;
+        break;
+      case 'left':
+        theta = -Math.PI * 0.5;
+        phi = Math.PI * 0.5;
+        break;
+      case 'top':
+        theta = 0;
+        phi = 0.08;
+        break;
+      case 'bottom':
+        theta = 0;
+        phi = Math.PI - 0.08;
+        break;
+      case 'iso':
+        theta = Math.PI * 0.25;
+        phi = isoPhi;
+        break;
+      case 'isoBack':
+        theta = -Math.PI * 0.75;
+        phi = isoPhi;
+        break;
+    }
+    this.flyTo({
+      theta,
+      phi,
+      radius: options.radius,
+      target: options.target,
+      orthoHalfHeight: options.orthoHalfHeight,
+      durationSec: options.durationSec ?? 0.45,
+      onComplete: options.onComplete,
+    });
   }
 
   /**

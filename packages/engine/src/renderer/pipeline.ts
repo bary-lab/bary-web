@@ -241,6 +241,25 @@ export function computeBackgroundMipLod(blurriness: number, mipCount = 6): numbe
 }
 
 /**
+ * Exact CPU mirror of the Y-axis HDRI azimuth rotation shared by `SKY_WGSL` and `PBR_WGSL`
+ * (`backgroundParams.zw = [cos(yaw), sin(yaw)]`), keeping skybox, diffuse irradiance, specular IBL,
+ * glass refraction, sheen, and clearcoat reflections locked in alignment.
+ */
+export function rotateEnvDirection(
+  dir: readonly [number, number, number],
+  yawRadians: number,
+): [number, number, number] {
+  const r = Number.isFinite(yawRadians) ? yawRadians : 0;
+  const c = Math.cos(r);
+  const s = Math.sin(r);
+  const rx = dir[0] * c + dir[2] * s;
+  const ry = dir[1];
+  const rz = -dir[0] * s + dir[2] * c;
+  const len = Math.hypot(rx, ry, rz) || 1;
+  return [rx / len, ry / len, rz / len];
+}
+
+/**
  * Result of projecting a Snell-refracted world point onto the opaque HDR scene backdrop.
  * `fade` smoothly falls off to `0` near screen borders (`< 6%` margin) to blend back into the PMREM cubemap.
  */

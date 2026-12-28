@@ -106,4 +106,35 @@ describe('OrbitControls Orthographic Zoom, Camera-Basis Pan, Multi-Touch & focus
       g.window = prevWindow;
     }
   });
+
+  it('transitions to standard CAD ViewCube presets via setViewPreset (instant & smooth cubic flight)', () => {
+    const cam = new PerspectiveCamera({ position: [0, 0, 10], target: [0, 0, 0], fov: 45 });
+    const el = createMockElement();
+    const controls = new OrbitControls(cam, el as unknown as HTMLElement, { damping: 1.0 });
+
+    // Instant snap to Right (+X)
+    controls.setViewPreset('right', { durationSec: 0, radius: 10 });
+    expect(cam.position[0]).toBeCloseTo(10, 4);
+    expect(cam.position[1]).toBeCloseTo(0, 4);
+    expect(cam.position[2]).toBeCloseTo(0, 4);
+
+    // Instant snap to true 35.264° isometric (+X, +Y, +Z equidistant)
+    controls.setViewPreset('iso', { durationSec: 0, radius: Math.sqrt(300) });
+    expect(cam.position[0]).toBeCloseTo(10, 3);
+    expect(cam.position[1]).toBeCloseTo(10, 3);
+    expect(cam.position[2]).toBeCloseTo(10, 3);
+
+    // Smooth cubic ease-in-out flight to Top (+Y)
+    let arrived = false;
+    controls.setViewPreset('top', { durationSec: 0.4, onComplete: () => { arrived = true; } });
+    expect(controls.isFlying).toBe(true);
+    controls.update(0.2);
+    expect(arrived).toBe(false);
+    controls.update(0.25);
+    expect(arrived).toBe(true);
+    expect(controls.isFlying).toBe(false);
+    expect(cam.position[1]).toBeGreaterThan(15);
+
+    controls.dispose();
+  });
 });

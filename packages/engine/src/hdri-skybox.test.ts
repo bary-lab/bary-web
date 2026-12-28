@@ -7,8 +7,9 @@ import {
   SCENE_UNIFORM_FLOATS,
   computeBackgroundMipLod,
   packBackdropModeId,
+  rotateEnvDirection,
 } from './index.js';
-import { SKY_WGSL } from './renderer/shaders.js';
+import { PBR_WGSL, SKY_WGSL } from './renderer/shaders.js';
 import { WebGPURenderer } from './renderer/pipeline.js';
 import { encodeRadianceHDR } from './renderer/hdr.js';
 
@@ -105,7 +106,7 @@ function createFullMockDevice() {
 
 describe('PMREM HDRI Environment Skybox & 256x256 Sharp Cubemaps (v2.4.7)', () => {
   it('maintains 16-byte WGSL uniform alignment and encodes backdrop modes accurately', () => {
-    expect(BARY_VERSION).toBe('2.4.51');
+    expect(BARY_VERSION).toBe('2.4.52');
     expect(SCENE_UNIFORM_FLOATS).toBe(112);
     expect(SCENE_UNIFORM_BYTES).toBe(448);
     expect(SCENE_UNIFORM_BYTES % 16).toBe(0);
@@ -129,6 +130,21 @@ describe('PMREM HDRI Environment Skybox & 256x256 Sharp Cubemaps (v2.4.7)', () =
     expect(SKY_WGSL).toContain('if (scene.skyHorizon.w > 1.5)');
     expect(SKY_WGSL).toContain('textureSampleLevel(envMap, envSampler, rotDir, lod)');
     expect(IBL_SHADER_SOURCES.envPrefilter).toContain('if (params.roughness <= 0.005)');
+    // PBR IBL must rotate irradiance, specular, refraction, sheen, and clearcoat identically to SKY_WGSL
+    expect(PBR_WGSL).toContain('textureSampleLevel(irradianceCubemap, iblSampler, envN, 0.0)');
+    expect(PBR_WGSL).toContain('textureSampleLevel(envCubemap, iblSampler, envR, roughness * MAX_IBL_LOD)');
+    expect(PBR_WGSL).toContain('textureSampleLevel(envCubemap, iblSampler, envTDir, refrLod)');
+    expect(PBR_WGSL).toContain('textureSampleLevel(envCubemap, iblSampler, envRcc, ccRough * MAX_IBL_LOD)');
+
+    // Verify CPU mirror `rotateEnvDirection` matches +90 deg and 180 deg Y-axis HDRI yaw
+    const d0 = rotateEnvDirection([1, 0, 0], 0);
+    expect(d0[0]).toBeCloseTo(1, 6);
+    expect(d0[2]).toBeCloseTo(0, 6);
+    const d90 = rotateEnvDirection([1, 0, 0], Math.PI / 2);
+    expect(d90[0]).toBeCloseTo(0, 6);
+    expect(d90[2]).toBeCloseTo(-1, 6);
+    const d180 = rotateEnvDirection([0, 0, 1], Math.PI);
+    expect(d180[2]).toBeCloseTo(-1, 6);
   });
 
   it('allocates 256x256x6 sharp PMREM cubemaps in IBLResources', () => {
