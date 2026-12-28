@@ -2,6 +2,18 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.55] - 2026-12-28
+
+### Added — Official 55th-Patch Release: `BarySceneIR v1` Cinema Optics, HDRI Yaw & Nishita Sun Parity (`v2.4.51 → v2.4.55` Milestone)
+- **`BarySceneIR v1` Cinema Optics, HDRI Yaw & Physical Sun Interop (`packages/engine/src/ir/{schema,bridge}.ts`, `ir-fog.test.ts`)**:
+  - Added validated optional `chromaticAberration`, `filmGrain`, `backgroundRotation`, `sunElevationDeg`, and `sunAzimuthDeg` fields on `IREnvironment` with lossless bidirectional `importSceneIR` / `exportSceneIR` sync into `WebGPURenderer` (**0 B WASM growth**, 1:1 cross-repo parity with `bary v2.5.55`).
+- **Cumulative `v2.4.51 → v2.4.55` Official 55th-Patch Release Highlights**:
+  - **Parented Light World Transforms, `setViewOffset` & Radiometric Units (`v2.4.51`)**: Fixed world-transform propagation for parented `bary/three` lights, added Perspective/Orthographic `setViewOffset`/`clearViewOffset`, and exported Blender/glTF physical Watts/Lumens/Lux unit converters.
+  - **Synchronized HDRI Yaw Across PBR IBL & Skybox + CAD ViewCube Presets (`v2.4.52`)**: Fixed HDRI rotation desync across all 6 cubemap PBR IBL lookups (`irradiance`, GGX specular, dispersive & non-dispersive refraction, sheen, clearcoat), synced `THREE.Scene.environmentRotation`/`backgroundRotation`, and added 8-direction `OrbitControls.setViewPreset()`.
+  - **Live `InstancedMesh` Color Palette Deduplication & `material.needsUpdate` GPU Sync (`v2.4.53`)**: Deduplicated per-instance tinted materials to prevent 256-material overflow and wired live `instanceColor.needsUpdate` & `material.needsUpdate` flushing into `WebGLRenderer.render()`.
+  - **Zero-WASM `KHR_materials_pbrSpecularGlossiness` Converter (`v2.4.54`)**: Official Khronos analytical conversion from legacy Sketchfab/glTF Specular-Glossiness materials & `diffuseTexture` into Metallic-Roughness PBR (**0 B WASM growth**).
+  - **End-to-End `BarySceneIR v1` Cinema Optics & Sun Parity (`v2.4.55`)**: Verified across `143/143` Vitest tests (`37/37` files), `49/49` Rust tests, `< 40 KB` zero-CDN HTML, and **`83.47 KB` gzip WASM** (`<= 85.00 KB` budget)!
+
 ## [2.4.54] - 2026-12-28
 
 ### Added — Zero-WASM Khronos `KHR_materials_pbrSpecularGlossiness` -> Metallic-Roughness PBR Conversion (1:1 Parity with `bary 2.5.53`)

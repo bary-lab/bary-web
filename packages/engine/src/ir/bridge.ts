@@ -77,6 +77,9 @@ export interface IRSceneLike {
     bloomIntensity?: number;
     bloomThreshold?: number;
     vignette?: number;
+    chromaticAberration?: number;
+    filmGrain?: number;
+    backgroundRotation?: number;
   };
   readonly physics?: {
     addBody(
@@ -355,6 +358,15 @@ export function importSceneIR(
     if (snapshot.environment.vignette !== undefined) {
       scene.renderer.vignette = Math.max(0, Math.min(1, snapshot.environment.vignette));
     }
+    if (snapshot.environment.chromaticAberration !== undefined) {
+      scene.renderer.chromaticAberration = Math.max(0, Math.min(0.05, snapshot.environment.chromaticAberration));
+    }
+    if (snapshot.environment.filmGrain !== undefined) {
+      scene.renderer.filmGrain = Math.max(0, Math.min(1, snapshot.environment.filmGrain));
+    }
+    if (snapshot.environment.backgroundRotation !== undefined) {
+      scene.renderer.backgroundRotation = snapshot.environment.backgroundRotation;
+    }
   }
 
   // 2. Active Camera
@@ -572,10 +584,22 @@ export function exportSceneIR(
   const liveBloomInt = scene.renderer?.bloomIntensity;
   const liveBloomThresh = scene.renderer?.bloomThreshold;
   const liveVignette = scene.renderer?.vignette;
+  const liveCA = scene.renderer?.chromaticAberration;
+  const liveGrain = scene.renderer?.filmGrain;
+  const liveBgRot = scene.renderer?.backgroundRotation;
   const fogPatch: Partial<
     Pick<
       IREnvironment,
-      'fogColor' | 'fogDensity' | 'fogHeightFalloff' | 'fogAnisotropy' | 'bloomIntensity' | 'bloomThreshold' | 'vignette'
+      | 'fogColor'
+      | 'fogDensity'
+      | 'fogHeightFalloff'
+      | 'fogAnisotropy'
+      | 'bloomIntensity'
+      | 'bloomThreshold'
+      | 'vignette'
+      | 'chromaticAberration'
+      | 'filmGrain'
+      | 'backgroundRotation'
     >
   > = {
     ...(liveFogDensity !== undefined && liveFogDensity > 0
@@ -597,6 +621,9 @@ export function exportSceneIR(
     ...(liveBloomInt !== undefined ? { bloomIntensity: roundClean(Math.max(0, liveBloomInt)) } : {}),
     ...(liveBloomThresh !== undefined ? { bloomThreshold: roundClean(Math.max(0, liveBloomThresh)) } : {}),
     ...(liveVignette !== undefined ? { vignette: roundClean(Math.max(0, Math.min(1, liveVignette))) } : {}),
+    ...(liveCA !== undefined ? { chromaticAberration: roundClean(Math.max(0, Math.min(0.05, liveCA))) } : {}),
+    ...(liveGrain !== undefined ? { filmGrain: roundClean(Math.max(0, Math.min(1, liveGrain))) } : {}),
+    ...(liveBgRot !== undefined && Math.abs(liveBgRot) > 1e-5 ? { backgroundRotation: roundClean(liveBgRot) } : {}),
   };
   const environment: IREnvironment = binding
     ? {
@@ -628,6 +655,9 @@ export function exportSceneIR(
         ...(liveBloomInt !== undefined ? { bloomIntensity: roundClean(Math.max(0, liveBloomInt)) } : {}),
         ...(liveBloomThresh !== undefined ? { bloomThreshold: roundClean(Math.max(0, liveBloomThresh)) } : {}),
         ...(liveVignette !== undefined ? { vignette: roundClean(Math.max(0, Math.min(1, liveVignette))) } : {}),
+        ...(liveCA !== undefined ? { chromaticAberration: roundClean(Math.max(0, Math.min(0.05, liveCA))) } : {}),
+        ...(liveGrain !== undefined ? { filmGrain: roundClean(Math.max(0, Math.min(1, liveGrain))) } : {}),
+        ...(liveBgRot !== undefined && Math.abs(liveBgRot) > 1e-5 ? { backgroundRotation: roundClean(liveBgRot) } : {}),
       }
     : {
         background: scene.renderer?.skyHorizon

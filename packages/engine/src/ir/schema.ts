@@ -70,6 +70,11 @@ export interface IREnvironment {
   bloomIntensity?: number;
   bloomThreshold?: number;
   vignette?: number;
+  chromaticAberration?: number;
+  filmGrain?: number;
+  backgroundRotation?: number;
+  sunElevationDeg?: number;
+  sunAzimuthDeg?: number;
 }
 
 export type IRCameraProjection = 'perspective' | 'orthographic';
@@ -505,6 +510,55 @@ export function validateSceneIR(input: unknown): IRParseResult {
         path: '$.environment.vignette',
         code: 'INVALID_VIGNETTE',
         message: 'environment.vignette must be a finite number in [0, 1].',
+        severity: 'error',
+      });
+    }
+    if (
+      env.chromaticAberration !== undefined &&
+      (!isFiniteNumber(env.chromaticAberration) || env.chromaticAberration < 0 || env.chromaticAberration > 0.05)
+    ) {
+      errors.push({
+        path: '$.environment.chromaticAberration',
+        code: 'INVALID_CHROMATIC_ABERRATION',
+        message: 'environment.chromaticAberration must be a finite number in [0, 0.05].',
+        severity: 'error',
+      });
+    }
+    if (env.filmGrain !== undefined && (!isFiniteNumber(env.filmGrain) || env.filmGrain < 0 || env.filmGrain > 1)) {
+      errors.push({
+        path: '$.environment.filmGrain',
+        code: 'INVALID_FILM_GRAIN',
+        message: 'environment.filmGrain must be a finite number in [0, 1].',
+        severity: 'error',
+      });
+    }
+    if (env.backgroundRotation !== undefined && !isFiniteNumber(env.backgroundRotation)) {
+      errors.push({
+        path: '$.environment.backgroundRotation',
+        code: 'INVALID_BACKGROUND_ROTATION',
+        message: 'environment.backgroundRotation must be a finite number (radians).',
+        severity: 'error',
+      });
+    }
+    if (
+      env.sunElevationDeg !== undefined &&
+      (!isFiniteNumber(env.sunElevationDeg) || env.sunElevationDeg < -15 || env.sunElevationDeg > 90)
+    ) {
+      errors.push({
+        path: '$.environment.sunElevationDeg',
+        code: 'INVALID_SUN_ELEVATION',
+        message: 'environment.sunElevationDeg must be a finite number in [-15, 90].',
+        severity: 'error',
+      });
+    }
+    if (
+      env.sunAzimuthDeg !== undefined &&
+      (!isFiniteNumber(env.sunAzimuthDeg) || env.sunAzimuthDeg < -360 || env.sunAzimuthDeg > 360)
+    ) {
+      errors.push({
+        path: '$.environment.sunAzimuthDeg',
+        code: 'INVALID_SUN_AZIMUTH',
+        message: 'environment.sunAzimuthDeg must be a finite number in [-360, 360].',
         severity: 'error',
       });
     }

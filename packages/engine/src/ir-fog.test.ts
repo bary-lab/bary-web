@@ -161,4 +161,66 @@ describe('BarySceneIR v1 atmospheric fog interop (v2.4.45)', () => {
 
     world.dispose();
   });
+
+  it('validates and round-trips chromaticAberration, filmGrain, backgroundRotation, and Nishita sun angles (v2.4.55)', async () => {
+    expect(
+      validateSceneIR(
+        makeBaseIR({
+          chromaticAberration: 0.004,
+          filmGrain: 0.08,
+          backgroundRotation: 1.5708,
+          sunElevationDeg: 18.5,
+          sunAzimuthDeg: 142.0,
+        }),
+      ).ok,
+    ).toBe(true);
+
+    expect(validateSceneIR(makeBaseIR({ chromaticAberration: 0.2 })).errors.some((e) => e.code === 'INVALID_CHROMATIC_ABERRATION')).toBe(true);
+    expect(validateSceneIR(makeBaseIR({ filmGrain: 1.5 })).errors.some((e) => e.code === 'INVALID_FILM_GRAIN')).toBe(true);
+    expect(validateSceneIR(makeBaseIR({ backgroundRotation: Number.NaN })).errors.some((e) => e.code === 'INVALID_BACKGROUND_ROTATION')).toBe(true);
+    expect(validateSceneIR(makeBaseIR({ sunElevationDeg: 95 })).errors.some((e) => e.code === 'INVALID_SUN_ELEVATION')).toBe(true);
+    expect(validateSceneIR(makeBaseIR({ sunAzimuthDeg: 400 })).errors.some((e) => e.code === 'INVALID_SUN_AZIMUTH')).toBe(true);
+
+    const mod = await loadBaryWasm();
+    const world = new WasmWorld(mod, 32);
+    const renderer = {
+      exposure: 1.0,
+      skyHorizon: [0.05, 0.08, 0.14] as [number, number, number],
+      toneMapping: 'agx-punchy' as const,
+      chromaticAberration: 0,
+      filmGrain: 0,
+      backgroundRotation: 0,
+    };
+    const sceneLike: IRSceneLike = {
+      world,
+      camera: new PerspectiveCamera(),
+      materials: new MaterialTable(),
+      lights: new LightRig(),
+      renderer,
+      registerMaterial: () => 0,
+      spawn: () => new EntityHandle(world, world.spawn(0, 0, 1)),
+      spawnGroup: () => new EntityHandle(world, world.spawn(0xffff_ffff, 0, 0)),
+    };
+
+    const ir = makeBaseIR({
+      chromaticAberration: 0.0035,
+      filmGrain: 0.06,
+      backgroundRotation: 0.7854,
+      sunElevationDeg: 12.5,
+      sunAzimuthDeg: 215.0,
+    });
+    const binding = importSceneIR(ir, sceneLike);
+    expect(renderer.chromaticAberration).toBeCloseTo(0.0035, 6);
+    expect(renderer.filmGrain).toBeCloseTo(0.06, 6);
+    expect(renderer.backgroundRotation).toBeCloseTo(0.7854, 4);
+
+    const exported = exportSceneIR(sceneLike, { binding });
+    expect(exported.environment.chromaticAberration).toBeCloseTo(0.0035, 6);
+    expect(exported.environment.filmGrain).toBeCloseTo(0.06, 6);
+    expect(exported.environment.backgroundRotation).toBeCloseTo(0.7854, 4);
+    expect(exported.environment.sunElevationDeg).toBeCloseTo(12.5, 4);
+    expect(exported.environment.sunAzimuthDeg).toBeCloseTo(215.0, 4);
+
+    world.dispose();
+  });
 });
