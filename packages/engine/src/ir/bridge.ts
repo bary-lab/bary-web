@@ -10,6 +10,7 @@ import type { PerspectiveCamera } from '../scene/camera.js';
 import type { EntityHandle } from '../scene/entity.js';
 import type { LightRig } from '../scene/lights.js';
 import { MATERIAL_FLOATS, type MaterialTable, type PBRMaterialDescriptor } from '../scene/material.js';
+import type { ToneMappingMode } from '../renderer/tonemap.js';
 import type { Scene, SceneMoodPreset, SpawnGroupOptions, SpawnOptions } from '../scene/scene.js';
 import { ALPHA_BLEND, ALPHA_MASK, ALPHA_OPAQUE, type WasmWorld } from '../wasm/kernel.js';
 import {
@@ -68,6 +69,7 @@ export interface IRSceneLike {
     exposure: number;
     skyHorizon?: ColorRGB;
     skyZenith?: ColorRGB;
+    toneMapping?: ToneMappingMode;
   };
   readonly physics?: {
     addBody(
@@ -320,6 +322,9 @@ export function importSceneIR(
     if (scene.renderer.skyHorizon) {
       scene.renderer.skyHorizon = [...snapshot.environment.background] as ColorRGB;
     }
+    if (snapshot.environment.toneMapping) {
+      scene.renderer.toneMapping = snapshot.environment.toneMapping;
+    }
   }
 
   // 2. Active Camera
@@ -529,11 +534,13 @@ export function exportSceneIR(
         units: 'meters',
       };
 
+  const liveToneMapping = scene.renderer?.toneMapping;
   const environment: IREnvironment = binding
     ? {
         ...binding.sourceIR.environment,
         ambientIntensity: roundClean(scene.lights.hemisphere.intensity),
         exposure: roundClean(scene.renderer?.exposure ?? binding.sourceIR.environment.exposure),
+        ...(liveToneMapping ? { toneMapping: liveToneMapping } : {}),
       }
     : {
         background: scene.renderer?.skyHorizon
@@ -545,6 +552,7 @@ export function exportSceneIR(
           : [0.05, 0.06, 0.08],
         ambientIntensity: roundClean(scene.lights.hemisphere.intensity),
         exposure: roundClean(scene.renderer?.exposure ?? 1.0),
+        ...(liveToneMapping ? { toneMapping: liveToneMapping } : {}),
       };
 
   // Cameras

@@ -29,6 +29,7 @@ export {
   type IRParseResult,
   type IRPhysics,
   type IRPhysicsBodyType,
+  type IRToneMapping,
   type IRValidationIssue,
   type SerializeSceneIROptions,
 } from './schema.js';

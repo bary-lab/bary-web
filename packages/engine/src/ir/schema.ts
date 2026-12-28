@@ -18,6 +18,7 @@ export type IRHdriPreset =
   | (string & {});
 export type IRLightKind = 'directional' | 'point' | 'spot' | 'rectArea' | 'diskArea';
 export type IRAlphaMode = 'opaque' | 'mask' | 'blend';
+export type IRToneMapping = 'agx-punchy' | 'agx' | 'aces' | 'neutral';
 export type IRGeometryKind =
   | 'box'
   | 'sphere'
@@ -61,6 +62,7 @@ export interface IREnvironment {
   ambientIntensity: number;
   exposure: number;
   hdriPreset?: IRHdriPreset;
+  toneMapping?: IRToneMapping;
 }
 
 export type IRCameraProjection = 'perspective' | 'orthographic';
@@ -208,6 +210,7 @@ const VALID_HDRI_PRESETS = new Set<string>([
 ]);
 const VALID_LIGHT_KINDS = new Set<string>(['directional', 'point', 'spot', 'rectArea', 'diskArea']);
 const VALID_ALPHA_MODES = new Set<string>(['opaque', 'mask', 'blend']);
+const VALID_TONE_MAPPINGS = new Set<string>(['agx-punchy', 'agx', 'aces', 'neutral']);
 const VALID_GEOMETRY_KINDS = new Set<string>([
   'box',
   'sphere',
@@ -433,6 +436,16 @@ export function validateSceneIR(input: unknown): IRParseResult {
           path: '$.environment.hdriPreset',
           code: 'INVALID_HDRI_PRESET',
           message: `environment.hdriPreset must be a known preset or HDRI asset path.`,
+          severity: 'error',
+        });
+      }
+    }
+    if (env.toneMapping !== undefined) {
+      if (typeof env.toneMapping !== 'string' || !VALID_TONE_MAPPINGS.has(env.toneMapping)) {
+        errors.push({
+          path: '$.environment.toneMapping',
+          code: 'INVALID_TONE_MAPPING',
+          message: `environment.toneMapping must be agx-punchy|agx|aces|neutral, got ${JSON.stringify(env.toneMapping)}.`,
           severity: 'error',
         });
       }

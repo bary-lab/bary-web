@@ -2,6 +2,19 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.40] - 2026-12-28
+
+### Added — Official 40th-Patch Release: `BarySceneIR v1` `environment.toneMapping` & Standalone HTML 4-Mode Tone-Mapper Switcher (`v2.4.36 → v2.4.40` Milestone)
+- **`BarySceneIR v1` `environment.toneMapping` & Zero-CDN HTML 4-Mode Tone-Mapper (`packages/engine/src/ir/{schema,bridge,index}.ts`, `export/htmlExporter.ts`, `tonemap-ir-html.test.ts`)**:
+  - Added optional `toneMapping?: 'agx-punchy' | 'agx' | 'aces' | 'neutral'` to `IREnvironment` with strict schema validation (`INVALID_TONE_MAPPING`) and lossless bidirectional `importSceneIR` / `exportSceneIR` round-trip into `scene.renderer.toneMapping` (**0 B WASM growth**, 1:1 cross-repo interop with `bary v2.5.40`).
+  - Upgraded the zero-CDN single-file HTML 3D viewer (`exportSceneToHTML`, `< 40 KB` raw) with an interactive `btn-tm` tone-mapper switcher (`AgX Punchy` / `AgX` / `ACES` / `Neutral`), packing the active mode into the free `u.env.z` uniform slot (0 extra uniform bytes) across both the WebGPU GGX·AgX shader and Canvas3D fallback.
+- **Cumulative `v2.4.36 → v2.4.40` Official Release Highlights**:
+  - **Equirectangular `.hdr` WGSL Fix & 4-Preset Procedural PMREM IBL (`v2.4.36`)**: Fixed stray undefined `sampleStudioEnv` bug in `ENV_EQUIRECT_PREFILTER_WGSL` and added `'day'` / `'studio'` / `'sunset'` / `'tokyo-night'` PMREM cubemap baking wired automatically to `scene.setMood()`.
+  - **Cinema Lens Optics & Color Grading (`v2.4.37`)**: Linear HDR radial Chromatic Aberration, luminance-adaptive temporal 35mm IGN Film Grain, and perceptual mid-grey Contrast grading in `CompositeParams` (`48 B`, zero extra GPU passes/VRAM).
+  - **`OrbitControls` Orthographic Zoom, Camera-Basis CAD Pan, Multi-Touch Pinch & `focusBounds()` (`v2.4.38`)**: Smooth damped `orthoHalfHeight` wheel zoom, orthonormal screen-right/up top-down CAD panning, 2-finger mobile pinch-to-zoom/pan, and AABB framing.
+  - **Real-Time Perspective Spot-Light Shadow Maps (`v2.4.39`)**: Lazy `1024×1024 depth32float` perspective spot shadow pass, uniform-control-flow 8-tap IGN Vogel Disk PCF, `bary/three` `SpotLight.castShadow`, and `BarySceneIR v1` spot `castShadow` interop.
+  - **End-to-End `BarySceneIR v1` & HTML 4-Mode Tone-Mapper Parity (`v2.4.40`)**: **`83.47 KB` gzip WASM** (`<= 85 KB` budget) and `< 40 KB` standalone zero-CDN HTML!
+
 ## [2.4.39] - 2026-12-28
 
 ### Added — Real-Time Perspective Spot-Light Shadow Maps (`castShadow: true`, Lazy `1024×1024` Depth Pass & 8-Tap IGN Vogel PCF)

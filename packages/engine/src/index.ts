@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.39';
+export const BARY_VERSION = '2.4.40';
 
 export {
   createEngine,
@@ -256,6 +256,7 @@ export {
   type IRPhysics,
   type IRPhysicsBodyType,
   type IRSceneLike,
+  type IRToneMapping,
   type IRValidationIssue,
   type SceneIRBinding,
   type SerializeSceneIROptions,
