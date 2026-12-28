@@ -2,6 +2,14 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.24] - 2026-12-28
+
+### Added — `BarySceneIR v1` Keyframe Animation Tracks (`IRAnimationClip` / `IRAnimationChannel`) & Deterministic SLERP Evaluator
+- **Validated Keyframe Animation Schema (`packages/engine/src/ir/schema.ts`)**:
+  - Added optional `animations?: IRAnimationClip[]` to `BarySceneIR v1` (`translation`, `rotation`, `scale` channels with `linear`, `step`, and Hermite `cubic` interpolation, monotonic timestamp validation, exact stride checking, valid `nodeId` enforcement, and canonical ID sorting).
+- **Deterministic SLERP/Hermite Evaluator & Lossless Bridge (`packages/engine/src/ir/bridge.ts`, `index.ts`)**:
+  - Exported `evaluateIRAnimationChannel` (binary-search keyframe lookup, exact smoothstep Hermite `cubic` matching `bary-scene`, and shortest-path normalized quaternion SLERP) and `applyIRAnimationAt` (writes evaluated transforms directly to live WASM `EntityHandle`s with looping support) while preserving `animations` losslessly across `exportSceneIR` (**0 B WASM growth**).
+
 ## [2.4.23] - 2026-12-28
 
 ### Added — FXAA 3.11 Post-Tonemap Sub-Pixel & Specular Edge Anti-Aliasing

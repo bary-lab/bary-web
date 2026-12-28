@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.23';
+export const BARY_VERSION = '2.4.24';
 
 export {
   createEngine,
@@ -196,11 +196,13 @@ export {
   BARY_SCENE_IR_SCHEMA,
   BARY_SCENE_IR_VERSION,
   BARY_SCENE_PATCH_SCHEMA,
+  applyIRAnimationAt,
   applySceneIRPatch,
   buildGeometryFromIR,
   cloneCanonicalIR,
   computeGeometryLocalBounds,
   diffSceneIR,
+  evaluateIRAnimationChannel,
   exportSceneIR,
   importSceneIR,
   parseSceneIR,
@@ -212,6 +214,10 @@ export {
   type ExportSceneIROptions,
   type ImportSceneIROptions,
   type IRAlphaMode,
+  type IRAnimationChannel,
+  type IRAnimationClip,
+  type IRAnimationInterpolation,
+  type IRAnimationPath,
   type IRCamera,
   type IREnvironment,
   type IRGenerator,

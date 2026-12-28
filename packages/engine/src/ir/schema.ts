@@ -28,6 +28,25 @@ export type IRGeometryKind =
   | 'meshInline';
 export type IRGeometryParamValue = number | boolean | string | number[];
 export type IRPhysicsBodyType = 'static' | 'dynamic' | 'kinematic';
+export type IRAnimationPath = 'translation' | 'rotation' | 'scale';
+export type IRAnimationInterpolation = 'linear' | 'step' | 'cubic';
+
+export interface IRAnimationChannel {
+  nodeId: string;
+  path: IRAnimationPath;
+  interpolation?: IRAnimationInterpolation;
+  times: number[];
+  /** Flattened keyframe values (stride 3 for `translation`/`scale`, stride 4 unit quaternion for `rotation`). */
+  values: number[];
+}
+
+export interface IRAnimationClip {
+  id: string;
+  name: string;
+  duration: number;
+  loop?: boolean;
+  channels: IRAnimationChannel[];
+}
 
 export interface IRMeta {
   name: string;
@@ -139,6 +158,7 @@ export interface BarySceneIR {
   lights: IRLight[];
   materials: IRMaterial[];
   nodes: IRNode[];
+  animations?: IRAnimationClip[];
 }
 
 export interface IRValidationIssue {
@@ -186,6 +206,8 @@ const VALID_GEOMETRY_KINDS = new Set<string>([
   'meshInline',
 ]);
 const VALID_BODY_TYPES = new Set<string>(['static', 'dynamic', 'kinematic']);
+const VALID_ANIM_PATHS = new Set<string>(['translation', 'rotation', 'scale']);
+const VALID_ANIM_INTERP = new Set<string>(['linear', 'step', 'cubic']);
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -778,6 +800,77 @@ export function validateSceneIR(input: unknown): IRParseResult {
     }
   }
 
+  // animations (optional keyframe animation clips)
+  if (input.animations !== undefined) {
+    if (!Array.isArray(input.animations)) {
+      errors.push({ path: '$.animations', code: 'INVALID_ANIMATIONS', message: 'animations must be an array.', severity: 'error' });
+    } else {
+      const clipIds = new Set<string>();
+      for (let ci = 0; ci < input.animations.length; ci++) {
+        const clip = input.animations[ci];
+        const cBase = `$.animations[${ci}]`;
+        if (!isPlainObject(clip)) {
+          errors.push({ path: cBase, code: 'INVALID_ANIMATION_CLIP', message: 'Animation clip must be an object.', severity: 'error' });
+          continue;
+        }
+        if (typeof clip.id !== 'string' || clip.id.length === 0) {
+          errors.push({ path: `${cBase}.id`, code: 'INVALID_ID', message: 'Animation clip id must be a non-empty string.', severity: 'error' });
+        } else if (clipIds.has(clip.id)) {
+          errors.push({ path: `${cBase}.id`, code: 'DUPLICATE_ID', message: `Duplicate animation clip id "${clip.id}".`, severity: 'error' });
+        } else {
+          clipIds.add(clip.id);
+        }
+        if (typeof clip.name !== 'string') {
+          errors.push({ path: `${cBase}.name`, code: 'INVALID_NAME', message: 'Animation clip name must be a string.', severity: 'error' });
+        }
+        if (!isFiniteNumber(clip.duration) || clip.duration < 0) {
+          errors.push({ path: `${cBase}.duration`, code: 'INVALID_DURATION', message: 'Animation clip duration must be >= 0.', severity: 'error' });
+        }
+        if (clip.loop !== undefined && typeof clip.loop !== 'boolean') {
+          errors.push({ path: `${cBase}.loop`, code: 'INVALID_LOOP', message: 'Animation clip loop must be boolean.', severity: 'error' });
+        }
+        if (!Array.isArray(clip.channels)) {
+          errors.push({ path: `${cBase}.channels`, code: 'INVALID_CHANNELS', message: 'Animation clip channels must be an array.', severity: 'error' });
+        } else {
+          for (let ki = 0; ki < clip.channels.length; ki++) {
+            const ch = clip.channels[ki];
+            const kBase = `${cBase}.channels[${ki}]`;
+            if (!isPlainObject(ch)) {
+              errors.push({ path: kBase, code: 'INVALID_CHANNEL', message: 'Animation channel must be an object.', severity: 'error' });
+              continue;
+            }
+            if (typeof ch.nodeId !== 'string' || !nodeIds.has(ch.nodeId)) {
+              errors.push({ path: `${kBase}.nodeId`, code: 'MISSING_NODE_REF', message: `Animation channel references unknown node "${String(ch.nodeId)}".`, severity: 'error' });
+            }
+            if (typeof ch.path !== 'string' || !VALID_ANIM_PATHS.has(ch.path)) {
+              errors.push({ path: `${kBase}.path`, code: 'INVALID_ANIM_PATH', message: 'Animation channel path must be translation|rotation|scale.', severity: 'error' });
+              continue;
+            }
+            if (ch.interpolation !== undefined && (typeof ch.interpolation !== 'string' || !VALID_ANIM_INTERP.has(ch.interpolation))) {
+              errors.push({ path: `${kBase}.interpolation`, code: 'INVALID_INTERPOLATION', message: 'Animation interpolation must be linear|step|cubic.', severity: 'error' });
+            }
+            const stride = ch.path === 'rotation' ? 4 : 3;
+            if (!Array.isArray(ch.times) || ch.times.length === 0 || !ch.times.every(isFiniteNumber)) {
+              errors.push({ path: `${kBase}.times`, code: 'INVALID_TIMES', message: 'Animation channel times must be a non-empty array of finite numbers.', severity: 'error' });
+            } else {
+              for (let ti = 1; ti < ch.times.length; ti++) {
+                if ((ch.times[ti] as number) < (ch.times[ti - 1] as number)) {
+                  errors.push({ path: `${kBase}.times[${ti}]`, code: 'UNSORTED_TIMES', message: 'Animation channel times must be monotonically non-decreasing.', severity: 'error' });
+                  break;
+                }
+              }
+            }
+            if (!Array.isArray(ch.values) || !ch.values.every(isFiniteNumber)) {
+              errors.push({ path: `${kBase}.values`, code: 'INVALID_VALUES', message: 'Animation channel values must be an array of finite numbers.', severity: 'error' });
+            } else if (Array.isArray(ch.times) && ch.values.length !== ch.times.length * stride) {
+              errors.push({ path: `${kBase}.values`, code: 'INVALID_VALUES_LENGTH', message: `Expected ${ch.times.length * stride} values for ${ch.path} (stride ${stride}), got ${ch.values.length}.`, severity: 'error' });
+            }
+          }
+        }
+      }
+    }
+  }
+
   if (errors.length > 0) {
     return { ok: false, errors, warnings };
   }
@@ -860,6 +953,9 @@ export function cloneCanonicalIR(ir: BarySceneIR, sortCollectionsById = false): 
     cloned.lights = [...cloned.lights].sort((a, b) => a.id.localeCompare(b.id));
     cloned.materials = [...cloned.materials].sort((a, b) => a.id.localeCompare(b.id));
     cloned.nodes = [...cloned.nodes].sort((a, b) => a.id.localeCompare(b.id));
+    if (cloned.animations) {
+      cloned.animations = [...cloned.animations].sort((a, b) => a.id.localeCompare(b.id));
+    }
   }
   return cloned;
 }

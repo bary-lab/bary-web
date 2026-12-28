@@ -9,6 +9,10 @@ export {
   validateSceneIR,
   type BarySceneIR,
   type IRAlphaMode,
+  type IRAnimationChannel,
+  type IRAnimationClip,
+  type IRAnimationInterpolation,
+  type IRAnimationPath,
   type IRCamera,
   type IREnvironment,
   type IRGenerator,
@@ -30,9 +34,11 @@ export {
 
 export {
   BARY_SCENE_PATCH_SCHEMA,
+  applyIRAnimationAt,
   applySceneIRPatch,
   buildGeometryFromIR,
   diffSceneIR,
+  evaluateIRAnimationChannel,
   exportSceneIR,
   importSceneIR,
   type BarySceneIRPatch,

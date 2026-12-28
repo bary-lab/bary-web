@@ -19,6 +19,8 @@ import {
   computeGeometryLocalBounds,
   type BarySceneIR,
   type IRAlphaMode,
+  type IRAnimationChannel,
+  type IRAnimationClip,
   type IRCamera,
   type IREnvironment,
   type IRGeometry,
@@ -847,9 +849,131 @@ export function exportSceneIR(
       lights,
       materials,
       nodes,
+      ...(binding?.sourceIR.animations ? { animations: binding.sourceIR.animations } : {}),
     },
     false,
   );
+}
+
+/**
+ * Deterministically evaluates a single `IRAnimationChannel` at `timeSec` with exact
+ * `step`, `linear`, or Hermite `cubic` (`u^2 (3 - 2u)`) interpolation and shortest-path
+ * normalized quaternion SLERP for `rotation` channels.
+ */
+export function evaluateIRAnimationChannel(channel: IRAnimationChannel, timeSec: number): number[] {
+  const stride = channel.path === 'rotation' ? 4 : 3;
+  const times = channel.times;
+  const values = channel.values;
+  const n = times.length;
+  if (n === 0 || values.length < stride) {
+    return stride === 4 ? [0, 0, 0, 1] : [0, 0, 0];
+  }
+  if (n === 1 || timeSec <= times[0]) {
+    return values.slice(0, stride);
+  }
+  if (timeSec >= times[n - 1]) {
+    return values.slice((n - 1) * stride, n * stride);
+  }
+
+  let lo = 0;
+  let hi = n - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (times[mid] <= timeSec) lo = mid;
+    else hi = mid;
+  }
+
+  const dt = times[hi] - times[lo];
+  const interp = channel.interpolation ?? 'linear';
+  if (interp === 'step' || dt <= 1e-7) {
+    return values.slice(lo * stride, (lo + 1) * stride);
+  }
+  const u = Math.min(1, Math.max(0, (timeSec - times[lo]) / dt));
+  const t = interp === 'cubic' ? u * u * (3 - 2 * u) : u;
+  const o0 = lo * stride;
+  const o1 = hi * stride;
+
+  if (stride === 4) {
+    let x0 = values[o0], y0 = values[o0 + 1], z0 = values[o0 + 2], w0 = values[o0 + 3];
+    let x1 = values[o1], y1 = values[o1 + 1], z1 = values[o1 + 2], w1 = values[o1 + 3];
+    let cosTheta = x0 * x1 + y0 * y1 + z0 * z1 + w0 * w1;
+    if (cosTheta < 0) {
+      x1 = -x1; y1 = -y1; z1 = -z1; w1 = -w1;
+      cosTheta = -cosTheta;
+    }
+    let rx: number, ry: number, rz: number, rw: number;
+    if (cosTheta > 0.9995) {
+      rx = x0 + (x1 - x0) * t;
+      ry = y0 + (y1 - y0) * t;
+      rz = z0 + (z1 - z0) * t;
+      rw = w0 + (w1 - w0) * t;
+    } else {
+      const theta = Math.acos(Math.min(1, Math.max(-1, cosTheta)));
+      const sinTheta = Math.sin(theta);
+      const s0 = Math.sin((1 - t) * theta) / sinTheta;
+      const s1 = Math.sin(t * theta) / sinTheta;
+      rx = x0 * s0 + x1 * s1;
+      ry = y0 * s0 + y1 * s1;
+      rz = z0 * s0 + z1 * s1;
+      rw = w0 * s0 + w1 * s1;
+    }
+    const len = Math.hypot(rx, ry, rz, rw) || 1;
+    return [rx / len, ry / len, rz / len, rw / len];
+  }
+
+  return [
+    values[o0] + (values[o1] - values[o0]) * t,
+    values[o0 + 1] + (values[o1 + 1] - values[o0 + 1]) * t,
+    values[o0 + 2] + (values[o1 + 2] - values[o0 + 2]) * t,
+  ];
+}
+
+/**
+ * Evaluates a `BarySceneIR` animation clip (selected by 0-based index or `clip.id`) at `timeSec`
+ * and applies evaluated transforms directly to live WASM `EntityHandle`s in `binding`.
+ * Returns the number of channels applied.
+ */
+export function applyIRAnimationAt(
+  ir: BarySceneIR,
+  binding: SceneIRBinding,
+  clipIndexOrId: number | string,
+  timeSec: number,
+  world?: WasmWorld,
+): number {
+  const clips: IRAnimationClip[] = ir.animations ?? [];
+  const clip =
+    typeof clipIndexOrId === 'number'
+      ? clips[clipIndexOrId]
+      : clips.find((c) => c.id === clipIndexOrId);
+  if (!clip) return 0;
+
+  let t = Number.isFinite(timeSec) ? timeSec : 0;
+  if (clip.duration > 0) {
+    if (clip.loop !== false) {
+      t = ((t % clip.duration) + clip.duration) % clip.duration;
+    } else {
+      t = Math.min(clip.duration, Math.max(0, t));
+    }
+  }
+
+  let applied = 0;
+  for (const ch of clip.channels) {
+    const handle = binding.nodeHandles.get(ch.nodeId);
+    if (!handle || !handle.alive) continue;
+    const v = evaluateIRAnimationChannel(ch, t);
+    if (ch.path === 'translation') {
+      handle.setPosition(v[0], v[1], v[2]);
+    } else if (ch.path === 'rotation') {
+      handle.setRotation(v[0], v[1], v[2], v[3]);
+    } else if (ch.path === 'scale') {
+      handle.setScale(v[0], v[1], v[2]);
+    }
+    applied++;
+  }
+  if (world && applied > 0) {
+    world.step();
+  }
+  return applied;
 }
 
 // ============================================================================
