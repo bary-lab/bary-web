@@ -197,9 +197,11 @@ fn vs_sky(@builtin(vertex_index) vid: u32) -> SkyOut {
 }
 
 fn evalSkyRadiance(ndc: vec2<f32>) -> vec3<f32> {
+  let clipNear = scene.invViewProj * vec4<f32>(ndc, 0.0, 1.0);
   let clipFar = scene.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
+  let worldNear = clipNear.xyz / max(abs(clipNear.w), 1e-5);
   let worldFar = clipFar.xyz / max(abs(clipFar.w), 1e-5);
-  let dir = normalize(worldFar - scene.cameraPos.xyz);
+  let dir = normalize(worldFar - worldNear);
 
   // Mode 2: Live PMREM HDRI Environment Cubemap Skybox (with continuous mip blur & yaw rotation)
   if (scene.skyHorizon.w > 1.5) {

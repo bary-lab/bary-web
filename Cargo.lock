@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "bary-core"
-version = "2.4.43"
+version = "2.4.44"
 
 [[package]]
 name = "bary-wasm"
-version = "2.4.43"
+version = "2.4.44"
 dependencies = [
  "bary-core",
 ]

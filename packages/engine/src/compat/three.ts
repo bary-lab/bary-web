@@ -1151,19 +1151,45 @@ export class Object3D {
   readonly matrixWorld = new Matrix4();
   readonly children: Object3D[] = [];
   parent: Object3D | null = null;
-  visible = true;
-  castShadow = true;
+  private _visible = true;
+  private _castShadow = true;
   receiveShadow = true;
   name = '';
 
   /** @internal */
   _dirtyTransform = true;
   /** @internal */
+  _dirtyFlags = false;
+  /** @internal */
   _entityHandle: EntityHandle | null = null;
   /** @internal */
   _boundEngine: BaryEngine | null = null;
   /** @internal */
   _disposed = false;
+
+  get visible(): boolean {
+    return this._visible;
+  }
+
+  set visible(v: boolean) {
+    const b = Boolean(v);
+    if (b !== this._visible) {
+      this._visible = b;
+      this._dirtyFlags = true;
+    }
+  }
+
+  get castShadow(): boolean {
+    return this._castShadow;
+  }
+
+  set castShadow(v: boolean) {
+    const b = Boolean(v);
+    if (b !== this._castShadow) {
+      this._castShadow = b;
+      this._dirtyFlags = true;
+    }
+  }
 
   constructor() {
     const mark = () => { this._dirtyTransform = true; };
@@ -1437,7 +1463,6 @@ export class SpotLight extends Object3D {
   angle: number;
   penumbra: number;
   decay: number;
-  castShadow = false;
   readonly target = new Object3D();
 
   constructor(
@@ -1449,6 +1474,7 @@ export class SpotLight extends Object3D {
     decay = 2,
   ) {
     super();
+    this.castShadow = false;
     this.color = new Color(color);
     this.intensity = intensity;
     this.distance = distance;
@@ -1499,8 +1525,46 @@ export class AmbientLight extends HemisphereLight {
   }
 }
 
+export class Fog {
+  readonly isFog = true;
+  name = '';
+  color: Color;
+  near: number;
+  far: number;
+
+  constructor(color: number | string | Color = 0xffffff, near = 1, far = 1000) {
+    this.color = new Color(color);
+    this.near = near;
+    this.far = far;
+  }
+
+  clone(): Fog {
+    return new Fog(this.color.clone(), this.near, this.far);
+  }
+}
+
+export class FogExp2 {
+  readonly isFogExp2 = true;
+  name = '';
+  color: Color;
+  density: number;
+
+  constructor(color: number | string | Color = 0xffffff, density = 0.00025) {
+    this.color = new Color(color);
+    this.density = density;
+  }
+
+  clone(): FogExp2 {
+    return new FogExp2(this.color.clone(), this.density);
+  }
+}
+
 export class Scene extends Object3D {
   background: Color | null = new Color(0x0b111b);
+  fog: Fog | FogExp2 | null = null;
+  backgroundBlurriness?: number;
+  backgroundIntensity?: number;
+  environmentIntensity?: number;
 }
 
 export class PerspectiveCamera extends Object3D {
@@ -1860,7 +1924,7 @@ export class WebGPURenderer {
       return;
     }
 
-    // 1. Sync renderer settings & sky background
+    // 1. Sync renderer settings, sky background, fog & environment controls
     eng.renderer.shadowsEnabled = this.shadowMap.enabled;
     eng.renderer.exposure = this.toneMappingExposure;
     eng.renderer.toneMapping = threeToneMappingToBary(this.toneMapping);
@@ -1868,6 +1932,25 @@ export class WebGPURenderer {
       const bg = scene.background.toLinearTuple();
       eng.renderer.skyHorizon = [bg[0] * 1.25, bg[1] * 1.25, bg[2] * 1.25];
       eng.renderer.skyZenith = [bg[0] * 0.72, bg[1] * 0.72, bg[2] * 0.72];
+    }
+    if (scene.backgroundBlurriness !== undefined && Number.isFinite(scene.backgroundBlurriness)) {
+      eng.renderer.backgroundBlurriness = Math.max(0, Math.min(1, scene.backgroundBlurriness));
+    }
+    if (scene.backgroundIntensity !== undefined && Number.isFinite(scene.backgroundIntensity)) {
+      eng.renderer.backgroundIntensity = Math.max(0, scene.backgroundIntensity);
+    }
+    if (scene.environmentIntensity !== undefined && Number.isFinite(scene.environmentIntensity)) {
+      eng.renderer.iblIntensity = Math.max(0, scene.environmentIntensity);
+    }
+    if (scene.fog instanceof FogExp2) {
+      eng.renderer.fogColor = scene.fog.color.toLinearTuple();
+      eng.renderer.fogDensity = Math.max(0, Number.isFinite(scene.fog.density) ? scene.fog.density : 0);
+    } else if (scene.fog instanceof Fog) {
+      eng.renderer.fogColor = scene.fog.color.toLinearTuple();
+      const span = Math.max(1e-3, (scene.fog.far || 1000) - (scene.fog.near || 0));
+      eng.renderer.fogDensity = Math.max(0, 1.8 / span);
+    } else {
+      eng.renderer.fogDensity = 0;
     }
 
     // 2. Sync camera (perspective or orthographic)
@@ -1952,6 +2035,7 @@ export class WebGPURenderer {
           node._entityHandle = handle;
           node._boundEngine = eng;
           node._dirtyTransform = false;
+          node._dirtyFlags = false;
           this.syncedMeshes.push(node);
         }
       } else if (node instanceof DirectionalLight) {
@@ -2049,6 +2133,11 @@ export class WebGPURenderer {
       const m = meshes[i];
       if (!m._entityHandle || !m._entityHandle.alive) continue;
       meshes[writeIdx++] = m;
+      if (m._dirtyFlags) {
+        m._dirtyFlags = false;
+        m._entityHandle.setVisible(m.visible);
+        m._entityHandle.setCastShadow(m.castShadow);
+      }
       if (!m._dirtyTransform) continue;
       m._dirtyTransform = false;
       const slot = m._entityHandle.slot;
@@ -2092,6 +2181,16 @@ export class WebGPURenderer {
         sclArr[p4 + 1] = inst.scale.y;
         sclArr[p4 + 2] = inst.scale.z;
         world.markSlotDirty(slot);
+      }
+
+      if (inst._dirtyFlags) {
+        inst._dirtyFlags = false;
+        for (let k = 0; k < inst._instanceHandles.length; k++) {
+          const h = inst._instanceHandles[k];
+          if (!h.alive) continue;
+          h.setVisible(inst.visible && k < inst.count);
+          h.setCastShadow(inst.castShadow);
+        }
       }
 
       if (inst.instanceMatrix.needsUpdate) {

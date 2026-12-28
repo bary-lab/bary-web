@@ -2,6 +2,15 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.44] - 2026-12-28
+
+### Added & Fixed — Orthographic `SKY_WGSL` Parallel Ray Fix, `bary/three` `Fog`/`FogExp2` & Live `visible`/`castShadow` Runtime Sync
+- **Orthographic Skybox Parallel Ray Fix (`packages/engine/src/renderer/shaders.ts`, `three-fog-sky.test.ts`)**:
+  - Updated `SKY_WGSL` `evalSkyRadiance()` to reconstruct view directions via `normalize(worldFar - worldNear)` across WebGPU `[0, 1]` clip depth, eliminating perspective radial sky/HDRI warping in orthographic CAD views (1:1 parity with `bary 2.5.41`).
+- **`bary/three` `Fog`, `FogExp2`, Environment Controls & Live `visible`/`castShadow` Sync (`packages/engine/src/compat/three.ts`, `three-fog-sky.test.ts`)**:
+  - Added `Fog` (`near`/`far`), `FogExp2` (`density`), `Scene.fog`, `Scene.backgroundBlurriness`, `Scene.backgroundIntensity`, and `Scene.environmentIntensity` synced cleanly into `WebGPURenderer` every frame (clearing `fogDensity = 0` when `scene.fog === null`).
+  - Fixed a runtime bug where mutating `mesh.visible` / `mesh.castShadow` or `instancedMesh.visible` / `castShadow` after initial spawn was ignored: added zero-overhead `_dirtyFlags` tracking on `Object3D` flushed directly into Rust WASM SoA entity flags (**0 B WASM growth**).
+
 ## [2.4.43] - 2026-12-28
 
 ### Added — `GLBInstance` World-Bounds & Material/Visibility Ergonomics + `OrbitControls.flyTo()` Smooth Camera Transitions (Zero WASM Growth)
