@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.50';
+export const BARY_VERSION = '2.4.51';
 
 export {
   createEngine,
@@ -38,6 +38,10 @@ export {
   SHADOW_NEAR_CASCADE_RATIO,
   KHR_LUMENS_PER_WATT,
   khrPunctualToRadiometric,
+  wattsToPointCandela,
+  wattsToAreaRadiance,
+  lumensToCandela,
+  luxToDirectionalIntensity,
   computePcssPenumbraTexels,
   computeTightShadowFrustum,
   computeSpotShadowMatrix,

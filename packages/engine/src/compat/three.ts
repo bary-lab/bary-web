@@ -1618,6 +1618,51 @@ export class PerspectiveCamera extends Object3D {
     return this;
   }
 
+  view: {
+    enabled: boolean;
+    fullWidth: number;
+    fullHeight: number;
+    offsetX: number;
+    offsetY: number;
+    width: number;
+    height: number;
+  } | null = null;
+  private _baseFov: number | null = null;
+
+  setViewOffset(
+    fullWidth: number,
+    fullHeight: number,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+  ): void {
+    const fw = Math.max(1, fullWidth);
+    const fh = Math.max(1, fullHeight);
+    const w = Math.max(1, width);
+    const h = Math.max(1, height);
+    if (this._baseFov === null) this._baseFov = this.fov;
+    this.view = { enabled: true, fullWidth: fw, fullHeight: fh, offsetX: x, offsetY: y, width: w, height: h };
+    const halfRad = (this._baseFov * Math.PI) / 360;
+    const subHalfRad = Math.atan(Math.tan(halfRad) * (h / fh));
+    this.fov = (subHalfRad * 360) / Math.PI;
+    this.aspect = w / h;
+    const cx = (x + w * 0.5) / fw - 0.5;
+    const cy = 0.5 - (y + h * 0.5) / fh;
+    this.shiftX = Math.max(-2, Math.min(2, cx * (fw / w)));
+    this.shiftY = Math.max(-2, Math.min(2, cy * (fh / h)));
+  }
+
+  clearViewOffset(): void {
+    if (this.view) this.view.enabled = false;
+    if (this._baseFov !== null) {
+      this.fov = this._baseFov;
+      this._baseFov = null;
+    }
+    this.shiftX = 0;
+    this.shiftY = 0;
+  }
+
   updateProjectionMatrix(): void {}
 }
 
@@ -1657,6 +1702,48 @@ export class OrthographicCamera extends Object3D {
     this.shiftX = Number.isFinite(shiftX) ? Math.max(-2, Math.min(2, shiftX)) : 0;
     this.shiftY = Number.isFinite(shiftY) ? Math.max(-2, Math.min(2, shiftY)) : 0;
     return this;
+  }
+
+  view: {
+    enabled: boolean;
+    fullWidth: number;
+    fullHeight: number;
+    offsetX: number;
+    offsetY: number;
+    width: number;
+    height: number;
+  } | null = null;
+  private _baseZoom: number | null = null;
+
+  setViewOffset(
+    fullWidth: number,
+    fullHeight: number,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+  ): void {
+    const fw = Math.max(1, fullWidth);
+    const fh = Math.max(1, fullHeight);
+    const w = Math.max(1, width);
+    const h = Math.max(1, height);
+    if (this._baseZoom === null) this._baseZoom = this.zoom;
+    this.view = { enabled: true, fullWidth: fw, fullHeight: fh, offsetX: x, offsetY: y, width: w, height: h };
+    this.zoom = this._baseZoom * (fh / h);
+    const cx = (x + w * 0.5) / fw - 0.5;
+    const cy = 0.5 - (y + h * 0.5) / fh;
+    this.shiftX = Math.max(-2, Math.min(2, cx * (fw / w)));
+    this.shiftY = Math.max(-2, Math.min(2, cy * (fh / h)));
+  }
+
+  clearViewOffset(): void {
+    if (this.view) this.view.enabled = false;
+    if (this._baseZoom !== null) {
+      this.zoom = this._baseZoom;
+      this._baseZoom = null;
+    }
+    this.shiftX = 0;
+    this.shiftY = 0;
   }
 
   updateProjectionMatrix(): void {}
@@ -2004,8 +2091,42 @@ export class WebGPURenderer {
     const tmpQuat = new Quaternion();
     const tmpScale = new Vector3();
     const tmpColor = new Color();
+    const tmpLocalMat = new Matrix4();
+    const identityMat = new Matrix4();
+    const worldPosOf = (obj: Object3D, parentWorld: Matrix4): [number, number, number] => {
+      const m = new Matrix4().multiplyMatrices(
+        parentWorld,
+        tmpLocalMat.compose(obj.position, obj.quaternion, obj.scale),
+      );
+      return [m.elements[12], m.elements[13], m.elements[14]];
+    };
+    const worldTargetOf = (target: Object3D, fallbackParentWorld: Matrix4): [number, number, number] => {
+      const chain: Object3D[] = [];
+      let cur: Object3D | null = target;
+      while (cur && cur !== scene) {
+        chain.push(cur);
+        cur = cur.parent;
+      }
+      if (chain.length === 1 && !target.parent) {
+        return [target.position.x, target.position.y, target.position.z];
+      }
+      let acc = new Matrix4();
+      if (cur !== scene && target.parent) acc = fallbackParentWorld.clone();
+      for (let i = chain.length - 1; i >= 0; i--) {
+        const c = chain[i];
+        acc.multiplyMatrices(acc, tmpLocalMat.compose(c.position, c.quaternion, c.scale));
+      }
+      return [acc.elements[12], acc.elements[13], acc.elements[14]];
+    };
 
-    const visit = (node: Object3D, parentHandle?: EntityHandle) => {
+    const visit = (node: Object3D, parentHandle?: EntityHandle, parentWorld: Matrix4 = identityMat) => {
+      const nodeWorld =
+        node === scene
+          ? identityMat
+          : new Matrix4().multiplyMatrices(
+              parentWorld,
+              tmpLocalMat.compose(node.position, node.quaternion, node.scale),
+            );
       if (node instanceof InstancedMesh) {
         if (!this.syncedSet.has(node) || node._boundEngine !== eng) {
           this.syncedSet.add(node);
@@ -2066,9 +2187,10 @@ export class WebGPURenderer {
           this.syncedMeshes.push(node);
         }
       } else if (node instanceof DirectionalLight) {
-        const len = Math.hypot(node.position.x, node.position.y, node.position.z) || 1;
+        const wp = worldPosOf(node, parentWorld);
+        const len = Math.hypot(wp[0], wp[1], wp[2]) || 1;
         eng.scene.lights.setDirectionalLight({
-          direction: [-node.position.x / len, -node.position.y / len, -node.position.z / len],
+          direction: [-wp[0] / len, -wp[1] / len, -wp[2] / len],
           color: node.color.toLinearTuple(),
           intensity: node.intensity,
           castShadow: this.shadowMap.enabled && node.castShadow,
@@ -2085,11 +2207,13 @@ export class WebGPURenderer {
         });
       } else if (node instanceof RectAreaLight) {
         if (eng.scene.lights.pointLights.length < 32) {
-          const dx = node.target.position.x - node.position.x;
-          const dy = node.target.position.y - node.position.y;
-          const dz = node.target.position.z - node.position.z;
+          const wp = worldPosOf(node, parentWorld);
+          const wt = worldTargetOf(node.target, parentWorld);
+          const dx = wt[0] - wp[0];
+          const dy = wt[1] - wp[1];
+          const dz = wt[2] - wp[2];
           eng.scene.lights.addRectAreaLight({
-            position: [node.position.x, node.position.y, node.position.z],
+            position: wp,
             direction: dx * dx + dy * dy + dz * dz > 1e-8 ? [dx, dy, dz] : [0, 0, -1],
             color: node.color.toLinearTuple(),
             intensity: node.intensity,
@@ -2101,14 +2225,16 @@ export class WebGPURenderer {
         }
       } else if (node instanceof SpotLight) {
         if (eng.scene.lights.pointLights.length < 32) {
-          const dx = node.target.position.x - node.position.x;
-          const dy = node.target.position.y - node.position.y;
-          const dz = node.target.position.z - node.position.z;
+          const wp = worldPosOf(node, parentWorld);
+          const wt = worldTargetOf(node.target, parentWorld);
+          const dx = wt[0] - wp[0];
+          const dy = wt[1] - wp[1];
+          const dz = wt[2] - wp[2];
           const outer = Math.max(0.01, Math.min(Math.PI * 0.5, node.angle));
           const pen = Math.max(0, Math.min(1, node.penumbra));
           const inner = outer * (1 - pen);
           eng.scene.lights.addSpotLight({
-            position: [node.position.x, node.position.y, node.position.z],
+            position: wp,
             direction: dx * dx + dy * dy + dz * dz > 1e-8 ? [dx, dy, dz] : [0, -1, 0],
             color: node.color.toLinearTuple(),
             intensity: node.intensity,
@@ -2120,8 +2246,9 @@ export class WebGPURenderer {
         }
       } else if (node instanceof PointLight) {
         if (eng.scene.lights.pointLights.length < 32) {
+          const wp = worldPosOf(node, parentWorld);
           eng.scene.lights.addPointLight({
-            position: [node.position.x, node.position.y, node.position.z],
+            position: wp,
             color: node.color.toLinearTuple(),
             intensity: node.intensity,
             range: node.distance > 0 ? node.distance : 60,
@@ -2142,7 +2269,7 @@ export class WebGPURenderer {
 
       const nextParent = node === scene ? undefined : node._entityHandle ?? parentHandle;
       for (let i = 0; i < node.children.length; i++) {
-        visit(node.children[i], nextParent);
+        visit(node.children[i], nextParent, nodeWorld);
       }
     };
     visit(scene);

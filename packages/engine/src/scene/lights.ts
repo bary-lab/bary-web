@@ -28,6 +28,35 @@ export function khrPunctualToRadiometric(photometricIntensity: number): number {
   return photometricIntensity / KHR_LUMENS_PER_WATT;
 }
 
+/**
+ * Physical radiometric lighting unit converters matching Blender Cycles, glTF `KHR_lights_punctual`,
+ * and `bary` native engine units (`Watts`, `Lumens`, `Candela`, `Lux`) 1:1.
+ */
+export function wattsToPointCandela(watts: number): number {
+  const w = Number.isFinite(watts) ? Math.max(0, watts) : 0;
+  return w / (4 * Math.PI);
+}
+
+/** Converts radiant power in Watts over an area emitter (`width * height` or `pi * r^2`) into radiance (`W / (sr * m^2)`). */
+export function wattsToAreaRadiance(watts: number, areaM2: number): number {
+  const w = Number.isFinite(watts) ? Math.max(0, watts) : 0;
+  const a = Number.isFinite(areaM2) ? Math.max(1e-4, areaM2) : 1;
+  return w / (Math.PI * a);
+}
+
+/** Converts isotropic luminous flux in Lumens (`lm`) into luminous intensity in Candela (`cd = lm / 4π`). */
+export function lumensToCandela(lumens: number): number {
+  const lm = Number.isFinite(lumens) ? Math.max(0, lumens) : 0;
+  return lm / (4 * Math.PI);
+}
+
+/** Converts solar/directional illuminance in Lux (`lx`) into physical directional irradiance. */
+export function luxToDirectionalIntensity(lux: number, efficacyLmPerW = 100): number {
+  const lx = Number.isFinite(lux) ? Math.max(0, lux) : 0;
+  const eff = Number.isFinite(efficacyLmPerW) ? Math.max(1, efficacyLmPerW) : 100;
+  return lx / eff;
+}
+
 export interface DirectionalLightConfig {
   /** World-space direction FROM light TOWARD scene (normalized internally). */
   direction: Vec3Tuple;

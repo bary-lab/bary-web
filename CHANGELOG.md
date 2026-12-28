@@ -2,6 +2,16 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.51] - 2026-12-28
+
+### Added & Fixed — Parented Light World-Transform Fix, `setViewOffset` Sub-Frustum Cameras & Physical Radiometric Unit Converters (Zero WASM Growth)
+- **Fixed Parented Light Hierarchy World Transforms in `bary/three` (`packages/engine/src/compat/three.ts`)**:
+  - Fixed a bug where `PointLight`, `SpotLight`, `RectAreaLight`, and `DirectionalLight` mounted inside translated/rotated/scaled `Group` hierarchies emitted from local coordinates instead of accumulated world-space position & target orientation.
+- **Three.js Sub-Frustum Camera `setViewOffset` / `clearViewOffset` (`packages/engine/src/compat/three.ts`)**:
+  - Added `setViewOffset(fullWidth, fullHeight, x, y, width, height)` & `clearViewOffset()` on both `PerspectiveCamera` and `OrthographicCamera`, mapping tiled/multi-display sub-viewports directly onto `bary-web`'s `shiftX`/`shiftY` lens-shift projection.
+- **Physical Radiometric Lighting Unit Converters (`packages/engine/src/scene/lights.ts`, `index.ts`)**:
+  - Exported `wattsToPointCandela`, `wattsToAreaRadiance`, `lumensToCandela`, and `luxToDirectionalIntensity` for 1:1 Blender Cycles / `KHR_lights_punctual` / `bary` lighting parity (**0 B WASM growth**).
+
 ## [2.4.50] - 2026-12-28
 
 ### Added — Official 50th-Patch Release: `BarySceneIR v1` Post-Process Optics & Height-Fog Parity (`v2.4.46 → v2.4.50` Milestone)
