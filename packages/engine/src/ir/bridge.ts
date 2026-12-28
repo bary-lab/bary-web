@@ -350,6 +350,30 @@ export function importSceneIR(
         innerConeAngle: (innerDeg * Math.PI) / 180,
         outerConeAngle: (outerDeg * Math.PI) / 180,
       });
+    } else if (light.kind === 'rectArea') {
+      const sz = light.size ?? [1.5, 1.0];
+      scene.lights.addRectAreaLight({
+        position: light.position ? ([...light.position] as Vec3Tuple) : [0, 5, 0],
+        direction: light.direction ? ([...light.direction] as Vec3Tuple) : [0, -1, 0],
+        color: [...light.color] as ColorRGB,
+        intensity: light.intensity,
+        width: sz[0],
+        height: sz[1],
+        range: light.range ?? 60,
+        up: light.up ? ([...light.up] as Vec3Tuple) : undefined,
+        spreadDeg: light.spreadDeg ?? 180,
+      });
+    } else if (light.kind === 'diskArea') {
+      const sz = light.size ?? [1.2, 1.2];
+      scene.lights.addDiskAreaLight({
+        position: light.position ? ([...light.position] as Vec3Tuple) : [0, 5, 0],
+        direction: light.direction ? ([...light.direction] as Vec3Tuple) : [0, -1, 0],
+        color: [...light.color] as ColorRGB,
+        intensity: light.intensity,
+        diameter: sz[0],
+        range: light.range ?? 60,
+        spreadDeg: light.spreadDeg ?? 180,
+      });
     } else {
       scene.lights.addPointLight({
         position: light.position ? ([...light.position] as Vec3Tuple) : [0, 5, 0],
@@ -610,7 +634,25 @@ export function exportSceneIR(
       });
     }
     scene.lights.pointLights.forEach((pl, idx) => {
-      if (pl.kind === 'spot') {
+      if (pl.kind === 'rectArea' || pl.kind === 'diskArea') {
+        const w = roundClean(pl.width ?? 1.0);
+        const h = roundClean(pl.kind === 'diskArea' ? (pl.width ?? 1.0) : (pl.height ?? 1.0));
+        lights.push({
+          id: `light_${pl.kind === 'rectArea' ? 'rect' : 'disk'}_${idx}`,
+          name: `${pl.kind === 'rectArea' ? 'RectAreaLight' : 'DiskAreaLight'}_${idx}`,
+          kind: pl.kind,
+          color: [roundClean(pl.color[0]), roundClean(pl.color[1]), roundClean(pl.color[2])],
+          intensity: roundClean(pl.intensity),
+          position: [roundClean(pl.position[0]), roundClean(pl.position[1]), roundClean(pl.position[2])],
+          direction: pl.direction
+            ? [roundClean(pl.direction[0]), roundClean(pl.direction[1]), roundClean(pl.direction[2])]
+            : [0, -1, 0],
+          range: roundClean(pl.range),
+          size: [w, h],
+          ...(pl.up ? { up: [roundClean(pl.up[0]), roundClean(pl.up[1]), roundClean(pl.up[2])] as Vec3Tuple } : {}),
+          ...(pl.spreadDeg !== undefined && pl.spreadDeg < 179.9 ? { spreadDeg: roundClean(pl.spreadDeg) } : {}),
+        });
+      } else if (pl.kind === 'spot') {
         lights.push({
           id: `light_spot_${idx}`,
           name: `SpotLight_${idx}`,

@@ -9,7 +9,7 @@ import {
 } from '../math/types.js';
 
 export const MAX_POINT_LIGHTS = 32;
-export const POINT_LIGHT_STRIDE_BYTES = 64; // 4 x vec4f (supports both Point & Spot lights)
+export const POINT_LIGHT_STRIDE_BYTES = 64; // 4 x vec4f (packs Point, Spot, RectArea & DiskArea in zero extra bytes)
 
 /** CIE 1979 luminous efficacy (683 lm/W), matching Khronos `KHR_lights_punctual`, Blender 5.x Cycles, and `bary` v2.5.4+. */
 export const KHR_LUMENS_PER_WATT = 683.0;
@@ -49,14 +49,22 @@ export interface PointLightConfig {
   color: ColorRGB;
   intensity: number;
   range: number;
-  /** Optional light subtype (`'point'` default, `'spot'` for directional cone attenuation). */
-  kind?: 'point' | 'spot';
-  /** World-space forward beam direction FROM spot light TOWARD target (normalized internally). */
+  /** Optional light subtype (`'point'` default, `'spot'`, `'rectArea'`, or `'diskArea'`). */
+  kind?: 'point' | 'spot' | 'rectArea' | 'diskArea';
+  /** World-space forward beam/emitter direction FROM light TOWARD target (normalized internally). */
   direction?: Vec3Tuple;
   /** Spot inner cone half-angle in radians (full intensity inside this cone, default `0`). */
   innerConeAngle?: number;
   /** Spot outer cone half-angle in radians (zero intensity beyond this cone, default `PI/4`). */
   outerConeAngle?: number;
+  /** Physical emitter width in meters (`RectArea`) or diameter (`DiskArea`). */
+  width?: number;
+  /** Physical emitter height in meters (`RectArea`, defaults to `width` for `DiskArea`). */
+  height?: number;
+  /** Optional local up orientation hint for `RectArea` lights (default `[0, 1, 0]`). */
+  up?: Vec3Tuple;
+  /** Gridded softbox beam spread angle in degrees (`5..180`, default `180` = full cosine hemisphere). */
+  spreadDeg?: number;
 }
 
 export interface SpotLightConfig {
@@ -70,6 +78,162 @@ export interface SpotLightConfig {
   innerConeAngle?: number;
   /** Outer cone half-angle in radians (`innerConeAngle..PI/2`, default `PI/4`). */
   outerConeAngle?: number;
+}
+
+export interface RectAreaLightConfig {
+  position: Vec3Tuple;
+  /** World-space direction the softbox emits toward (normalized internally). */
+  direction: Vec3Tuple;
+  color: ColorRGB;
+  /** Surface radiance in `W / (sr · m²)` (matching `bary` v2.5+ `LightKind::RectArea`). */
+  intensity: number;
+  /** Softbox width in meters (min `0.02`, default `1.0`). */
+  width: number;
+  /** Softbox height in meters (min `0.02`, default `1.0`). */
+  height: number;
+  /** Attenuation range in meters (default `60`). */
+  range?: number;
+  /** Optional local up orientation hint (default `[0, 1, 0]`). */
+  up?: Vec3Tuple;
+  /** Gridded softbox beam spread cone in degrees (`5..180`, default `180`). */
+  spreadDeg?: number;
+}
+
+export interface DiskAreaLightConfig {
+  position: Vec3Tuple;
+  /** World-space direction the beauty dish emits toward (normalized internally). */
+  direction: Vec3Tuple;
+  color: ColorRGB;
+  /** Surface radiance in `W / (sr · m²)` (matching `bary` v2.5+ `LightKind::DiskArea`). */
+  intensity: number;
+  /** Emitter disk diameter in meters (min `0.02`, default `1.0`). */
+  diameter: number;
+  /** Attenuation range in meters (default `60`). */
+  range?: number;
+  /** Gridded softbox beam spread cone in degrees (`5..180`, default `180`). */
+  spreadDeg?: number;
+}
+
+function cross3(a: Vec3Tuple, b: Vec3Tuple): Vec3Tuple {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+}
+
+function dot3(a: Vec3Tuple, b: Vec3Tuple): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+/**
+ * Encodes an arbitrary area-light `up` orientation hint into a single signed roll angle (`radians`)
+ * relative to the canonical tangent basis around `direction`, matching WGSL reconstruction 1:1
+ * so `RectArea` and `DiskArea` pack into the existing 64-byte `PointLightGPU` slot with zero growth.
+ */
+export function computeAreaLightRollRad(direction: Vec3Tuple, up?: Vec3Tuple): number {
+  const dn = normalize3(direction[0], direction[1], direction[2]);
+  const dir: Vec3Tuple = dn[0] === 0 && dn[1] === 0 && dn[2] === 0 ? [0, -1, 0] : dn;
+  if (!up) return 0;
+  const un = normalize3(up[0], up[1], up[2]);
+  if ((un[0] === 0 && un[1] === 0 && un[2] === 0) || Math.abs(dot3(un, dir)) > 0.99) {
+    return 0;
+  }
+  const canonUp: Vec3Tuple = Math.abs(dir[1]) > 0.99 ? [0, 0, 1] : [0, 1, 0];
+  const u0Raw = cross3(canonUp, dir);
+  const u0 = normalize3(u0Raw[0], u0Raw[1], u0Raw[2]);
+  const v0Raw = cross3(dir, u0);
+  const v0 = normalize3(v0Raw[0], v0Raw[1], v0Raw[2]);
+
+  const uReqRaw = cross3(un, dir);
+  const uReq = normalize3(uReqRaw[0], uReqRaw[1], uReqRaw[2]);
+  return Math.atan2(dot3(uReq, v0), dot3(uReq, u0));
+}
+
+/**
+ * Reconstructs the orthonormal `(U, V, N)` basis from a normalized emitter direction and `rollRad`,
+ * mirroring the WGSL shader reconstruction 1:1.
+ */
+export function reconstructAreaLightBasis(
+  direction: Vec3Tuple,
+  rollRad = 0,
+): { u: Vec3Tuple; v: Vec3Tuple; n: Vec3Tuple } {
+  const dn = normalize3(direction[0], direction[1], direction[2]);
+  const n: Vec3Tuple = dn[0] === 0 && dn[1] === 0 && dn[2] === 0 ? [0, -1, 0] : dn;
+  const canonUp: Vec3Tuple = Math.abs(n[1]) > 0.99 ? [0, 0, 1] : [0, 1, 0];
+  const u0Raw = cross3(canonUp, n);
+  const u0 = normalize3(u0Raw[0], u0Raw[1], u0Raw[2]);
+  const v0Raw = cross3(n, u0);
+  const v0 = normalize3(v0Raw[0], v0Raw[1], v0Raw[2]);
+  const c = Math.cos(rollRad);
+  const s = Math.sin(rollRad);
+  const u = normalize3(u0[0] * c + v0[0] * s, u0[1] * c + v0[1] * s, u0[2] * c + v0[2] * s);
+  const vRaw = cross3(n, u);
+  const v = normalize3(vRaw[0], vRaw[1], vRaw[2]);
+  return { u, v, n };
+}
+
+/**
+ * Evaluates Frostbite bounded solid-angle diffuse irradiance and emitter front-side masking for a
+ * `RectArea` or `DiskArea` light, matching `shaders.ts` & `bary 2.5.27` `pbr.wgsl` 1:1.
+ */
+export function evaluateAreaLightIrradiance(
+  kind: 'rectArea' | 'diskArea',
+  worldPos: Vec3Tuple,
+  lightPos: Vec3Tuple,
+  direction: Vec3Tuple,
+  width: number,
+  height: number,
+  spreadDeg = 180,
+  range = 60,
+  up?: Vec3Tuple,
+): { solidAngle: number; frontFacing: boolean; closestDist: number } {
+  const roll = computeAreaLightRollRad(direction, up);
+  const { u, v, n } = reconstructAreaLightBasis(direction, roll);
+  const rel: Vec3Tuple = [
+    worldPos[0] - lightPos[0],
+    worldPos[1] - lightPos[1],
+    worldPos[2] - lightPos[2],
+  ];
+  const planeD = dot3(rel, n);
+  if (planeD <= 0.001) {
+    return { solidAngle: 0, frontFacing: false, closestDist: Math.hypot(rel[0], rel[1], rel[2]) };
+  }
+  const hw = Math.max(0.01, width * 0.5);
+  const hh = Math.max(0.01, (kind === 'diskArea' ? width : height) * 0.5);
+  const area = kind === 'diskArea' ? Math.PI * hw * hw : 4 * hw * hh;
+  let du = dot3(rel, u);
+  let dv = dot3(rel, v);
+  if (kind === 'rectArea') {
+    du = Math.max(-hw, Math.min(hw, du));
+    dv = Math.max(-hh, Math.min(hh, dv));
+  } else {
+    const rLen = Math.hypot(du, dv);
+    if (rLen > hw) {
+      const sc = hw / rLen;
+      du *= sc;
+      dv *= sc;
+    }
+  }
+  const px = lightPos[0] + u[0] * du + v[0] * dv;
+  const py = lightPos[1] + u[1] * du + v[1] * dv;
+  const pz = lightPos[2] + u[2] * du + v[2] * dv;
+  const tx = px - worldPos[0];
+  const ty = py - worldPos[1];
+  const tz = pz - worldPos[2];
+  const dist = Math.max(0.05, Math.hypot(tx, ty, tz));
+  const cosEmit = Math.max(0, -(tx * n[0] + ty * n[1] + tz * n[2]) / dist);
+  const rAtt = Math.max(0, Math.min(1, 1 - Math.pow(dist / Math.max(0.1, range), 4)));
+  const clampedSpread = Math.max(5, Math.min(180, spreadDeg));
+  const cosHalf = Math.cos(((clampedSpread * 0.5) * Math.PI) / 180);
+  let spreadAtt = 1;
+  if (cosHalf > -0.99) {
+    const edge1 = Math.min(cosHalf + 0.15, 0.999);
+    const t = Math.max(0, Math.min(1, (cosEmit - cosHalf) / Math.max(edge1 - cosHalf, 1e-5)));
+    spreadAtt = t * t * (3 - 2 * t);
+  }
+  const solidAngle = ((area * cosEmit) / (dist * dist + area / Math.PI)) * (rAtt * rAtt) * spreadAtt;
+  return { solidAngle, frontFacing: true, closestDist: dist };
 }
 
 export interface TightShadowFrustumResult {
@@ -314,22 +478,31 @@ export class LightRig {
 
   addPointLight(light: PointLightConfig): number {
     if (this.pointLights.length >= MAX_POINT_LIGHTS) {
-      throw new Error(`Exceeded maximum point/spot lights (${MAX_POINT_LIGHTS})`);
+      throw new Error(`Exceeded maximum local lights (${MAX_POINT_LIGHTS})`);
     }
-    const isSpot = light.kind === 'spot';
-    const rawDir = light.direction ? normalize3(light.direction[0], light.direction[1], light.direction[2]) : [0, -1, 0] as Vec3Tuple;
+    const kind = light.kind ?? 'point';
+    const rawDir = light.direction
+      ? normalize3(light.direction[0], light.direction[1], light.direction[2])
+      : ([0, -1, 0] as Vec3Tuple);
     const dir: Vec3Tuple = rawDir[0] === 0 && rawDir[1] === 0 && rawDir[2] === 0 ? [0, -1, 0] : rawDir;
     const outer = Math.max(1e-3, Math.min(Math.PI * 0.5, light.outerConeAngle ?? Math.PI * 0.25));
     const inner = Math.max(0, Math.min(outer - 1e-4, light.innerConeAngle ?? 0));
+    const width = Math.max(0.02, light.width ?? 1.0);
+    const height = Math.max(0.02, light.height ?? width);
+    const spreadDeg = Math.max(5, Math.min(180, light.spreadDeg ?? 180));
     this.pointLights.push({
       position: [...light.position],
       color: [...light.color],
       intensity: light.intensity,
       range: light.range,
-      kind: isSpot ? 'spot' : 'point',
+      kind,
       direction: dir,
       innerConeAngle: inner,
       outerConeAngle: outer,
+      width,
+      height,
+      up: light.up ? [...light.up] : undefined,
+      spreadDeg,
     });
     return this.pointLights.length - 1;
   }
@@ -348,6 +521,38 @@ export class LightRig {
     });
   }
 
+  /** Adds a physical oriented rectangular softbox area light (Frostbite solid-angle + Karis 2013 specular). */
+  addRectAreaLight(light: RectAreaLightConfig): number {
+    return this.addPointLight({
+      position: light.position,
+      direction: light.direction,
+      color: light.color,
+      intensity: light.intensity,
+      range: light.range ?? 60,
+      kind: 'rectArea',
+      width: Math.max(0.02, light.width),
+      height: Math.max(0.02, light.height),
+      up: light.up,
+      spreadDeg: light.spreadDeg ?? 180,
+    });
+  }
+
+  /** Adds a physical oriented circular disk softbox / beauty dish area light. */
+  addDiskAreaLight(light: DiskAreaLightConfig): number {
+    const d = Math.max(0.02, light.diameter);
+    return this.addPointLight({
+      position: light.position,
+      direction: light.direction,
+      color: light.color,
+      intensity: light.intensity,
+      range: light.range ?? 60,
+      kind: 'diskArea',
+      width: d,
+      height: d,
+      spreadDeg: light.spreadDeg ?? 180,
+    });
+  }
+
   clearPointLights(): void {
     this.pointLights.length = 0;
   }
@@ -358,10 +563,7 @@ export class LightRig {
     for (let i = 0; i < n; i++) {
       const l = this.pointLights[i];
       const o = i * 16;
-      const isSpot = l.kind === 'spot';
       const dir = l.direction ?? [0, -1, 0];
-      const outer = Math.max(1e-3, Math.min(Math.PI * 0.5, l.outerConeAngle ?? Math.PI * 0.25));
-      const inner = Math.max(0, Math.min(outer - 1e-4, l.innerConeAngle ?? 0));
       this.pointLightsGPU[o] = l.position[0];
       this.pointLightsGPU[o + 1] = l.position[1];
       this.pointLightsGPU[o + 2] = l.position[2];
@@ -373,11 +575,27 @@ export class LightRig {
       this.pointLightsGPU[o + 8] = dir[0];
       this.pointLightsGPU[o + 9] = dir[1];
       this.pointLightsGPU[o + 10] = dir[2];
-      this.pointLightsGPU[o + 11] = Math.cos(inner);
-      this.pointLightsGPU[o + 12] = Math.cos(outer);
-      this.pointLightsGPU[o + 13] = isSpot ? 1.0 : 0.0;
-      this.pointLightsGPU[o + 14] = 0.0;
-      this.pointLightsGPU[o + 15] = 0.0;
+      if (l.kind === 'rectArea' || l.kind === 'diskArea') {
+        const hw = Math.max(0.01, (l.width ?? 1.0) * 0.5);
+        const hh = Math.max(0.01, (l.kind === 'diskArea' ? (l.width ?? 1.0) : (l.height ?? 1.0)) * 0.5);
+        const spread = Math.max(5, Math.min(180, l.spreadDeg ?? 180));
+        const cosHalfSpread = Math.cos(((spread * 0.5) * Math.PI) / 180);
+        const rollRad = l.kind === 'rectArea' ? computeAreaLightRollRad(dir, l.up) : 0.0;
+        this.pointLightsGPU[o + 11] = hw;
+        this.pointLightsGPU[o + 12] = hh;
+        this.pointLightsGPU[o + 13] = l.kind === 'rectArea' ? 2.0 : 3.0;
+        this.pointLightsGPU[o + 14] = cosHalfSpread;
+        this.pointLightsGPU[o + 15] = rollRad;
+      } else {
+        const isSpot = l.kind === 'spot';
+        const outer = Math.max(1e-3, Math.min(Math.PI * 0.5, l.outerConeAngle ?? Math.PI * 0.25));
+        const inner = Math.max(0, Math.min(outer - 1e-4, l.innerConeAngle ?? 0));
+        this.pointLightsGPU[o + 11] = Math.cos(inner);
+        this.pointLightsGPU[o + 12] = Math.cos(outer);
+        this.pointLightsGPU[o + 13] = isSpot ? 1.0 : 0.0;
+        this.pointLightsGPU[o + 14] = 0.0;
+        this.pointLightsGPU[o + 15] = 0.0;
+      }
     }
     return this.pointLightsGPU;
   }

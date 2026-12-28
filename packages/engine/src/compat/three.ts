@@ -1437,6 +1437,41 @@ export class SpotLight extends Object3D {
   }
 }
 
+export class RectAreaLight extends Object3D {
+  readonly color: Color;
+  intensity: number;
+  width: number;
+  height: number;
+  distance: number;
+  spreadDeg: number;
+  readonly target = new Object3D();
+
+  constructor(
+    color: number | string | Color = 0xffffff,
+    intensity = 1,
+    width = 10,
+    height = 10,
+  ) {
+    super();
+    this.color = new Color(color);
+    this.intensity = intensity;
+    this.width = Math.max(0.02, width);
+    this.height = Math.max(0.02, height);
+    this.distance = 60;
+    this.spreadDeg = 180;
+    this.target.position.set(0, 0, -1);
+  }
+
+  lookAt(x: number | Vector3, y?: number, z?: number): this {
+    if (x instanceof Vector3) {
+      this.target.position.copy(x);
+    } else {
+      this.target.position.set(x, y ?? 0, z ?? 0);
+    }
+    return this;
+  }
+}
+
 export class AmbientLight extends HemisphereLight {
   constructor(color: number | string | Color = 0xffffff, intensity = 0.5) {
     super(color, color, intensity);
@@ -1850,6 +1885,22 @@ export class WebGPURenderer {
           groundColor: node.groundColor.toLinearTuple(),
           intensity: node.intensity,
         });
+      } else if (node instanceof RectAreaLight) {
+        if (eng.scene.lights.pointLights.length < 32) {
+          const dx = node.target.position.x - node.position.x;
+          const dy = node.target.position.y - node.position.y;
+          const dz = node.target.position.z - node.position.z;
+          eng.scene.lights.addRectAreaLight({
+            position: [node.position.x, node.position.y, node.position.z],
+            direction: dx * dx + dy * dy + dz * dz > 1e-8 ? [dx, dy, dz] : [0, 0, -1],
+            color: node.color.toLinearTuple(),
+            intensity: node.intensity,
+            width: node.width,
+            height: node.height,
+            range: node.distance > 0 ? node.distance : 60,
+            spreadDeg: node.spreadDeg,
+          });
+        }
       } else if (node instanceof SpotLight) {
         if (eng.scene.lights.pointLights.length < 32) {
           const dx = node.target.position.x - node.position.x;

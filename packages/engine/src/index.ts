@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.27';
+export const BARY_VERSION = '2.4.28';
 
 export {
   createEngine,
@@ -35,10 +35,15 @@ export {
   khrPunctualToRadiometric,
   computePcssPenumbraTexels,
   computeTightShadowFrustum,
+  computeAreaLightRollRad,
+  reconstructAreaLightBasis,
+  evaluateAreaLightIrradiance,
   type DirectionalLightConfig,
   type HemisphereLightConfig,
   type PointLightConfig,
   type SpotLightConfig,
+  type RectAreaLightConfig,
+  type DiskAreaLightConfig,
   type TightShadowFrustumResult,
 } from './scene/lights.js';
 export {

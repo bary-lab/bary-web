@@ -16,7 +16,7 @@ export type IRHdriPreset =
   | 'night_city_glow'
   | 'black_studio'
   | (string & {});
-export type IRLightKind = 'directional' | 'point' | 'spot';
+export type IRLightKind = 'directional' | 'point' | 'spot' | 'rectArea' | 'diskArea';
 export type IRAlphaMode = 'opaque' | 'mask' | 'blend';
 export type IRGeometryKind =
   | 'box'
@@ -88,6 +88,12 @@ export interface IRLight {
   range?: number;
   innerConeDeg?: number;
   outerConeDeg?: number;
+  /** Physical emitter `[width, height]` in meters for `rectArea` or `[diameter, diameter]` for `diskArea`. */
+  size?: [number, number];
+  /** Local up orientation hint for `rectArea` lights. */
+  up?: Vec3Tuple;
+  /** Gridded softbox beam spread angle in degrees (`5..180`, default `180`). */
+  spreadDeg?: number;
   castShadow?: boolean;
 }
 
@@ -196,7 +202,7 @@ const VALID_HDRI_PRESETS = new Set<string>([
   'night_city_glow',
   'black_studio',
 ]);
-const VALID_LIGHT_KINDS = new Set<string>(['directional', 'point', 'spot']);
+const VALID_LIGHT_KINDS = new Set<string>(['directional', 'point', 'spot', 'rectArea', 'diskArea']);
 const VALID_ALPHA_MODES = new Set<string>(['opaque', 'mask', 'blend']);
 const VALID_GEOMETRY_KINDS = new Set<string>([
   'box',
@@ -511,7 +517,7 @@ export function validateSceneIR(input: unknown): IRParseResult {
         errors.push({ path: `${base}.name`, code: 'INVALID_NAME', message: 'Light name must be a string.', severity: 'error' });
       }
       if (typeof l.kind !== 'string' || !VALID_LIGHT_KINDS.has(l.kind)) {
-        errors.push({ path: `${base}.kind`, code: 'INVALID_LIGHT_KIND', message: 'Light kind must be directional|point|spot.', severity: 'error' });
+        errors.push({ path: `${base}.kind`, code: 'INVALID_LIGHT_KIND', message: 'Light kind must be directional|point|spot|rectArea|diskArea.', severity: 'error' });
       }
       if (checkTuple(l.color, 3, `${base}.color`, errors)) {
         if (l.color[0] < 0 || l.color[1] < 0 || l.color[2] < 0) {
@@ -545,6 +551,15 @@ export function validateSceneIR(input: unknown): IRParseResult {
         l.innerConeDeg > l.outerConeDeg
       ) {
         errors.push({ path: `${base}.innerConeDeg`, code: 'INVALID_CONE_ORDER', message: 'innerConeDeg must be <= outerConeDeg.', severity: 'error' });
+      }
+      if (l.size !== undefined) {
+        if (checkTuple(l.size, 2, `${base}.size`, errors) && (l.size[0] <= 0 || l.size[1] <= 0)) {
+          errors.push({ path: `${base}.size`, code: 'INVALID_SIZE', message: 'Area light size dimensions must be > 0.', severity: 'error' });
+        }
+      }
+      if (l.up !== undefined) checkTuple(l.up, 3, `${base}.up`, errors);
+      if (l.spreadDeg !== undefined && (!isFiniteNumber(l.spreadDeg) || l.spreadDeg < 5 || l.spreadDeg > 180)) {
+        errors.push({ path: `${base}.spreadDeg`, code: 'INVALID_SPREAD', message: 'Area light spreadDeg must be in [5, 180].', severity: 'error' });
       }
       if (l.castShadow !== undefined && typeof l.castShadow !== 'boolean') {
         errors.push({ path: `${base}.castShadow`, code: 'INVALID_CAST_SHADOW', message: 'castShadow must be boolean.', severity: 'error' });

@@ -265,8 +265,8 @@ struct MaterialGPU {
 struct PointLightGPU {
   posRange: vec4<f32>,   // xyz: world position, w: range
   colorInt: vec4<f32>,   // rgb: linear color, w: intensity
-  dirInner: vec4<f32>,   // xyz: normalized world spot beam dir, w: cos(innerConeAngle)
-  spotParams: vec4<f32>, // x: cos(outerConeAngle), y: kind (0 = point, 1 = spot), z/w: pad
+  dirInner: vec4<f32>,   // xyz: normalized world beam/emitter dir, w: cos(innerCone) for Spot OR halfWidth/radius for Area
+  spotParams: vec4<f32>, // x: cos(outerCone) for Spot OR halfHeight/radius for Area, y: kind (0=point, 1=spot, 2=rectArea, 3=diskArea), z: cos(halfSpread), w: rollRad
 };
 
 struct NormalFrame3x3 {
@@ -628,6 +628,154 @@ fn puddleNoise(p: vec2<f32>) -> f32 {
   return clamp((a + b) * 0.45 + 0.52, 0.0, 1.0);
 }
 
+// Physical RectArea (kind=2) & DiskArea (kind=3) studio softbox evaluation:
+// Strict emitter front-side masking, Frostbite bounded solid-angle diffuse irradiance,
+// gridded softbox spread cone, and Karis (2013) Representative Point specular highlights.
+fn evaluateAreaLight(
+  pl: PointLightGPU,
+  worldPos: vec3<f32>,
+  N: vec3<f32>,
+  aT: vec3<f32>,
+  aB: vec3<f32>,
+  V: vec3<f32>,
+  albedo: vec3<f32>,
+  metallic: f32,
+  roughness: f32,
+  F0: vec3<f32>,
+  F90: vec3<f32>,
+  msComp: vec3<f32>,
+  iridParams: vec3<f32>,
+  anisotropy: f32,
+  sheenColor: vec3<f32>,
+  sheenRough: f32,
+  sheenScale: f32,
+  clearcoat: f32,
+  ccRough: f32,
+  coatAtten: f32
+) -> vec3<f32> {
+  let lPos = pl.posRange.xyz;
+  let lN = safeNormalize3(pl.dirInner.xyz, vec3<f32>(0.0, -1.0, 0.0));
+  let rel = worldPos - lPos;
+  if (dot(rel, lN) <= 0.001) {
+    return vec3<f32>(0.0);
+  }
+
+  let isDisk = pl.spotParams.y > 2.5;
+  let hw = max(pl.dirInner.w, 0.01);
+  let hh = max(pl.spotParams.x, 0.01);
+  let area = select(4.0 * hw * hh, PI * hw * hw, isDisk);
+
+  let canonUp = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(lN.y) > 0.99);
+  let u0 = safeNormalize3(cross(canonUp, lN), vec3<f32>(1.0, 0.0, 0.0));
+  let v0 = safeNormalize3(cross(lN, u0), vec3<f32>(0.0, 1.0, 0.0));
+  let cr = cos(pl.spotParams.w);
+  let sr = sin(pl.spotParams.w);
+  let uAx = safeNormalize3(u0 * cr + v0 * sr, u0);
+  let vAx = safeNormalize3(cross(lN, uAx), v0);
+
+  // Closest point on emitter for diffuse solid-angle direction
+  var du = dot(rel, uAx);
+  var dv = dot(rel, vAx);
+  if (isDisk) {
+    let rLen = length(vec2<f32>(du, dv));
+    if (rLen > hw) {
+      let sc = hw / rLen;
+      du = du * sc;
+      dv = dv * sc;
+    }
+  } else {
+    du = clamp(du, -hw, hw);
+    dv = clamp(dv, -hh, hh);
+  }
+  let pDiff = lPos + uAx * du + vAx * dv;
+  let toDiff = pDiff - worldPos;
+  let distD = max(length(toDiff), 0.05);
+  let lDiff = toDiff / distD;
+
+  let cosEmit = max(dot(-lDiff, lN), 0.0);
+  if (cosEmit <= 1e-4) {
+    return vec3<f32>(0.0);
+  }
+  let maxR = max(pl.posRange.w, 0.1);
+  let rAtt = clamp(1.0 - pow(distD / maxR, 4.0), 0.0, 1.0);
+  let cosHalfSpread = pl.spotParams.z;
+  let spreadAtt = select(
+    1.0,
+    smoothstep(cosHalfSpread, min(cosHalfSpread + 0.15, 0.999), cosEmit),
+    cosHalfSpread > -0.99
+  );
+  let solidAngle = (area * cosEmit) / (distD * distD + area * 0.31830989);
+  let rad = pl.colorInt.rgb * (pl.colorInt.w * solidAngle * (rAtt * rAtt) * spreadAtt);
+
+  // Karis (2013) Representative Point intersection for studio softbox specular
+  let R = reflect(-V, N);
+  let rDotLn = dot(R, lN);
+  var hitP = lPos + R * distD;
+  if (rDotLn < -1e-4) {
+    let tHit = max(dot(lPos - worldPos, lN) / rDotLn, 0.0);
+    hitP = worldPos + R * tHit;
+  }
+  let relS = hitP - lPos;
+  var su = dot(relS, uAx);
+  var sv = dot(relS, vAx);
+  if (isDisk) {
+    let sl = length(vec2<f32>(su, sv));
+    if (sl > hw) {
+      let sc = hw / sl;
+      su = su * sc;
+      sv = sv * sc;
+    }
+  } else {
+    su = clamp(su, -hw, hw);
+    sv = clamp(sv, -hh, hh);
+  }
+  let pSpec = lPos + uAx * su + vAx * sv;
+  let toSpec = pSpec - worldPos;
+  let distS = max(length(toSpec), 0.05);
+  let lSpec = toSpec / distS;
+
+  let eqR = sqrt(area * 0.31830989);
+  let aOrig = max(roughness * roughness, 0.0016);
+  let aPrime = clamp(aOrig + eqR / (2.0 * distS), 0.0016, 1.0);
+  let specRough = sqrt(aPrime);
+  let aRatio = aOrig / aPrime;
+  let specNorm = aRatio * aRatio;
+
+  let ndotlD = max(dot(N, lDiff), 0.0);
+  let ndotlS = max(dot(N, lSpec), 0.0);
+  if (ndotlD <= 0.0 && ndotlS <= 0.0) {
+    return vec3<f32>(0.0);
+  }
+
+  let H = safeNormalize3(V + lSpec, N);
+  let NdotV = max(dot(N, V), 0.001);
+  let VdotH = max(dot(H, V), 0.0);
+  var F = fresnelSchlickF90(VdotH, F0, F90);
+  if (iridParams.x > 0.001) {
+    F = mix(F, evalIridescence(1.0, iridParams.y, VdotH, iridParams.z, F0), iridParams.x);
+  }
+  var spec = vec3<f32>(0.0);
+  if (ndotlS > 0.0) {
+    if (anisotropy > 0.001) {
+      let at = max(mix(aPrime, 1.0, anisotropy * anisotropy), 0.0016);
+      let ab = aPrime;
+      let D = distributionGGXAniso(at, ab, max(dot(N, H), 0.0), dot(aT, H), dot(aB, H));
+      let Vis = visibilityGGXAniso(at, ab, NdotV, dot(aT, V), dot(aB, V), ndotlS, dot(aT, lSpec), dot(aB, lSpec));
+      spec = (D * Vis * F) * msComp * specNorm;
+    } else {
+      let D = distributionGGX(N, H, specRough);
+      let G = geometrySmith(N, V, lSpec, specRough);
+      spec = ((D * G * F) / max(4.0 * NdotV * ndotlS, 1e-5)) * msComp * specNorm;
+    }
+  }
+  let kD = (vec3<f32>(1.0) - F) * (1.0 - metallic);
+  let diffTerm = (kD * albedo / PI) * rad * ndotlD * sheenScale
+               + evaluateSheenBRDF(N, V, lDiff, rad, sheenColor, sheenRough);
+  let specTerm = spec * rad * ndotlS * sheenScale;
+  let ccTerm = evaluateClearcoatBRDF(N, V, lSpec, rad, clearcoat, ccRough) * specNorm;
+  return (diffTerm + specTerm) * coatAtten + ccTerm;
+}
+
 fn evaluateClearcoatBRDF(
   N: vec3<f32>,
   V: vec3<f32>,
@@ -758,10 +906,17 @@ fn shadePBR_HDR(
               + evaluateSheenBRDF(N, V, Ldir, scene.dirLightColor.rgb, sheenColor, sheenRough);
   var Lo = (dirBase * coatAtten + evaluateClearcoatBRDF(N, V, Ldir, scene.dirLightColor.rgb, clearcoat, ccRough)) * shadow;
 
-  // 2. Dynamic point & spot lights (up to 32; Khronos KHR_lights_punctual cone attenuation)
+  // 2. Dynamic point, spot & oriented physical RectArea/DiskArea studio lights (up to 32)
   let lightCount = u32(scene.hemiGround.w);
   for (var i = 0u; i < lightCount; i = i + 1u) {
     let pl = pointLights[i];
+    if (pl.spotParams.y > 1.5) {
+      Lo = Lo + evaluateAreaLight(
+        pl, worldPos, N, aT, aB, V, albedo, metallic, roughness, F0, F90, msComp,
+        iridParams, anisotropy, sheenColor, sheenRough, sheenScale, clearcoat, ccRough, coatAtten
+      );
+      continue;
+    }
     let toLight = pl.posRange.xyz - worldPos;
     let distSq = dot(toLight, toLight);
     let maxR = pl.posRange.w;
@@ -1020,6 +1175,13 @@ fn fs_main_sdr(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @loca
   let lightCount = u32(scene.hemiGround.w);
   for (var i = 0u; i < lightCount; i = i + 1u) {
     let pl = pointLights[i];
+    if (pl.spotParams.y > 1.5) {
+      Lo = Lo + evaluateAreaLight(
+        pl, in.worldPos, N, aT, aB, V, albedo, metallic, roughness, F0, F90, msComp,
+        iridParams, anisotropy, sheenColor, sheenRough, sheenScale, clearcoat, ccRough, coatAtten
+      );
+      continue;
+    }
     let toLight = pl.posRange.xyz - in.worldPos;
     let distSq = dot(toLight, toLight);
     let maxR = pl.posRange.w;

@@ -2,6 +2,15 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.28] - 2026-12-28
+
+### Added — Physical Studio Area Lights (`RectAreaLight` & `DiskAreaLight`) with Zero-Growth 64-Byte GPU Packing
+- **Zero-Growth Physical Area Lights (`packages/engine/src/scene/lights.ts`, `renderer/shaders.ts`, `index.ts`)**:
+  - Packed `RectArea` (`kind = 2`) and `DiskArea` (`kind = 3`) emitters directly into the existing 64-byte `PointLightGPU` slot (`POINT_LIGHT_STRIDE_BYTES = 64` unchanged, **0 B WASM growth**) using signed tangent roll encoding (`computeAreaLightRollRad` / `reconstructAreaLightBasis`).
+  - Added `evaluateAreaLight` across all WebGPU PBR shaders (HDR & Direct-SDR) with strict front-side emitter masking (zero back-bleed behind softboxes), Frostbite bounded solid-angle diffuse irradiance (`evaluateAreaLightIrradiance`), gridded softbox `spreadDeg` beam shaping, and Karis (2013) Representative Point specular highlights with energy-conserving roughness normalization — 1:1 physical parity with `bary 2.5.27`!
+- **`BarySceneIR v1` & `bary/three` `RectAreaLight` Parity (`packages/engine/src/{ir/schema,ir/bridge,compat/three}.ts`)**:
+  - Extended `IRLightKind` with `'rectArea'` and `'diskArea'` (`size`, `up`, `spreadDeg`) with full validation and lossless `importSceneIR` / `exportSceneIR` round-trip, and exposed `RectAreaLight` in `bary/three` with automatic `WebGLRenderer` sync.
+
 ## [2.4.27] - 2026-12-28
 
 ### Added — Physical Thin-Lens Linear HDR Bokeh Depth of Field (16-Tap Golden-Angle Gather)
