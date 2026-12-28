@@ -92,6 +92,10 @@ export interface IRCamera {
   orthoHalfHeight?: number;
   shiftX?: number;
   shiftY?: number;
+  /** Thin-lens depth-of-field focus plane distance in meters (`> 0`). */
+  dofFocusDistance?: number;
+  /** Thin-lens depth-of-field aperture f-stop (`[0.5, 64]`, e.g. `1.8`, `2.8`). */
+  dofFStop?: number;
   active: boolean;
 }
 
@@ -615,6 +619,12 @@ export function validateSceneIR(input: unknown): IRParseResult {
       }
       if (c.shiftY !== undefined && (!isFiniteNumber(c.shiftY) || Math.abs(c.shiftY) > 2)) {
         errors.push({ path: `${base}.shiftY`, code: 'INVALID_SHIFT', message: 'Camera shiftY must be finite in [-2, 2].', severity: 'error' });
+      }
+      if (c.dofFocusDistance !== undefined && (!isFiniteNumber(c.dofFocusDistance) || c.dofFocusDistance <= 0)) {
+        errors.push({ path: `${base}.dofFocusDistance`, code: 'INVALID_DOF_FOCUS', message: 'Camera dofFocusDistance must be finite > 0.', severity: 'error' });
+      }
+      if (c.dofFStop !== undefined && (!isFiniteNumber(c.dofFStop) || c.dofFStop < 0.5 || c.dofFStop > 64)) {
+        errors.push({ path: `${base}.dofFStop`, code: 'INVALID_DOF_FSTOP', message: 'Camera dofFStop must be finite in [0.5, 64].', severity: 'error' });
       }
       if (typeof c.active !== 'boolean') {
         errors.push({ path: `${base}.active`, code: 'INVALID_ACTIVE', message: 'Camera active must be boolean.', severity: 'error' });

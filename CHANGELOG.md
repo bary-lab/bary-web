@@ -2,6 +2,17 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.60] - 2026-12-28
+
+### Added — Official 60th-Patch Release: `BarySceneIR v1` Camera Thin-Lens DoF Parity (`v2.4.56 → v2.4.60` Milestone)
+- **`BarySceneIR v1` Camera Thin-Lens Depth-of-Field Interop (`packages/engine/src/ir/{schema,bridge}.ts`, `ir-fog.test.ts`)**:
+  - Added validated optional `dofFocusDistance` (`> 0` meters) and `dofFStop` (`[0.5, 64]` photography / OpenUSD f-stop) fields on `IRCamera`, syncing bidirectionally with `WebGPURenderer.{dofEnabled, dofFocusDistance, dofAperture}` during `importSceneIR` / `exportSceneIR`, auto-deriving focus distance from `|target - position|` when omitted, and resetting stale DoF on pinhole imports (**0 B WASM growth**, 1:1 cross-repo parity with `bary v2.5.60`).
+- **Cumulative `v2.4.56 → v2.4.60` Official 60th-Patch Release Highlights**:
+  - **Physical Nishita Atmospheric Auto-Sun & Air-Mass Transmittance Parity (`v2.4.56`)**: Exported `computeNishitaSunLight()` (exact Kasten–Young + Rayleigh/Mie/Ozone RGB transmittance matching native `bary` 1:1), added `scene.setNishitaSun()`, and fixed Nishita `BarySceneIR v1` auto-sun injection.
+  - **`bary/three` `AnimationAction` & `AnimationMixer` Full Playback Parity (`v2.4.57`)**: Exported `LoopOnce`/`LoopRepeat`/`LoopPingPong`, `setLoop()`, `clampWhenFinished`, `paused`, `time`, `setDuration()`, `fadeIn()`, `mixer.setTime()`, and `'finished'`/`'loop'` event listeners.
+  - **`MeshPhysicalMaterial` sRGB→Linear Parity & Parented Camera World-Pose Fix (`v2.4.58`)**: Fixed gamma washout on `sheenColor`/`specularColor`/`attenuationColor` and fixed world-space pose propagation for parented cameras across `WebGPURenderer.render()` and `Raycaster.setFromCamera()`.
+  - **`OrbitControls` Angular Limits, Interaction Toggles, `saveState()`/`reset()` & Demand-Driven `onChange` (`v2.4.59`)**: Added `minPolarAngle`/`maxPolarAngle` (floor-lock), `minAzimuthAngle`/`maxAzimuthAngle` (with bounded `flyTo()` arc clamping), `enabled`/`enableRotate`/`enableZoom`/`enablePan`, `saveState()`/`reset()`, and change-filtered `onChange`.
+
 ## [2.4.59] - 2026-12-28
 
 ### Added — `OrbitControls` Polar/Azimuth Angle Limits, Interaction Toggles, `saveState()`/`reset()` & Demand-Driven `onChange` (`0 B` WASM Growth)

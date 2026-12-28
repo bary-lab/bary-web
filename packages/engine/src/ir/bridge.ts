@@ -80,6 +80,9 @@ export interface IRSceneLike {
     chromaticAberration?: number;
     filmGrain?: number;
     backgroundRotation?: number;
+    dofEnabled?: boolean;
+    dofFocusDistance?: number;
+    dofAperture?: number;
   };
   readonly physics?: {
     addBody(
@@ -387,6 +390,28 @@ export function importSceneIR(
     scene.camera.up[1] = activeCam.up[1];
     scene.camera.up[2] = activeCam.up[2];
     scene.camera.updateMatrices();
+    if (scene.renderer) {
+      if (activeCam.dofFStop !== undefined) {
+        const autoFocus = Math.max(
+          0.15,
+          Math.hypot(
+            activeCam.target[0] - activeCam.position[0],
+            activeCam.target[1] - activeCam.position[1],
+            activeCam.target[2] - activeCam.position[2],
+          ),
+        );
+        scene.renderer.dofEnabled = true;
+        scene.renderer.dofAperture = Math.max(0.5, Math.min(64, activeCam.dofFStop));
+        scene.renderer.dofFocusDistance = activeCam.dofFocusDistance ?? autoFocus;
+      } else {
+        if (scene.renderer.dofEnabled !== undefined) {
+          scene.renderer.dofEnabled = false;
+        }
+        if (activeCam.dofFocusDistance !== undefined) {
+          scene.renderer.dofFocusDistance = activeCam.dofFocusDistance;
+        }
+      }
+    }
   }
 
   // 3. Lights
@@ -723,6 +748,25 @@ export function exportSceneIR(
       : {}),
     ...(Math.abs(scene.camera.shiftX) > 1e-6 ? { shiftX: roundClean(scene.camera.shiftX) } : {}),
     ...(Math.abs(scene.camera.shiftY) > 1e-6 ? { shiftY: roundClean(scene.camera.shiftY) } : {}),
+    ...(scene.renderer?.dofEnabled
+      ? {
+          dofFocusDistance: roundClean(
+            Math.max(
+              0.05,
+              scene.renderer.dofFocusDistance ??
+                Math.max(
+                  0.15,
+                  Math.hypot(
+                    scene.camera.target[0] - scene.camera.position[0],
+                    scene.camera.target[1] - scene.camera.position[1],
+                    scene.camera.target[2] - scene.camera.position[2],
+                  ),
+                ),
+            ),
+          ),
+          dofFStop: roundClean(Math.max(0.5, Math.min(64, scene.renderer.dofAperture ?? 2.8))),
+        }
+      : {}),
   };
 
   const cameras: IRCamera[] = binding

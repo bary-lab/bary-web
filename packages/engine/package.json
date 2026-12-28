@@ -1,6 +1,6 @@
 {
   "name": "bary",
-  "version": "2.4.59",
+  "version": "2.4.60",
   "description": "AI-native WebGPU-first HDR 3D engine with Rust WASM SoA, 3D rigid-body physics, 500k+ GPU Compute particles, bi-directional BarySceneIR v1, deterministic verify-3d, built-in MCP server, single-file HTML export & drop-in Three.js compatibility.",
   "type": "module",
   "license": "MIT",

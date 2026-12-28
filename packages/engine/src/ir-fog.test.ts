@@ -294,4 +294,92 @@ describe('BarySceneIR v1 atmospheric fog interop (v2.4.45)', () => {
 
     world.dispose();
   });
+
+  it('validates and round-trips BarySceneIR v1 camera thin-lens DoF (dofFocusDistance & dofFStop) (v2.4.60)', async () => {
+    const base = makeBaseIR();
+    const withDof: BarySceneIR = {
+      ...base,
+      cameras: [
+        {
+          ...base.cameras[0],
+          dofFocusDistance: 4.5,
+          dofFStop: 1.8,
+        },
+      ],
+    };
+    expect(validateSceneIR(withDof).ok).toBe(true);
+
+    // Reject out-of-range focus distance and f-stop
+    const badFocus: BarySceneIR = {
+      ...withDof,
+      cameras: [{ ...withDof.cameras[0], dofFocusDistance: 0 }],
+    };
+    expect(validateSceneIR(badFocus).errors.some((e) => e.code === 'INVALID_DOF_FOCUS')).toBe(true);
+
+    const badFStopLow: BarySceneIR = {
+      ...withDof,
+      cameras: [{ ...withDof.cameras[0], dofFStop: 0.2 }],
+    };
+    expect(validateSceneIR(badFStopLow).errors.some((e) => e.code === 'INVALID_DOF_FSTOP')).toBe(true);
+
+    const badFStopHigh: BarySceneIR = {
+      ...withDof,
+      cameras: [{ ...withDof.cameras[0], dofFStop: 128 }],
+    };
+    expect(validateSceneIR(badFStopHigh).errors.some((e) => e.code === 'INVALID_DOF_FSTOP')).toBe(true);
+
+    const mod = await loadBaryWasm();
+    const world = new WasmWorld(mod, 32);
+    const renderer = {
+      exposure: 1.0,
+      dofEnabled: false,
+      dofFocusDistance: 10.0,
+      dofAperture: 2.8,
+    };
+    const sceneLike: IRSceneLike = {
+      world,
+      camera: new PerspectiveCamera(),
+      materials: new MaterialTable(),
+      lights: new LightRig(),
+      renderer,
+      registerMaterial: () => 0,
+      spawn: () => new EntityHandle(world, world.spawn(0, 0, 1)),
+      spawnGroup: () => new EntityHandle(world, world.spawn(0xffff_ffff, 0, 0)),
+    };
+
+    // Importing DoF camera enables thin-lens DoF and syncs focus & f-stop
+    const binding = importSceneIR(withDof, sceneLike);
+    expect(renderer.dofEnabled).toBe(true);
+    expect(renderer.dofFocusDistance).toBeCloseTo(4.5, 5);
+    expect(renderer.dofAperture).toBeCloseTo(1.8, 5);
+
+    const exported = exportSceneIR(sceneLike, { binding });
+    expect(exported.cameras[0].dofFocusDistance).toBeCloseTo(4.5, 4);
+    expect(exported.cameras[0].dofFStop).toBeCloseTo(1.8, 4);
+
+    // Omitting dofFocusDistance auto-derives distance from |target - position|
+    const autoFocusIr: BarySceneIR = {
+      ...base,
+      cameras: [
+        {
+          ...base.cameras[0],
+          position: [0, 0, 6],
+          target: [0, 0, 0],
+          dofFStop: 2.0,
+        },
+      ],
+    };
+    importSceneIR(autoFocusIr, sceneLike);
+    expect(renderer.dofEnabled).toBe(true);
+    expect(renderer.dofFocusDistance).toBeCloseTo(6.0, 4);
+    expect(renderer.dofAperture).toBeCloseTo(2.0, 4);
+
+    // Importing pinhole camera cleanly disables stale DoF
+    importSceneIR(base, sceneLike);
+    expect(renderer.dofEnabled).toBe(false);
+    const exportedPinhole = exportSceneIR(sceneLike);
+    expect(exportedPinhole.cameras[0].dofFStop).toBeUndefined();
+
+    world.dispose();
+  });
 });
