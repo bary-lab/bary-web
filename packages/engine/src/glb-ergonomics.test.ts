@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { OrbitControls } from './controls/orbit.js';
 import { PerspectiveCamera } from './scene/camera.js';
-import { GLBAsset } from './scene/gltf.js';
+import { extractGlbNodeNames, GLBAsset } from './scene/gltf.js';
 import type { Scene } from './scene/scene.js';
 import { WasmWorld } from './wasm/kernel.js';
 import { loadBaryWasm } from './wasm/loader.js';
@@ -195,5 +195,128 @@ describe('GLBInstance ergonomics & OrbitControls.flyTo (v2.4.43)', () => {
     expect(controls.target[0]).toBeLessThan(20);
 
     controls.dispose();
+  });
+
+  it('extracts GLB node names with zero WASM overhead and resolves named nodes & per-node material overrides (v2.4.49)', async () => {
+    // 1. Build a minimal valid GLB header + JSON chunk with named and unnamed nodes
+    const jsonText = JSON.stringify({
+      asset: { version: '2.0' },
+      nodes: [{ name: 'WatchBezel' }, {}, { name: 'SapphireCrown' }, { name: 'WatchBezel' }],
+    });
+    const jsonRaw = new TextEncoder().encode(jsonText);
+    const pad = (4 - (jsonRaw.byteLength % 4)) % 4;
+    const chunkLen = jsonRaw.byteLength + pad;
+    const glb = new Uint8Array(20 + chunkLen);
+    const dv = new DataView(glb.buffer);
+    dv.setUint32(0, 0x46546c67, true);
+    dv.setUint32(4, 2, true);
+    dv.setUint32(8, glb.byteLength, true);
+    dv.setUint32(12, chunkLen, true);
+    dv.setUint32(16, 0x4e4f534a, true);
+    glb.set(jsonRaw, 20);
+    for (let i = 0; i < pad; i++) glb[20 + jsonRaw.byteLength + i] = 0x20;
+
+    expect(extractGlbNodeNames(glb)).toEqual(['WatchBezel', '', 'SapphireCrown', 'WatchBezel']);
+    expect(extractGlbNodeNames(new Uint8Array([1, 2, 3]))).toEqual([]);
+
+    // 2. Verify GLBInstance.getNodeByName / getNodesByName / setNodeMaterial on live WasmWorld
+    const mod = await loadBaryWasm();
+    const world = new WasmWorld(mod, 64);
+    const fakeScene = {
+      world,
+      spawn(opts: {
+        meshId: number;
+        materialId: number;
+        position?: [number, number, number];
+        rotation?: [number, number, number, number];
+        scale?: [number, number, number];
+        parent?: { id: number };
+        castShadow?: boolean;
+      }) {
+        const id = world.spawn(opts.meshId, opts.materialId, 1.0);
+        if (opts.parent) world.setParent(id, opts.parent.id);
+        const slot = id & 0x000f_ffff;
+        return {
+          id,
+          slot,
+          get alive() { return world.isAlive(id); },
+          setPosition(x: number, y: number, z: number) { world.setPosition(id, x, y, z); return this; },
+          setRotation(x: number, y: number, z: number, w: number) { world.setRotation(id, x, y, z, w); return this; },
+          setScale(x: number, y = x, z = x) { world.setScale(id, x, y, z); return this; },
+          setVisible(v: boolean) { world.setVisible(id, v); return this; },
+          setCastShadow(c: boolean) { world.setCastShadow(id, c); return this; },
+          setMaterial(m: number) { world.setMaterial(id, m); return this; },
+          setParent(p: { id: number } | null) { world.setParent(id, p ? p.id : 0xffff_ffff); return this; },
+          destroy() { return world.despawn(id); },
+        };
+      },
+      spawnGroup(opts: { position?: [number, number, number]; scale?: [number, number, number] }) {
+        return this.spawn({ meshId: 0xffff_ffff, materialId: 0, position: opts.position, scale: opts.scale });
+      },
+    } as unknown as Scene;
+
+    const dummyPrim = {
+      vertices: new Float32Array(0),
+      indices: new Uint32Array(0),
+      colors: new Float32Array(0),
+      skinJoints: new Uint16Array(0),
+      skinWeights: new Uint16Array(0),
+      bounds: [0, 0, 0, 1] as [number, number, number, number],
+      aabbMin: [-1, -1, -1] as [number, number, number],
+      aabbMax: [1, 1, 1] as [number, number, number],
+      materialIndex: 0,
+      draco: null,
+    };
+    const parsed = {
+      primitives: [dummyPrim, dummyPrim, dummyPrim],
+      materials: [],
+      images: [],
+      nodes: [
+        {
+          parent: -1, primitiveStart: 0, primitiveCount: 2, skinIndex: -1, lightIndex: -1, cameraIndex: -1,
+          negativeScale: false, translation: [0, 0, 0] as [number, number, number],
+          rotation: [0, 0, 0, 1] as [number, number, number, number], scale: [1, 1, 1] as [number, number, number],
+        },
+        {
+          parent: -1, primitiveStart: 2, primitiveCount: 1, skinIndex: -1, lightIndex: -1, cameraIndex: -1,
+          negativeScale: false, translation: [2, 0, 0] as [number, number, number],
+          rotation: [0, 0, 0, 1] as [number, number, number, number], scale: [1, 1, 1] as [number, number, number],
+        },
+      ],
+      lights: [],
+      cameras: [],
+      animations: [],
+      skins: [],
+    };
+
+    const asset = new GLBAsset(fakeScene, parsed, [10, 11, 12], [3, 4, 5], [false, false, false], {
+      textureCount: 0,
+      dracoPrimitiveCount: 0,
+      parseTimeMs: 0.1,
+      gpuUploadTimeMs: 0.1,
+      nodeNames: ['BezelAssembly', 'Crown'],
+    });
+    const inst = asset.instantiate();
+
+    expect(inst.nodeNames).toEqual(['BezelAssembly', 'Crown']);
+    expect(inst.getNodeByName('BezelAssembly')).not.toBeNull();
+    // Case-insensitive fallback
+    const crown = inst.getNodeByName('crown');
+    expect(crown).not.toBeNull();
+    expect(inst.getNodeByName('MissingNode')).toBeNull();
+
+    // Multi-primitive group node 'BezelAssembly' updates both its mesh primitives (2) without touching 'Crown'
+    expect(inst.setNodeMaterial('BezelAssembly', 88)).toBe(2);
+    const meta = () => world.views().instanceMeta;
+    expect(meta()[crown!.slot * 4 + 1]).toBe(5);
+    expect(inst.setNodeMaterial('crown', 99)).toBe(1);
+    expect(meta()[crown!.slot * 4 + 1]).toBe(99);
+
+    inst.restoreMaterials();
+    expect(meta()[crown!.slot * 4 + 1]).toBe(5);
+
+    inst.dispose();
+    expect(inst.getNodeByName('Crown')).toBeNull();
+    world.dispose();
   });
 });

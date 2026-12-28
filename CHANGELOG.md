@@ -2,6 +2,13 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.49] - 2026-12-28
+
+### Added — `GLBInstance` Named Node Lookup & Per-Node Material Control (Zero WASM Growth)
+- **Zero-WASM glTF 2.0 Node Name Introspection & Sub-Part Control (`packages/engine/src/scene/gltf.ts`, `index.ts`, `glb-ergonomics.test.ts`)**:
+  - Added `extractGlbNodeNames(bytes)` reading the standard GLB JSON chunk directly in TypeScript (**0 B WASM growth**) and exposed `nodeNames`, `getNodeByName(name)`, `getNodesByName(name)`, and `setNodeMaterial(name, materialId)` on `GLBAsset`, `GLBInstance`, and `LoadedGLBResult`.
+  - Supports exact-first with case-insensitive fallback, multi-primitive group nodes, and live `EntityHandle` sub-part animation/visibility/material swapping while `restoreMaterials()` cleanly reverts overrides.
+
 ## [2.4.48] - 2026-12-28
 
 ### Added — Seamless Analytical Sky Horizon Height Fog & `bary/three` `FogExp2` Height-Fog Sync (Zero WASM Growth)

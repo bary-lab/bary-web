@@ -116,6 +116,8 @@ export interface GLBInstance {
   readonly entities: EntityHandle[];
   readonly animations: readonly ParsedGlbAnimation[];
   readonly cameras: readonly LoadedGlbCamera[];
+  /** Ordered glTF 2.0 node names matching the asset's `nodes[]` array (`""` for unnamed nodes). */
+  readonly nodeNames: readonly string[];
   readonly currentClipIndex: number;
   setClip(indexOrName: number | string, resetTime?: boolean): void;
   /** Smoothly blends from the active clip into `indexOrName` over `durationSec` seconds without pose snapping. */
@@ -123,6 +125,12 @@ export interface GLBInstance {
   setTime(timeSec: number): void;
   setSpeed(speed: number): void;
   setPlaying(playing: boolean): void;
+  /** Looks up the first live `EntityHandle` matching a glTF node name (exact match first, then case-insensitive). */
+  getNodeByName(name: string): EntityHandle | null;
+  /** Looks up all live `EntityHandle`s matching a glTF node name (exact match first, then case-insensitive). */
+  getNodesByName(name: string): EntityHandle[];
+  /** Overrides the material of every mesh primitive owned by the named glTF node; returns updated mesh count. */
+  setNodeMaterial(name: string, materialId: number): number;
   /** Computes the tight live world-space AABB across all alive mesh primitives in this instance (Arvo transform). */
   computeWorldBounds(): WorldBounds | null;
   /** Shows or hides all mesh entities in this GLB hierarchy. */
@@ -158,6 +166,27 @@ export interface LoadedGLBResult extends GLBInstance {
  * Rust animation clips, and inverse bind matrices are uploaded ONCE and shared across
  * any number of `instantiate()` calls (true GPU-driven batching across clones!).
  */
+/**
+ * Lightweight zero-WASM extractor for glTF 2.0 `nodes[i].name` strings from a binary `.glb` JSON chunk.
+ * Returns `[]` cleanly on non-GLB or malformed payloads without throwing.
+ */
+export function extractGlbNodeNames(bytes: Uint8Array): string[] {
+  if (bytes.byteLength < 20) return [];
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (dv.getUint32(0, true) !== 0x46546c67) return []; // 'glTF'
+  const jsonLen = dv.getUint32(12, true);
+  const jsonType = dv.getUint32(16, true);
+  if (jsonType !== 0x4e4f534a || 20 + jsonLen > bytes.byteLength) return []; // 'JSON'
+  try {
+    const text = new TextDecoder().decode(bytes.subarray(20, 20 + jsonLen));
+    const parsed = JSON.parse(text) as { nodes?: Array<{ name?: unknown }> };
+    if (!Array.isArray(parsed.nodes)) return [];
+    return parsed.nodes.map((n) => (n && typeof n.name === 'string' ? n.name : ''));
+  } catch {
+    return [];
+  }
+}
+
 export class GLBAsset {
   readonly meshCount: number;
   readonly materialCount: number;
@@ -172,6 +201,7 @@ export class GLBAsset {
   readonly animations: readonly ParsedGlbAnimation[];
   readonly lights: readonly ParsedGlbLight[];
   readonly cameras: readonly ParsedGlbCamera[];
+  readonly nodeNames: readonly string[];
 
   constructor(
     private readonly scene: Scene,
@@ -184,6 +214,7 @@ export class GLBAsset {
       dracoPrimitiveCount: number;
       parseTimeMs: number;
       gpuUploadTimeMs: number;
+      nodeNames?: readonly string[];
     },
   ) {
     this.meshCount = primMeshIds.length;
@@ -199,6 +230,7 @@ export class GLBAsset {
     this.animations = parsed.animations;
     this.lights = parsed.lights;
     this.cameras = parsed.cameras;
+    this.nodeNames = stats.nodeNames ? [...stats.nodeNames] : [];
   }
 
   /**
@@ -226,7 +258,7 @@ export class GLBAsset {
     });
 
     const entities: EntityHandle[] = [root];
-    const meshBindings: { handle: EntityHandle; primIndex: number; originalMaterialId: number }[] = [];
+    const meshBindings: { handle: EntityHandle; primIndex: number; originalMaterialId: number; nodeIndex: number }[] = [];
     const loadedCameras: LoadedGlbCamera[] = [];
     const nodeHandles: EntityHandle[] = [];
     const nodeEntityIds = new Uint32Array(parsed.nodes.length);
@@ -242,7 +274,7 @@ export class GLBAsset {
           negativeScale: rootNeg,
         });
         entities.push(handle);
-        meshBindings.push({ handle, primIndex: i, originalMaterialId: this.primMatIds[i] });
+        meshBindings.push({ handle, primIndex: i, originalMaterialId: this.primMatIds[i], nodeIndex: -1 });
       }
     } else {
       for (let i = 0; i < parsed.nodes.length; i++) {
@@ -266,7 +298,7 @@ export class GLBAsset {
           nodeHandles.push(handle);
           nodeEntityIds[i] = handle.id;
           entities.push(handle);
-          meshBindings.push({ handle, primIndex: pi, originalMaterialId: this.primMatIds[pi] });
+          meshBindings.push({ handle, primIndex: pi, originalMaterialId: this.primMatIds[pi], nodeIndex: i });
           if (isSkinned) {
             skinnedNodeTargets.push({
               nodeIndex: i,
@@ -297,7 +329,7 @@ export class GLBAsset {
               negativeScale: nodeNegativeScale,
             });
             entities.push(child);
-            meshBindings.push({ handle: child, primIndex: pi, originalMaterialId: this.primMatIds[pi] });
+            meshBindings.push({ handle: child, primIndex: pi, originalMaterialId: this.primMatIds[pi], nodeIndex: i });
             if (isSkinned) {
               skinnedChildren.push(child.id);
             }
@@ -480,13 +512,53 @@ export class GLBAsset {
       }
     };
 
+    const nodeNamesList = this.nodeNames;
+    const findMatchingNodeIndices = (name: string): number[] => {
+      if (instanceDisposed || !name || nodeHandles.length === 0) return [];
+      const exact: number[] = [];
+      for (let i = 0; i < nodeHandles.length; i++) {
+        if (nodeNamesList[i] === name && nodeHandles[i].alive) exact.push(i);
+      }
+      if (exact.length > 0) return exact;
+      const lower = name.toLowerCase();
+      const ci: number[] = [];
+      for (let i = 0; i < nodeHandles.length; i++) {
+        if (nodeNamesList[i] && nodeNamesList[i].toLowerCase() === lower && nodeHandles[i].alive) {
+          ci.push(i);
+        }
+      }
+      return ci;
+    };
+
     const instance: GLBInstance = {
       root,
       entities,
       animations: parsed.animations,
       cameras: loadedCameras,
+      nodeNames: nodeNamesList,
       get currentClipIndex() {
         return currentClipIndex;
+      },
+      getNodeByName(name: string): EntityHandle | null {
+        const matches = findMatchingNodeIndices(name);
+        return matches.length > 0 ? nodeHandles[matches[0]] : null;
+      },
+      getNodesByName(name: string): EntityHandle[] {
+        return findMatchingNodeIndices(name).map((idx) => nodeHandles[idx]);
+      },
+      setNodeMaterial(name: string, materialId: number): number {
+        const matches = findMatchingNodeIndices(name);
+        if (matches.length === 0) return 0;
+        const matchSet = new Set(matches);
+        let updated = 0;
+        for (let i = 0; i < meshBindings.length; i++) {
+          const b = meshBindings[i];
+          if (matchSet.has(b.nodeIndex) && b.handle.alive) {
+            b.handle.setMaterial(materialId);
+            updated++;
+          }
+        }
+        return updated;
       },
       setClip(indexOrName: number | string, resetTime = true) {
         if (instanceDisposed || animInstId === null || parsed.animations.length === 0) return;
@@ -676,6 +748,7 @@ export async function loadGLBAssetIntoScene(
 
   const parseStart = performance.now();
   const parsed = scene.world.parseGLB(bytes, true);
+  const nodeNames = extractGlbNodeNames(bytes);
   const parseTimeMs = performance.now() - parseStart;
 
   const gpuStart = performance.now();
@@ -815,6 +888,7 @@ export async function loadGLBAssetIntoScene(
     dracoPrimitiveCount,
     parseTimeMs,
     gpuUploadTimeMs,
+    nodeNames,
   });
 }
 
@@ -832,6 +906,7 @@ export async function loadGLBIntoScene(
     root: inst.root,
     entities: inst.entities,
     animations: inst.animations,
+    nodeNames: inst.nodeNames,
     get currentClipIndex() {
       return inst.currentClipIndex;
     },
@@ -840,6 +915,9 @@ export async function loadGLBIntoScene(
     setTime: inst.setTime,
     setSpeed: inst.setSpeed,
     setPlaying: inst.setPlaying,
+    getNodeByName: inst.getNodeByName,
+    getNodesByName: inst.getNodesByName,
+    setNodeMaterial: inst.setNodeMaterial,
     computeWorldBounds: inst.computeWorldBounds,
     setVisible: inst.setVisible,
     setCastShadow: inst.setCastShadow,
