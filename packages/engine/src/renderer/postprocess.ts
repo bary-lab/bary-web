@@ -51,6 +51,28 @@ export function computePerceptualLuma(r: number, g: number, b: number): number {
 }
 
 /**
+ * Computes radial optical chromatic aberration UV shift `[du, dv]` for a given normalized screen UV
+ * and lens dispersion strength (`0..1`). Exact `[0, 0]` at screen center `(0.5, 0.5)`, growing
+ * quadratically toward lens corners (`dir * r^2 * strength * 0.015`, matching `bary`'s `postprocess.wgsl`).
+ */
+export function computeChromaticAberrationOffset(
+  uvX: number,
+  uvY: number,
+  strength: number,
+): [number, number] {
+  if (!Number.isFinite(uvX) || !Number.isFinite(uvY) || !Number.isFinite(strength)) {
+    return [0, 0];
+  }
+  const s = Math.max(0, Math.min(1, strength));
+  if (s <= 0.0005) return [0, 0];
+  const dx = uvX - 0.5;
+  const dy = uvY - 0.5;
+  const r2 = dx * dx + dy * dy;
+  const scale = r2 * s * 0.015;
+  return [dx * scale, dy * scale];
+}
+
+/**
  * Edge-stopping depth weight for the 3x3 Joint Bilateral SSAO filter:
  * `exp(-|zSample - zCenter| / max(zCenter * 0.045, 0.08))`.
  * Preserves crisp silhouette edges between foreground objects and background/sky.
@@ -406,6 +428,7 @@ ${TONE_MAP_WGSL_LIB}
 struct CompositeParams {
   settings: vec4<f32>, // x: exposure, y: bloomIntensity, z: ssaoStrength, w: vignette
   extras: vec4<f32>,   // x: atmosStrength, y: contrast, z: saturation, w: toneMapMode (0=AgxPunchy,1=Agx,2=Aces,3=Neutral)
+  optics: vec4<f32>,   // x: chromaticAberration (0..1), y: filmGrain (0..1), z: frameSeed, w: pad
 };
 
 @group(0) @binding(0) var<uniform> u: CompositeParams;
@@ -415,33 +438,53 @@ struct CompositeParams {
 @group(0) @binding(4) var atmosTex: texture_2d<f32>;
 @group(0) @binding(5) var linSamp: sampler;
 
-fn evalCompositeSrgb(uv: vec2<f32>) -> vec3<f32> {
-  let hdr = textureSample(hdrTex, linSamp, uv).rgb;
-  let bloom = textureSample(bloomTex, linSamp, uv).rgb;
-  let ao = textureSample(aoTex, linSamp, uv).r;
-  let atmos = textureSample(atmosTex, linSamp, uv).rgb;
+fn evalCompositeSrgb(uv: vec2<f32>, fragXy: vec2<f32>) -> vec3<f32> {
+  let d = uv - vec2<f32>(0.5);
+  let r2 = dot(d, d);
+  var hdr = textureSampleLevel(hdrTex, linSamp, uv, 0.0).rgb;
+  if (u.optics.x > 0.0005) {
+    let caOff = d * (r2 * u.optics.x * 0.015);
+    let rCh = textureSampleLevel(hdrTex, linSamp, clamp(uv + caOff, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).r;
+    let bCh = textureSampleLevel(hdrTex, linSamp, clamp(uv - caOff, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).b;
+    hdr = vec3<f32>(rCh, hdr.g, bCh);
+  }
+  let bloom = textureSampleLevel(bloomTex, linSamp, uv, 0.0).rgb;
+  let ao = textureSampleLevel(aoTex, linSamp, uv, 0.0).r;
+  let atmos = textureSampleLevel(atmosTex, linSamp, uv, 0.0).rgb;
 
   var col = hdr * mix(1.0, ao, u.settings.z) + atmos * u.extras.x + bloom * u.settings.y;
 
-  let d = uv - vec2<f32>(0.5);
-  let vig = 1.0 - dot(d, d) * u.settings.w;
+  let vig = 1.0 - r2 * u.settings.w;
   col = col * max(vig, 0.70);
 
-  let mapped = applyToneMap(col * u.settings.x, u.extras.w);
+  var mapped = applyToneMap(col * u.settings.x, u.extras.w);
+  // Cinematic contrast around perceptual mid-grey pivot (1.0 = exact identity)
+  if (abs(u.extras.y - 1.0) > 0.0005) {
+    mapped = clamp((mapped - vec3<f32>(0.5)) * u.extras.y + vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0));
+  }
   // Subtle cinematic saturation lift
   let luma = dot(mapped, vec3<f32>(0.2126, 0.7152, 0.0722));
   let graded = clamp(mix(vec3<f32>(luma), mapped, u.extras.z), vec3<f32>(0.0), vec3<f32>(1.0));
-  return linearToSrgb(graded);
+  var srgb = linearToSrgb(graded);
+  // Luminance-adaptive temporal 35mm cinema film grain (peaks in midtones, breaks 8-bit banding)
+  if (u.optics.y > 0.0005) {
+    let seed = vec2<f32>(u.optics.z * 0.61803399, u.optics.z * 0.75487767);
+    let ign = fract(52.9829189 * fract(dot(fragXy + seed * 64.0, vec2<f32>(0.06711056, 0.00583715)))) - 0.5;
+    let sLuma = dot(srgb, vec3<f32>(0.299, 0.587, 0.114));
+    let midWeight = clamp(4.0 * sLuma * (1.0 - sLuma), 0.15, 1.0);
+    srgb = clamp(srgb + vec3<f32>(ign * u.optics.y * 0.075 * midWeight), vec3<f32>(0.0), vec3<f32>(1.0));
+  }
+  return srgb;
 }
 
 @fragment
 fn fs_composite(in: VSOut) -> @location(0) vec4<f32> {
-  return vec4<f32>(evalCompositeSrgb(in.uv), 1.0);
+  return vec4<f32>(evalCompositeSrgb(in.uv, in.pos.xy), 1.0);
 }
 
 @fragment
 fn fs_composite_luma(in: VSOut) -> @location(0) vec4<f32> {
-  let srgb = evalCompositeSrgb(in.uv);
+  let srgb = evalCompositeSrgb(in.uv, in.pos.xy);
   let luma = dot(srgb, vec3<f32>(0.299, 0.587, 0.114));
   return vec4<f32>(srgb, luma);
 }
@@ -697,6 +740,9 @@ export interface PostProcessConfig {
   invViewProj: Float32Array;
   vignette: number;
   saturation: number;
+  contrast?: number;
+  chromaticAberration?: number;
+  filmGrain?: number;
   toneMapping?: ToneMappingMode;
   fxaaEnabled?: boolean;
   dofEnabled?: boolean;
@@ -723,6 +769,7 @@ export class PostProcessor {
   private bloomMipDims: Array<[number, number]> = [];
   private width = 0;
   private height = 0;
+  private frameCounter = 0;
   private disposed = false;
 
   private readonly sampler: GPUSampler;
@@ -736,7 +783,7 @@ export class PostProcessor {
   private readonly atmosData = new Float32Array(44); // 2x mat4 + 3x vec4 = 176 bytes
   private readonly blurData = new Float32Array(16 * 64); // 16 x 256B dynamic slots (up to 7 bloom mips)
   private readonly dofData = new Float32Array(8);
-  private readonly compositeData = new Float32Array(8);
+  private readonly compositeData = new Float32Array(12);
   private readonly fxaaData = new Float32Array(4);
 
   private readonly ssaoLayout: GPUBindGroupLayout;
@@ -796,7 +843,7 @@ export class PostProcessor {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.compositeUniformBuf = device.createBuffer({
-      size: 32,
+      size: 48,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.fxaaUniformBuf = device.createBuffer({
@@ -1274,17 +1321,29 @@ export class PostProcessor {
       activeCompositeBG = this.compositeDofBG;
     }
 
-    // 4. Final Blender AgX / ACES / Neutral Tone Mapping + IEC sRGB Composite -> Swapchain
+    // 4. Final Blender AgX / ACES / Neutral Tone Mapping + Lens Optics + IEC sRGB Composite -> Swapchain
     // Normalize additive mip energy across adaptive pyramid depths (3.0/steps matches 4-mip baseline)
     const bloomEnergyScale = steps > 0 ? 3.0 / steps : 1.0;
+    const contrast = cfg.contrast !== undefined && Number.isFinite(cfg.contrast) ? Math.max(0.25, Math.min(2.5, cfg.contrast)) : 1.0;
+    const chromaticAberration = cfg.chromaticAberration !== undefined && Number.isFinite(cfg.chromaticAberration)
+      ? Math.max(0.0, Math.min(1.0, cfg.chromaticAberration))
+      : 0.0;
+    const filmGrain = cfg.filmGrain !== undefined && Number.isFinite(cfg.filmGrain)
+      ? Math.max(0.0, Math.min(1.0, cfg.filmGrain))
+      : 0.0;
+    this.frameCounter = (this.frameCounter + 1) & 1023;
     this.compositeData[0] = cfg.exposure;
     this.compositeData[1] = cfg.bloomEnabled ? cfg.bloomIntensity * bloomEnergyScale : 0.0;
     this.compositeData[2] = cfg.ssaoEnabled ? 1.0 : 0.0;
     this.compositeData[3] = cfg.vignette;
     this.compositeData[4] = runAtmos ? 1.0 : 0.0;
-    this.compositeData[5] = 1.0;
+    this.compositeData[5] = contrast;
     this.compositeData[6] = cfg.saturation;
     this.compositeData[7] = toneMapModeToId(cfg.toneMapping);
+    this.compositeData[8] = chromaticAberration;
+    this.compositeData[9] = filmGrain;
+    this.compositeData[10] = this.frameCounter;
+    this.compositeData[11] = 0.0;
     this.device.queue.writeBuffer(this.compositeUniformBuf, 0, this.compositeData);
 
     if (cfg.fxaaEnabled) {

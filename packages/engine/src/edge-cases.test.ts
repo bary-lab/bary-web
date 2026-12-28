@@ -599,7 +599,7 @@ describe('bary v2.3.0 — Khronos glTF 2.0 conformance & WebGPU edge-case harden
         { source: post.ssaoSingle, name: 'SsaoUniforms', expectedBytes: 32, mustAlign16: true },
         { source: post.atmosSsrSingle, name: 'AtmosUniforms', expectedBytes: 176, mustAlign16: true },
         { source: post.blur, name: 'BlurParams', expectedBytes: 16, mustAlign16: true },
-        { source: post.composite, name: 'CompositeParams', expectedBytes: 32, mustAlign16: true },
+        { source: post.composite, name: 'CompositeParams', expectedBytes: 48, mustAlign16: true },
         { source: IBL_SHADER_SOURCES.envPrefilter, name: 'EnvParams', expectedBytes: 16, mustAlign16: false },
         { source: PARTICLE_SHADER_SOURCES.compute, name: 'Particle', expectedBytes: 32, mustAlign16: true },
         { source: PARTICLE_SHADER_SOURCES.compute, name: 'SimParams', expectedBytes: 64, mustAlign16: true },

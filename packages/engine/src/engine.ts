@@ -32,7 +32,10 @@ export interface EngineOptions extends WasmLoadOptions {
   fogColor?: ColorRGB;
   fogDensity?: number;
   saturation?: number;
+  contrast?: number;
   vignette?: number;
+  chromaticAberration?: number;
+  filmGrain?: number;
   skyHorizon?: ColorRGB;
   skyZenith?: ColorRGB;
   backdropMode?: 'sky' | 'studio';
@@ -477,7 +480,10 @@ export async function createEngine(options: EngineOptions): Promise<BaryEngine> 
     fogColor: options.fogColor,
     fogDensity: options.fogDensity,
     saturation: options.saturation,
+    contrast: options.contrast,
     vignette: options.vignette,
+    chromaticAberration: options.chromaticAberration,
+    filmGrain: options.filmGrain,
     skyHorizon: options.skyHorizon,
     skyZenith: options.skyZenith,
     backdropMode: options.backdropMode,

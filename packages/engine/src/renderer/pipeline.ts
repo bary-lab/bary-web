@@ -222,7 +222,10 @@ export interface RendererOptions {
   fogColor?: ColorRGB;
   fogDensity?: number;
   saturation?: number;
+  contrast?: number;
   vignette?: number;
+  chromaticAberration?: number;
+  filmGrain?: number;
   skyHorizon?: ColorRGB;
   skyZenith?: ColorRGB;
   backdropMode?: BackdropMode;
@@ -290,7 +293,10 @@ export class WebGPURenderer {
   fogColor: ColorRGB;
   fogDensity: number;
   saturation: number;
+  contrast: number;
   vignette: number;
+  chromaticAberration: number;
+  filmGrain: number;
   skyHorizon: ColorRGB;
   skyZenith: ColorRGB;
   backdropMode: BackdropMode;
@@ -427,7 +433,10 @@ export class WebGPURenderer {
     this.fogColor = options.fogColor ? [...options.fogColor] : [0.06, 0.09, 0.16];
     this.fogDensity = options.fogDensity ?? 0.0;
     this.saturation = options.saturation ?? 1.06;
+    this.contrast = options.contrast ?? 1.0;
     this.vignette = options.vignette ?? 0.18;
+    this.chromaticAberration = options.chromaticAberration ?? 0.0;
+    this.filmGrain = options.filmGrain ?? 0.0;
     this.skyHorizon = options.skyHorizon ? [...options.skyHorizon] : [0.16, 0.21, 0.29];
     this.skyZenith = options.skyZenith ? [...options.skyZenith] : [0.03, 0.05, 0.09];
     this.backdropMode = options.backdropMode ?? 'sky';
@@ -1352,7 +1361,15 @@ export class WebGPURenderer {
     );
     const useShadows = this.shadowsEnabled && lights.directional.castShadow;
     const useHdrPost =
-      this.bloomEnabled || this.ssaoEnabled || this.ssrEnabled || this.godRaysEnabled || this.fxaaEnabled || this.dofEnabled;
+      this.bloomEnabled ||
+      this.ssaoEnabled ||
+      this.ssrEnabled ||
+      this.godRaysEnabled ||
+      this.fxaaEnabled ||
+      this.dofEnabled ||
+      this.chromaticAberration > 0.0005 ||
+      this.filmGrain > 0.0005 ||
+      Math.abs(this.contrast - 1.0) > 0.0005;
 
     const su = this.sceneUniformData;
     su.set(camera.viewProjMatrix, 0);
@@ -1878,6 +1895,9 @@ export class WebGPURenderer {
         invViewProj: camera.invViewProjMatrix,
         vignette: this.vignette,
         saturation: this.saturation,
+        contrast: this.contrast,
+        chromaticAberration: this.chromaticAberration,
+        filmGrain: this.filmGrain,
         toneMapping: this.toneMapping,
         fxaaEnabled: this.fxaaEnabled,
         dofEnabled: this.dofEnabled,

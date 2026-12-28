@@ -2,6 +2,16 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.37] - 2026-12-28
+
+### Added — Cinema Lens Optics (Radial Chromatic Aberration, Temporal 35mm Film Grain & Contrast Grading)
+- **Linear HDR Optical Chromatic Aberration, Film Grain & Contrast (`packages/engine/src/renderer/{postprocess,pipeline}.ts`, `engine.ts`, `index.ts`)**:
+  - Extended `CompositeParams` (`32 B -> 48 B`, 16-byte aligned) with `optics: vec4<f32>` (**0 extra GPU passes, 0 extra VRAM, 0 B WASM growth**):
+    - **Radial Chromatic Aberration (`chromaticAberration: 0..1`)**: Uniform-safe `textureSampleLevel` linear HDR R/G/B lens dispersion growing quadratically toward lens corners (`dir * r² * strength * 0.015`, exact `[0, 0]` at screen center, zero extra taps when `0` — 1:1 parity with `bary`'s `postprocess.wgsl`).
+    - **Temporal Luminance-Adaptive Film Grain (`filmGrain: 0..1`)**: Per-frame advancing Interleaved Gradient Noise peaking in midtones (`4 · L · (1 - L)`) to break 8-bit sRGB gradient banding cleanly.
+    - **Perceptual Mid-Grey Contrast (`contrast`, default `1.0`)**: Wired the previously unused `u.extras.y` slot around perceptual `0.5` pivot with bit-exact identity at `1.0`.
+  - Forwarded `contrast`, `chromaticAberration`, and `filmGrain` through `EngineOptions`, `RendererOptions`, and `WebGPURenderer` (automatically engaging HDR composite when non-default), exported `computeChromaticAberrationOffset()`, and added unit coverage in `cinema-optics.test.ts`.
+
 ## [2.4.36] - 2026-12-28
 
 ### Fixed & Added — Equirectangular `.hdr` WGSL Compilation Bug Fix & Multi-Preset Procedural PMREM IBL (`day` / `studio` / `sunset` / `tokyo-night`)
