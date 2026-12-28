@@ -181,6 +181,7 @@ export function buildGeometryFromIR(geometry: IRGeometry): GeometryData {
       if (positions && positions.length >= 9) {
         const normals = numArrayParam(p, 'normals');
         const uvs = numArrayParam(p, 'uvs');
+        const rawColors = numArrayParam(p, 'colors');
         const rawIndices = numArrayParam(p, 'indices');
         const vCount = Math.floor(positions.length / 3);
         const vertices = new Float32Array(vCount * VERTEX_FLOATS);
@@ -207,12 +208,26 @@ export function buildGeometryFromIR(geometry: IRGeometry): GeometryData {
           vertices[o + 12] = 0;
           vertices[o + 13] = 1;
         }
+        let colors: Float32Array | undefined;
+        if (rawColors && rawColors.length >= vCount * 3) {
+          const stride = rawColors.length >= vCount * 4 ? 4 : 3;
+          colors = new Float32Array(vCount * 4);
+          for (let i = 0; i < vCount; i++) {
+            const co = i * 4;
+            const ro = i * stride;
+            colors[co] = Math.max(0, Math.min(1, rawColors[ro]));
+            colors[co + 1] = Math.max(0, Math.min(1, rawColors[ro + 1]));
+            colors[co + 2] = Math.max(0, Math.min(1, rawColors[ro + 2]));
+            colors[co + 3] = stride === 4 ? Math.max(0, Math.min(1, rawColors[ro + 3])) : 1.0;
+          }
+        }
         const indices = rawIndices && rawIndices.length > 0
           ? new Uint32Array(rawIndices)
           : Uint32Array.from({ length: vCount }, (_, idx) => idx);
         return {
           vertices,
           indices,
+          ...(colors ? { colors } : {}),
           bounds: computeBoundingSphereFromVertices(vertices),
           vertexCount: vCount,
           indexCount: indices.length,

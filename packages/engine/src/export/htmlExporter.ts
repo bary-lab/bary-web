@@ -108,11 +108,12 @@ const ortho=(hh,aspect,near,far,sx=0,sy=0)=>{const a=Math.max(aspect,1e-4),h=Mat
 const xformPt=(m,p)=>[m[0]*p[0]+m[4]*p[1]+m[8]*p[2]+m[12],m[1]*p[0]+m[5]*p[1]+m[9]*p[2]+m[13],m[2]*p[0]+m[6]*p[1]+m[10]*p[2]+m[14]];
 const xformDir=(m,d)=>norm3([m[0]*d[0]+m[4]*d[1]+m[8]*d[2],m[1]*d[0]+m[5]*d[1]+m[9]*d[2],m[2]*d[0]+m[6]*d[1]+m[10]*d[2]]);
 function buildMesh(g){
-const p=g.params||{},pos=[],norm=[],idx=[];
+const p=g.params||{},pos=[],norm=[],idx=[];let col=null;
 const pushQuad=(c,n)=>{const b=pos.length;for(const v of c){pos.push(v);norm.push(n);}idx.push(b,b+1,b+2,b,b+2,b+3);};
 if(g.kind==='meshInline'&&Array.isArray(p.positions)&&p.positions.length>=9){
-const vc=Math.floor(p.positions.length/3);
-for(let i=0;i<vc;i++){pos.push([p.positions[i*3],p.positions[i*3+1],p.positions[i*3+2]]);norm.push(Array.isArray(p.normals)&&p.normals.length>=(i+1)*3?[p.normals[i*3],p.normals[i*3+1],p.normals[i*3+2]]:[0,1,0]);}
+const vc=Math.floor(p.positions.length/3),rc=Array.isArray(p.colors)?p.colors:null,cs=rc&&rc.length>=vc*4?4:(rc&&rc.length>=vc*3?3:0);
+if(cs)col=[];
+for(let i=0;i<vc;i++){pos.push([p.positions[i*3],p.positions[i*3+1],p.positions[i*3+2]]);norm.push(Array.isArray(p.normals)&&p.normals.length>=(i+1)*3?[p.normals[i*3],p.normals[i*3+1],p.normals[i*3+2]]:[0,1,0]);if(cs)col.push([rc[i*cs],rc[i*cs+1],rc[i*cs+2],cs===4?rc[i*4+3]:1]);}
 if(Array.isArray(p.indices)&&p.indices.length>=3){for(let i=0;i<p.indices.length;i++)idx.push(p.indices[i]);}else{for(let i=0;i<vc;i++)idx.push(i);}
 }else if(g.kind==='box'||g.kind==='gltfRef'||g.kind==='meshInline'){
 const bMin=g.boundsMin,bMax=g.boundsMax,sz=Array.isArray(p.size)?p.size:null;
@@ -137,7 +138,7 @@ const R=p.majorRadius??p.radius??.7,t=p.minorRadius??p.tube??.24,rs=12,ts=24;
 for(let j=0;j<=rs;j++){const v=(j/rs)*Math.PI*2,cv=Math.cos(v),sv=Math.sin(v);for(let i=0;i<=ts;i++){const u=(i/ts)*Math.PI*2,cu=Math.cos(u),su=Math.sin(u);pos.push([(R+t*cv)*cu,t*sv,(R+t*cv)*su]);norm.push([cv*cu,sv,cv*su]);}}
 const row=ts+1;for(let j=0;j<rs;j++)for(let i=0;i<ts;i++){const a=j*row+i,b=a+row,c=b+1,d=a+1;idx.push(a,b,d,b,c,d);}
 }
-return{pos,norm,idx};
+return{pos,norm,idx,col};
 }
 const matMap=new Map(ir.materials.map(m=>[m.id,m])),nodeMap=new Map(ir.nodes.map(n=>[n.id,n])),wmCache=new Map();
 const getWM=(id,seen=new Set())=>{if(wmCache.has(id))return wmCache.get(id);if(seen.has(id))return new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);seen.add(id);const n=nodeMap.get(id),lm=trsMat(n.position,n.rotationQuat,n.scale),wm=n.parentId&&nodeMap.has(n.parentId)?mul4(getWM(n.parentId,seen),lm):lm;wmCache.set(id,wm);return wm;};
@@ -146,7 +147,7 @@ for(const n of ir.nodes){
 if(!n.visible||!n.geometry)continue;
 const wm=getWM(n.id),mesh=buildMesh(n.geometry),mat=matMap.get(n.materialId)||{baseColor:[.75,.78,.84,1],metallic:.2,roughness:.5,emissive:[0,0,0],emissiveStrength:1};
 totalTris+=mesh.idx.length/3;
-drawables.push({node:n,mat,wm,localPos:mesh.pos,localNorm:mesh.norm,worldPos:mesh.pos.map(v=>xformPt(wm,v)),worldNorm:mesh.norm.map(v=>xformDir(wm,v)),idx:mesh.idx});
+drawables.push({node:n,mat,wm,localPos:mesh.pos,localNorm:mesh.norm,worldPos:mesh.pos.map(v=>xformPt(wm,v)),worldNorm:mesh.norm.map(v=>xformDir(wm,v)),idx:mesh.idx,col:mesh.col});
 }
 const animClip=Array.isArray(ir.animations)&&ir.animations.length>0?ir.animations[0]:null,animState={playing:!!animClip,t:0};
 if(btnAnim){if(!animClip)btnAnim.style.display='none';else{btnAnim.classList.add('active');btnAnim.onclick=()=>{animState.playing=!animState.playing;btnAnim.textContent=animState.playing?'Pause':'Play';btnAnim.classList.toggle('active',animState.playing);};}}
@@ -208,7 +209,7 @@ for(const d of drawables){
 const m=d.mat,bc=m.baseColor||[.8,.8,.8,1],em=m.emissive||[0,0,0],es=m.emissiveStrength??1,tr=m.transmission??0,shA=m.sheen??0,shC=m.sheenColor||(shA>0?[shA,shA,shA]:[0,0,0]),ac=m.attenuationColor||[1,1,1],th=m.thicknessFactor??0,ad=m.attenuationDistance??0,optD=th>0&&ad>0?th/ad:0;
 const flags=(m.unlit?1:0)|(m.doubleSided?2:0)|(Math.min(2000,Math.round(Math.max(0,m.dispersion??0)*100))<<2);
 const cut=m.alphaMode==='mask'?(m.alphaCutoff??.5):-1,dst=(m.alphaMode==='blend'||tr>.01||bc[3]<.999)?trVerts:opVerts;
-for(const vi of d.idx){const p=d.worldPos[vi],n=d.worldNorm[vi];dst.push(p[0],p[1],p[2],n[0],n[1],n[2],bc[0],bc[1],bc[2],bc[3],em[0]*es,em[1]*es,em[2]*es,m.specularFactor??1,m.metallic??.2,Math.max(.045,m.roughness??.5),m.ior??1.5,tr,m.clearcoat??0,Math.max(.04,m.clearcoatRoughness??.08),cut,flags,shC[0],shC[1],shC[2],Math.max(.08,m.sheenRoughness??.5),ac[0],ac[1],ac[2],optD);}
+for(const vi of d.idx){const p=d.worldPos[vi],n=d.worldNorm[vi],vc=d.col?d.col[vi]:null;dst.push(p[0],p[1],p[2],n[0],n[1],n[2],bc[0]*(vc?vc[0]:1),bc[1]*(vc?vc[1]:1),bc[2]*(vc?vc[2]:1),bc[3]*(vc?vc[3]:1),em[0]*es,em[1]*es,em[2]*es,m.specularFactor??1,m.metallic??.2,Math.max(.045,m.roughness??.5),m.ior??1.5,tr,m.clearcoat??0,Math.max(.04,m.clearcoatRoughness??.08),cut,flags,shC[0],shC[1],shC[2],Math.max(.08,m.sheenRoughness??.5),ac[0],ac[1],ac[2],optD);}
 }
 return{opVerts,trVerts};
 };
@@ -288,20 +289,23 @@ const eye=getEye(),vp=mul4(getProj(W/H),lookAt(eye,camState.target,initCam.up||[
 const proj=p=>{const w=vp[3]*p[0]+vp[7]*p[1]+vp[11]*p[2]+vp[15];if(w<=.05)return null;return[((vp[0]*p[0]+vp[4]*p[1]+vp[8]*p[2]+vp[12])/w*.5+.5)*W,(.5-(vp[1]*p[0]+vp[5]*p[1]+vp[9]*p[2]+vp[13])/w*.5)*H,(vp[2]*p[0]+vp[6]*p[1]+vp[10]*p[2]+vp[14])/w];};
 const tris=[];
 for(const d of drawables){
-const m=d.mat,bc=m.baseColor||[.8,.8,.8,1];if(m.alphaMode==='mask'&&bc[3]<(m.alphaCutoff??.5))continue;
+const m=d.mat,bc=m.baseColor||[.8,.8,.8,1];if(m.alphaMode==='mask'&&!d.col&&bc[3]<(m.alphaCutoff??.5))continue;
 const em=m.emissive||[0,0,0],es=m.emissiveStrength??1;
 for(let i=0;i<d.idx.length;i+=3){
-const p0=d.worldPos[d.idx[i]],p1=d.worldPos[d.idx[i+1]],p2=d.worldPos[d.idx[i+2]],s0=proj(p0),s1=proj(p1),s2=proj(p2);if(!s0||!s1||!s2)continue;
+const i0=d.idx[i],i1=d.idx[i+1],i2=d.idx[i+2],p0=d.worldPos[i0],p1=d.worldPos[i1],p2=d.worldPos[i2],s0=proj(p0),s1=proj(p1),s2=proj(p2);if(!s0||!s1||!s2)continue;
 const area=(s1[0]-s0[0])*(s2[1]-s0[1])-(s1[1]-s0[1])*(s2[0]-s0[0]);if(area>=0&&!m.doubleSided)continue;
-let r=bc[0]+em[0]*es,g=bc[1]+em[1]*es,b=bc[2]+em[2]*es;
+const vc0=d.col?d.col[i0]:null,vc1=d.col?d.col[i1]:null,vc2=d.col?d.col[i2]:null;
+const br=bc[0]*(vc0?(vc0[0]+vc1[0]+vc2[0])/3:1),bgc=bc[1]*(vc0?(vc0[1]+vc1[1]+vc2[1])/3:1),bb=bc[2]*(vc0?(vc0[2]+vc1[2]+vc2[2])/3:1),ba=bc[3]*(vc0?(vc0[3]+vc1[3]+vc2[3])/3:1);
+if(m.alphaMode==='mask'&&ba<(m.alphaCutoff??.5))continue;
+let r=br+em[0]*es,g=bgc+em[1]*es,b=bb+em[2]*es;
 if(!m.unlit){
 let fn=norm3(cross([p1[0]-p0[0],p1[1]-p0[1],p1[2]-p0[2]],[p2[0]-p0[0],p2[1]-p0[1],p2[2]-p0[2]]));if(area>=0)fn=[-fn[0],-fn[1],-fn[2]];
 const ndl=Math.max(0,dot(fn,keyDir));let lr=amb+ndl*dirLight.color[0]*dirLight.intensity*.45,lg=amb+ndl*dirLight.color[1]*dirLight.intensity*.45,lb=amb+ndl*dirLight.color[2]*dirLight.intensity*.45;
 const cx=(p0[0]+p1[0]+p2[0])/3,cy=(p0[1]+p1[1]+p2[1])/3,cz=(p0[2]+p1[2]+p2[2])/3;
 for(const lt of localLights){const dx=lt.pos[0]-cx,dy=lt.pos[1]-cy,dz=lt.pos[2]-cz,dist=Math.hypot(dx,dy,dz)||1e-4;if(lt.inCos>-1.5&&-(dx*lt.dir[0]+dy*lt.dir[1]+dz*lt.dir[2])/dist<lt.outCos)continue;const lnd=Math.max(0,(fn[0]*dx+fn[1]*dy+fn[2]*dz)/dist),att=Math.pow(Math.max(0,1-Math.pow(dist/lt.range,4)),2)/(dist*dist+.01);lr+=lnd*lt.ci[0]*att*.45;lg+=lnd*lt.ci[1]*att*.45;lb+=lnd*lt.ci[2]*att*.45;}
-r=bc[0]*lr+em[0]*es;g=bc[1]*lg+em[1]*es;b=bc[2]*lb+em[2]*es;
+r=br*lr+em[0]*es;g=bgc*lg+em[1]*es;b=bb*lb+em[2]*es;
 }
-const alpha=m.transmission>.01?Math.max(.22,1-m.transmission*.72):bc[3];
+const alpha=m.transmission>.01?Math.max(.22,1-m.transmission*.72):ba;
 if(m.transmission>.01&&m.thicknessFactor>0&&m.attenuationDistance>0&&m.attenuationColor){const od=Math.min(m.thicknessFactor/m.attenuationDistance,24);r*=Math.exp(Math.log(Math.max(1e-4,m.attenuationColor[0]))*od);g*=Math.exp(Math.log(Math.max(1e-4,m.attenuationColor[1]))*od);b*=Math.exp(Math.log(Math.max(1e-4,m.attenuationColor[2]))*od);}
 tris.push({z:(s0[2]+s1[2]+s2[2])/3,s0,s1,s2,col:alpha<.99?'rgba('+tone(r)+','+tone(g)+','+tone(b)+','+alpha.toFixed(2)+')':'rgb('+tone(r)+','+tone(g)+','+tone(b)+')'});
 }

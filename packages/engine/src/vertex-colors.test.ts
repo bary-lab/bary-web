@@ -5,6 +5,9 @@ import {
 } from './index.js';
 import { PBR_SKINNED_WGSL, PBR_UNTEXTURED_WGSL, PBR_WGSL } from './renderer/shaders.js';
 import { WebGPURenderer } from './renderer/pipeline.js';
+import { BARY_SCENE_IR_SCHEMA, BARY_SCENE_IR_VERSION, validateSceneIR, type BarySceneIR } from './ir/schema.js';
+import { buildGeometryFromIR } from './ir/bridge.js';
+import { exportSceneToHTML } from './export/htmlExporter.js';
 import * as THREE from './compat/three.js';
 
 function installMockWebGpuGlobals() {
@@ -131,5 +134,99 @@ describe('glTF 2.0 COLOR_0 Per-Vertex Color Pipeline (v2.4.33)', () => {
     // Default GeometryData without colors still works seamlessly
     const plain = Geometries.plane(2, 2);
     expect(plain.colors).toBeUndefined();
+  });
+
+  it('round-trips meshInline params.colors (RGB & RGBA) through BarySceneIR v1 and zero-CDN HTML viewer (v2.4.35)', () => {
+    const geoRgb = buildGeometryFromIR({
+      kind: 'meshInline',
+      params: {
+        positions: [0, 0, 0, 1, 0, 0, 0, 1, 0],
+        normals: [0, 0, 1, 0, 0, 1, 0, 0, 1],
+        colors: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+        indices: [0, 1, 2],
+      },
+    });
+    expect(geoRgb.colors).toBeInstanceOf(Float32Array);
+    expect(Array.from(geoRgb.colors!)).toEqual([1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 1, 1]);
+
+    const geoRgba = buildGeometryFromIR({
+      kind: 'meshInline',
+      params: {
+        positions: [0, 0, 0, 1, 0, 0, 0, 1, 0],
+        colors: [1.5, -0.2, 0.5, 0.75, 0.2, 0.8, 0.4, 0.5, 0.1, 0.2, 0.9, 1.0],
+      },
+    });
+    expect(geoRgba.colors?.length).toBe(12);
+    expect(geoRgba.colors?.[0]).toBe(1);
+    expect(geoRgba.colors?.[1]).toBe(0);
+    expect(geoRgba.colors?.[3]).toBeCloseTo(0.75, 5);
+
+    const geoNoCol = buildGeometryFromIR({
+      kind: 'meshInline',
+      params: { positions: [0, 0, 0, 1, 0, 0, 0, 1, 0] },
+    });
+    expect(geoNoCol.colors).toBeUndefined();
+
+    const ir: BarySceneIR = {
+      schema: BARY_SCENE_IR_SCHEMA,
+      version: BARY_SCENE_IR_VERSION,
+      meta: { name: 'VertexColorIR', generator: 'bary', upAxis: 'Y', units: 'meters' },
+      environment: { background: [0.05, 0.06, 0.08], ambientIntensity: 0.35, exposure: 1.0 },
+      cameras: [
+        {
+          id: 'cam_main',
+          name: 'MainCam',
+          position: [0, 0.5, 3],
+          target: [0.3, 0.3, 0],
+          up: [0, 1, 0],
+          fovDeg: 45,
+          near: 0.1,
+          far: 100,
+          active: true,
+        },
+      ],
+      lights: [
+        { id: 'sun', name: 'Sun', kind: 'directional', color: [1, 1, 1], intensity: 2.5, direction: [-0.3, -0.8, -0.5], castShadow: true },
+      ],
+      materials: [
+        { id: 'mat_white', name: 'White', baseColor: [1, 1, 1, 1], metallic: 0.0, roughness: 0.4 },
+      ],
+      nodes: [
+        {
+          id: 'tri_vc',
+          name: 'ColoredTri',
+          parentId: null,
+          position: [0, 0, 0],
+          rotationQuat: [0, 0, 0, 1],
+          scale: [1, 1, 1],
+          visible: true,
+          materialId: 'mat_white',
+          geometry: {
+            kind: 'meshInline',
+            params: {
+              positions: [0, 0, 0, 1, 0, 0, 0, 1, 0],
+              normals: [0, 0, 1, 0, 0, 1, 0, 0, 1],
+              colors: [1, 0.1, 0.1, 1, 0.1, 1, 0.1, 1, 0.1, 0.1, 1, 1],
+              indices: [0, 1, 2],
+            },
+          },
+        },
+      ],
+    };
+    const val = validateSceneIR(ir);
+    expect(val.ok).toBe(true);
+    expect(val.errors).toEqual([]);
+
+    const exported = exportSceneToHTML(ir);
+    expect(exported.rawBytes).toBeLessThan(40960);
+    expect(exported.html).toContain('"colors":[1,0.1,0.1,1');
+    expect(exported.html).toContain('bc[0]*(vc?vc[0]:1)');
+    expect(exported.html).toContain('const vc0=d.col?d.col[i0]:null');
+
+    // Verify embedded JS compiles cleanly with zero syntax errors
+    const scripts = [...exported.html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+    expect(scripts.length).toBeGreaterThan(0);
+    const viewerJs = scripts[scripts.length - 1][1];
+    expect(() => new Function(viewerJs)).not.toThrow();
   });
 });

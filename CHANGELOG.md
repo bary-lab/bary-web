@@ -2,6 +2,19 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.35] - 2026-12-28
+
+### Added — Official 35th-Patch Release: `BarySceneIR v1` & Zero-CDN HTML Viewer Per-Vertex `COLOR_0` Parity (`v2.4.31 → v2.4.35` Milestone)
+- **`BarySceneIR v1` `meshInline` `params.colors` (`COLOR_0`) Import & Standalone HTML Rendering (`packages/engine/src/ir/bridge.ts`, `packages/engine/src/export/htmlExporter.ts`, `packages/engine/src/vertex-colors.test.ts`)**:
+  - Extended `buildGeometryFromIR()` for `meshInline` to parse optional linear RGB (`3 × vCount`) or RGBA (`4 × vCount`) `params.colors` into `GeometryData.colors` (clamped to `[0, 1]`, zero overhead when omitted, **0 B WASM growth**).
+  - Upgraded the standalone zero-CDN HTML 3D viewer (`exportSceneToHTML`, `< 40 KB` raw) to multiply `baseColor * vertColor` per vertex in both the WebGPU GGX·AgX pipeline (keeping the exact 120-byte vertex layout) and the Canvas3D fallback (with per-triangle vertex alpha-mask support), achieving 1:1 `COLOR_0` interop with `bary v2.5.35`.
+- **Cumulative `v2.4.31 → v2.4.35` Official Release Highlights**:
+  - **Screen-Space Opaque Background Transmission Refraction (`v2.4.31`)**: Real linear HDR `opaqueSceneTex` (`rgba16float`) refraction with 3-channel RGB chromatic dispersion, 5-tap frosted glass blur, Beer-Lambert volume absorption, and lazy VRAM allocation (0 extra passes/VRAM on opaque scenes).
+  - **2-Cascade Directional Shadow Atlas (`v2.4.32`)**: Single-pass `4096×2048` CSM with texel-snapped `0.28×` near hero cascade (`3.57×` sharper hero contact shadows), IGN-dithered cascade boundary transition, and strict half-atlas UV clamping.
+  - **Full glTF 2.0 `COLOR_0` Per-Vertex Color Pipeline (`v2.4.33`)**: Slot-1 4-byte `unorm8x4` stream (`@location(5)`) across all 30 HDR/SDR PBR pipelines + `GLBAsset` + `bary/three` `BufferGeometry.setVertexColors()`.
+  - **Smooth Zero-GC Keyframe Animation Clip Crossfading (`v2.4.34`)**: Rust WASM smoothstep + shortest-arc SLERP `anim_cross_fade`, `GLBInstance.crossFadeTo()`, and Three.js-compatible `AnimationMixer` / `AnimationAction`.
+  - **End-to-End `BarySceneIR v1` + Zero-CDN HTML Viewer `COLOR_0` Parity (`v2.4.35`)**: Full bidirectional `COLOR_0` support in `< 40 KB` HTML and **`83.47 KB` gzip WASM** (`<= 85 KB` budget)!
+
 ## [2.4.34] - 2026-12-28
 
 ### Added — Smooth Zero-GC Keyframe Animation Clip Crossfading & `bary/three` `AnimationMixer` / `AnimationAction`
