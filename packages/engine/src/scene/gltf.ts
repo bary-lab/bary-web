@@ -166,25 +166,119 @@ export interface LoadedGLBResult extends GLBInstance {
  * Rust animation clips, and inverse bind matrices are uploaded ONCE and shared across
  * any number of `instantiate()` calls (true GPU-driven batching across clones!).
  */
+export interface ConvertedSpecGlossPBR {
+  baseColor: [number, number, number, number];
+  metallic: number;
+  roughness: number;
+  diffuseImageIndex: number;
+}
+
+/**
+ * Official Khronos `KHR_materials_pbrSpecularGlossiness` -> Metallic-Roughness PBR analytical converter
+ * (1:1 parity with `bary` desktop, zero WASM footprint).
+ */
+export function convertSpecGlossToMetalRough(
+  diffuseFactor: readonly number[] = [1, 1, 1, 1],
+  specularFactor: readonly number[] = [1, 1, 1],
+  glossinessFactor = 1.0,
+): { baseColor: [number, number, number, number]; metallic: number; roughness: number } {
+  const clamp01 = (v: unknown, def: number): number =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : def;
+  const dr = clamp01(diffuseFactor[0], 1);
+  const dg = clamp01(diffuseFactor[1], 1);
+  const db = clamp01(diffuseFactor[2], 1);
+  const da = clamp01(diffuseFactor[3], 1);
+  const sr = clamp01(specularFactor[0], 1);
+  const sg = clamp01(specularFactor[1], 1);
+  const sb = clamp01(specularFactor[2], 1);
+  const gloss = clamp01(glossinessFactor, 1);
+
+  const F0 = 0.04;
+  const perceived = (r: number, g: number, b: number) => Math.sqrt(0.299 * r * r + 0.587 * g * g + 0.114 * b * b);
+  const oneMinusSpec = Math.max(0, Math.min(1, 1 - Math.max(sr, sg, sb)));
+  const diffP = perceived(dr, dg, db);
+  const specP = perceived(sr, sg, sb);
+  let metallic = 0;
+  if (specP >= F0) {
+    const b = (diffP * oneMinusSpec) / (1 - F0) + specP - 2 * F0;
+    const c = F0 - specP;
+    const disc = Math.max(0, b * b - 4 * F0 * c);
+    metallic = Math.max(0, Math.min(1, (-b + Math.sqrt(disc)) / (2 * F0)));
+  }
+  const invOm = 1 / Math.max(1 - metallic, 1e-6);
+  const invM = 1 / Math.max(metallic, 1e-6);
+  const m2 = metallic * metallic;
+  const blendCh = (d: number, s: number) => {
+    const fromDiff = d * (oneMinusSpec / (1 - F0)) * invOm;
+    const fromSpec = (s - F0 * (1 - metallic)) * invM;
+    return Math.max(0, Math.min(1, fromDiff * (1 - m2) + fromSpec * m2));
+  };
+  return {
+    baseColor: [blendCh(dr, sr), blendCh(dg, sg), blendCh(db, sb), da],
+    metallic,
+    roughness: Math.max(0.04, Math.min(1, 1 - gloss)),
+  };
+}
+
+function parseGlbJsonChunk(bytes: Uint8Array): Record<string, unknown> | null {
+  if (bytes.byteLength < 20) return null;
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (dv.getUint32(0, true) !== 0x46546c67) return null; // 'glTF'
+  const jsonLen = dv.getUint32(12, true);
+  const jsonType = dv.getUint32(16, true);
+  if (jsonType !== 0x4e4f534a || 20 + jsonLen > bytes.byteLength) return null; // 'JSON'
+  try {
+    const text = new TextDecoder().decode(bytes.subarray(20, 20 + jsonLen));
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Lightweight zero-WASM extractor for glTF 2.0 `nodes[i].name` strings from a binary `.glb` JSON chunk.
  * Returns `[]` cleanly on non-GLB or malformed payloads without throwing.
  */
 export function extractGlbNodeNames(bytes: Uint8Array): string[] {
-  if (bytes.byteLength < 20) return [];
-  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (dv.getUint32(0, true) !== 0x46546c67) return []; // 'glTF'
-  const jsonLen = dv.getUint32(12, true);
-  const jsonType = dv.getUint32(16, true);
-  if (jsonType !== 0x4e4f534a || 20 + jsonLen > bytes.byteLength) return []; // 'JSON'
-  try {
-    const text = new TextDecoder().decode(bytes.subarray(20, 20 + jsonLen));
-    const parsed = JSON.parse(text) as { nodes?: Array<{ name?: unknown }> };
-    if (!Array.isArray(parsed.nodes)) return [];
-    return parsed.nodes.map((n) => (n && typeof n.name === 'string' ? n.name : ''));
-  } catch {
-    return [];
+  const parsed = parseGlbJsonChunk(bytes);
+  const nodes = parsed?.nodes;
+  if (!Array.isArray(nodes)) return [];
+  return nodes.map((n) => (n && typeof (n as { name?: unknown }).name === 'string' ? (n as { name: string }).name : ''));
+}
+
+/**
+ * Zero-WASM extractor for legacy `KHR_materials_pbrSpecularGlossiness` material definitions in a `.glb`,
+ * converting them into Metallic-Roughness PBR overrides + resolved `diffuseTexture` image indices.
+ */
+export function extractGlbSpecGlossMaterials(bytes: Uint8Array): Map<number, ConvertedSpecGlossPBR> {
+  const out = new Map<number, ConvertedSpecGlossPBR>();
+  const parsed = parseGlbJsonChunk(bytes);
+  if (!parsed || !Array.isArray(parsed.materials)) return out;
+  const textures = Array.isArray(parsed.textures) ? (parsed.textures as Array<{ source?: unknown }>) : [];
+  for (let i = 0; i < parsed.materials.length; i++) {
+    const mat = parsed.materials[i] as { extensions?: Record<string, unknown> } | undefined;
+    const sg = mat?.extensions?.KHR_materials_pbrSpecularGlossiness as
+      | {
+          diffuseFactor?: number[];
+          specularFactor?: number[];
+          glossinessFactor?: number;
+          diffuseTexture?: { index?: number };
+        }
+      | undefined;
+    if (!sg || typeof sg !== 'object') continue;
+    const conv = convertSpecGlossToMetalRough(sg.diffuseFactor, sg.specularFactor, sg.glossinessFactor);
+    let diffuseImageIndex = -1;
+    const texIdx = sg.diffuseTexture?.index;
+    if (typeof texIdx === 'number' && Number.isInteger(texIdx) && texIdx >= 0 && texIdx < textures.length) {
+      const src = textures[texIdx]?.source;
+      if (typeof src === 'number' && Number.isInteger(src) && src >= 0) {
+        diffuseImageIndex = src;
+      }
+    }
+    out.set(i, { ...conv, diffuseImageIndex });
   }
+  return out;
 }
 
 export class GLBAsset {
@@ -749,6 +843,17 @@ export async function loadGLBAssetIntoScene(
   const parseStart = performance.now();
   const parsed = scene.world.parseGLB(bytes, true);
   const nodeNames = extractGlbNodeNames(bytes);
+  const specGlossOverrides = extractGlbSpecGlossMaterials(bytes);
+  for (const [matIdx, sg] of specGlossOverrides) {
+    const m = parsed.materials[matIdx];
+    if (!m) continue;
+    m.baseColor = sg.baseColor;
+    m.metallic = sg.metallic;
+    m.roughness = sg.roughness;
+    if (sg.diffuseImageIndex >= 0 && m.baseColorImage < 0) {
+      m.baseColorImage = sg.diffuseImageIndex;
+    }
+  }
   const parseTimeMs = performance.now() - parseStart;
 
   const gpuStart = performance.now();

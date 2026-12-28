@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { OrbitControls } from './controls/orbit.js';
 import { PerspectiveCamera } from './scene/camera.js';
-import { extractGlbNodeNames, GLBAsset } from './scene/gltf.js';
+import {
+  convertSpecGlossToMetalRough,
+  extractGlbNodeNames,
+  extractGlbSpecGlossMaterials,
+  GLBAsset,
+} from './scene/gltf.js';
 import type { Scene } from './scene/scene.js';
 import { WasmWorld } from './wasm/kernel.js';
 import { loadBaryWasm } from './wasm/loader.js';
@@ -318,5 +323,53 @@ describe('GLBInstance ergonomics & OrbitControls.flyTo (v2.4.43)', () => {
     inst.dispose();
     expect(inst.getNodeByName('Crown')).toBeNull();
     world.dispose();
+  });
+
+  it('converts KHR_materials_pbrSpecularGlossiness factors & diffuseTexture with zero WASM growth', () => {
+    const gold = convertSpecGlossToMetalRough([0, 0, 0, 1], [1.0, 0.78, 0.34], 0.85);
+    expect(gold.metallic).toBeGreaterThan(0.95);
+    expect(gold.roughness).toBeCloseTo(0.15, 4);
+    expect(gold.baseColor[0]).toBeGreaterThan(0.95);
+
+    const plastic = convertSpecGlossToMetalRough([0.8, 0.05, 0.05, 1], [0.04, 0.04, 0.04], 0.3);
+    expect(plastic.metallic).toBeLessThan(0.05);
+    expect(plastic.roughness).toBeCloseTo(0.7, 4);
+    expect(plastic.baseColor[0]).toBeGreaterThan(0.75);
+
+    const json = JSON.stringify({
+      asset: { version: '2.0' },
+      textures: [{ source: 2 }],
+      materials: [
+        {
+          name: 'LegacyGold',
+          extensions: {
+            KHR_materials_pbrSpecularGlossiness: {
+              diffuseFactor: [0, 0, 0, 1],
+              specularFactor: [0.95, 0.75, 0.3],
+              glossinessFactor: 0.9,
+              diffuseTexture: { index: 0 },
+            },
+          },
+        },
+      ],
+    });
+    const jb = new TextEncoder().encode(json);
+    const padded = (jb.byteLength + 3) & ~3;
+    const glb = new Uint8Array(20 + padded);
+    const dv = new DataView(glb.buffer);
+    dv.setUint32(0, 0x46546c67, true);
+    dv.setUint32(4, 2, true);
+    dv.setUint32(8, glb.byteLength, true);
+    dv.setUint32(12, padded, true);
+    dv.setUint32(16, 0x4e4f534a, true);
+    glb.set(jb, 20);
+    for (let i = jb.byteLength; i < padded; i++) glb[20 + i] = 0x20;
+
+    const overrides = extractGlbSpecGlossMaterials(glb);
+    expect(overrides.size).toBe(1);
+    const entry = overrides.get(0)!;
+    expect(entry.metallic).toBeGreaterThan(0.95);
+    expect(entry.roughness).toBeCloseTo(0.1, 4);
+    expect(entry.diffuseImageIndex).toBe(2);
   });
 });

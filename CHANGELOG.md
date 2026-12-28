@@ -2,6 +2,13 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.54] - 2026-12-28
+
+### Added — Zero-WASM Khronos `KHR_materials_pbrSpecularGlossiness` -> Metallic-Roughness PBR Conversion (1:1 Parity with `bary 2.5.53`)
+- **Zero-WASM Specular-Glossiness GLB Importer (`packages/engine/src/scene/gltf.ts`, `index.ts`, `glb-ergonomics.test.ts`)**:
+  - Exported `convertSpecGlossToMetalRough()` implementing the official Khronos analytical metallic-roughness solver and `extractGlbSpecGlossMaterials()` parsing `KHR_materials_pbrSpecularGlossiness` (`diffuseFactor`, `specularFactor`, `glossinessFactor`, `diffuseTexture` image resolution) directly from the `.glb` JSON chunk (**0 B WASM growth**).
+  - Automatically applies converted PBR parameters and diffuse textures inside `loadGLBAssetIntoScene()` so legacy Sketchfab & Khronos Specular-Glossiness `.glb` assets render accurately instead of flat matte clay.
+
 ## [2.4.53] - 2026-12-28
 
 ### Fixed — `bary/three` Live `InstancedMesh.instanceColor` Flushing, Palette Deduplication & `material.needsUpdate` GPU Sync (Zero WASM Growth)

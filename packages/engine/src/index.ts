@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.53';
+export const BARY_VERSION = '2.4.54';
 
 export {
   createEngine,
@@ -174,6 +174,9 @@ export {
   GLBAsset,
   applyGlbCamera,
   extractGlbNodeNames,
+  convertSpecGlossToMetalRough,
+  extractGlbSpecGlossMaterials,
+  type ConvertedSpecGlossPBR,
   type GLBInstance,
   type WorldBounds,
   type InstantiateGLBOptions,
