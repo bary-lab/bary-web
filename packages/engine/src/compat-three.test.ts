@@ -619,4 +619,51 @@ describe('bary/three — v2.4.0 Drop-In Three.js Compatibility Layer', () => {
     expect(clock.running).toBe(false);
     expect(clock.getDelta()).toBe(0);
   });
+
+  it('builds custom BufferGeometry via BufferAttribute/setIndex/computeVertexNormals, transforms & ConeGeometry (v2.4.62)', () => {
+    // Build a custom CCW quad in the XZ plane from scratch via THREE.BufferGeometry()
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, 2, 2, 0, 2, 2, 0, 0], 3),
+    );
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 0, 1, 1, 1, 1, 0], 2));
+    geo.setAttribute(
+      'color',
+      new THREE.Float32BufferAttribute([1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 1], 3),
+    );
+    geo.setIndex([0, 1, 2, 0, 2, 3]);
+    geo.computeVertexNormals();
+
+    expect(geo._baryGeo.vertexCount).toBe(4);
+    expect(geo._baryGeo.indexCount).toBe(6);
+    expect(geo._baryGeo.colors?.length).toBe(16);
+    // Computed normal of CCW quad on XZ plane points along +Y
+    const nAttr = geo.getAttribute('normal')!;
+    expect(nAttr.getY(0)).toBeCloseTo(1, 5);
+
+    // center() shifts [0..2, 0, 0..2] -> [-1..1, 0, -1..1]
+    geo.center();
+    const box = geo.computeBoundingBox();
+    expect(box.min.x).toBeCloseTo(-1, 5);
+    expect(box.max.x).toBeCloseTo(1, 5);
+    expect(box.min.z).toBeCloseTo(-1, 5);
+    expect(box.max.z).toBeCloseTo(1, 5);
+
+    // Negative X scale mirrors positions, flips winding to stay outward, and keeps +Y normal
+    const mirrored = geo.clone().scale(-2, 1, 1).translate(3, 5, 0);
+    const mBox = mirrored.computeBoundingBox();
+    expect(mBox.min.x).toBeCloseTo(1, 5);
+    expect(mBox.max.x).toBeCloseTo(5, 5);
+    expect(mBox.min.y).toBeCloseTo(5, 5);
+    expect(mirrored._baryGeo.vertices[4]).toBeCloseTo(1, 5); // normal.y remains +1
+    expect(mirrored._baryGeo.indices[1]).toBe(2); // winding flipped from (0,1,2) -> (0,2,1)
+    expect(mirrored._baryGeo.indices[2]).toBe(1);
+
+    // ConeGeometry produces valid tapered primitive
+    const cone = new THREE.ConeGeometry(1.5, 4, 16);
+    const cBox = cone.computeBoundingBox();
+    expect(cBox.max.y - cBox.min.y).toBeCloseTo(4, 3);
+    expect(cone._baryGeo.vertexCount).toBeGreaterThan(20);
+  });
 });

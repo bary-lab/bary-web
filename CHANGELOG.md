@@ -2,6 +2,13 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.62] - 2026-12-28
+
+### Added — `bary/three` `BufferAttribute`, Custom Procedural `BufferGeometry` Transforms & `ConeGeometry` (`0 B` WASM Growth)
+- **Custom Geometry Authoring (`packages/engine/src/compat/three.ts`, `compat-three.test.ts`)**:
+  - Exported `BufferAttribute`, `Float32BufferAttribute`, `Uint16BufferAttribute`, and `Uint32BufferAttribute`, and upgraded `new THREE.BufferGeometry()` to support zero-arg construction, `setAttribute('position'|'normal'|'uv'|'uv1'|'color')`, `getAttribute()`, `setIndex()`, and area-weighted `computeVertexNormals()`.
+  - Added geometry baking transforms (`applyMatrix4` with cofactor normal matrix and negative-determinant winding flip, `translate`, `rotateX/Y/Z`, `scale`, `center`, `clone`) and `ConeGeometry` (**0 B WASM growth**).
+
 ## [2.4.61] - 2026-12-28
 
 ### Added — `bary/three` `Object3D` World-Space Transform Helpers, `lookAt()`, `Clock`, & `lerp()`/`slerp()` (`0 B` WASM Growth)

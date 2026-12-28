@@ -10,7 +10,12 @@
  */
 
 import { createEngine, type BaryEngine } from '../engine.js';
-import { Geometries, VERTEX_FLOATS, type GeometryData } from '../geometry/primitives.js';
+import {
+  Geometries,
+  VERTEX_FLOATS,
+  computeBoundingSphereFromVertices,
+  type GeometryData,
+} from '../geometry/primitives.js';
 import {
   applyCameraLensShift,
   mat4Invert,
@@ -861,14 +866,306 @@ export class Box3 {
   }
 }
 
+export class BufferAttribute {
+  array: ArrayLike<number> & { [index: number]: number };
+  itemSize: number;
+  normalized: boolean;
+  needsUpdate = false;
+
+  constructor(array: ArrayLike<number> & { [index: number]: number }, itemSize: number, normalized = false) {
+    this.array = array;
+    this.itemSize = Math.max(1, itemSize | 0);
+    this.normalized = normalized;
+  }
+
+  get count(): number {
+    return Math.floor(this.array.length / this.itemSize);
+  }
+
+  getX(index: number): number { return this.array[index * this.itemSize] ?? 0; }
+  getY(index: number): number { return this.array[index * this.itemSize + 1] ?? 0; }
+  getZ(index: number): number { return this.array[index * this.itemSize + 2] ?? 0; }
+  getW(index: number): number { return this.array[index * this.itemSize + 3] ?? 0; }
+
+  setXYZ(index: number, x: number, y: number, z: number): this {
+    const o = index * this.itemSize;
+    this.array[o] = x;
+    if (this.itemSize > 1) this.array[o + 1] = y;
+    if (this.itemSize > 2) this.array[o + 2] = z;
+    this.needsUpdate = true;
+    return this;
+  }
+
+  clone(): BufferAttribute {
+    const src = this.array;
+    const copy =
+      src instanceof Float32Array
+        ? new Float32Array(src)
+        : src instanceof Uint32Array
+          ? new Uint32Array(src)
+          : src instanceof Uint16Array
+            ? new Uint16Array(src)
+            : new Float32Array(src);
+    return new BufferAttribute(copy, this.itemSize, this.normalized);
+  }
+}
+
+export class Float32BufferAttribute extends BufferAttribute {
+  constructor(array: ArrayLike<number>, itemSize: number, normalized = false) {
+    super(array instanceof Float32Array ? array : new Float32Array(array), itemSize, normalized);
+  }
+}
+
+export class Uint16BufferAttribute extends BufferAttribute {
+  constructor(array: ArrayLike<number>, itemSize: number, normalized = false) {
+    super(array instanceof Uint16Array ? array : new Uint16Array(array), itemSize, normalized);
+  }
+}
+
+export class Uint32BufferAttribute extends BufferAttribute {
+  constructor(array: ArrayLike<number>, itemSize: number, normalized = false) {
+    super(array instanceof Uint32Array ? array : new Uint32Array(array), itemSize, normalized);
+  }
+}
+
 export class BufferGeometry {
   /** @internal */
-  readonly _baryGeo: GeometryData;
+  _baryGeo: GeometryData;
+  attributes: Record<string, BufferAttribute> = {};
+  index: BufferAttribute | null = null;
   boundingBox: Box3 | null = null;
   private _disposed = false;
 
-  constructor(geo: GeometryData) {
-    this._baryGeo = geo;
+  constructor(geo?: GeometryData) {
+    this._baryGeo = geo ?? {
+      vertices: new Float32Array(0),
+      indices: new Uint32Array(0),
+      bounds: [0, 0, 0, 0],
+      vertexCount: 0,
+      indexCount: 0,
+    };
+  }
+
+  private _ensureVertexCount(vCount: number): void {
+    const cur = this._baryGeo.vertexCount;
+    if (vCount === cur) return;
+    const nextVerts = new Float32Array(vCount * VERTEX_FLOATS);
+    const keep = Math.min(cur, vCount);
+    if (keep > 0) {
+      nextVerts.set(this._baryGeo.vertices.subarray(0, keep * VERTEX_FLOATS));
+    }
+    for (let i = keep; i < vCount; i++) {
+      const o = i * VERTEX_FLOATS;
+      nextVerts[o + 4] = 1; // default normal +Y
+      nextVerts[o + 10] = 1; // default tangent +X
+      nextVerts[o + 13] = 1; // handedness +1
+    }
+    this._baryGeo.vertices = nextVerts;
+    this._baryGeo.vertexCount = vCount;
+    if (!this.index) {
+      const seq = new Uint32Array(vCount);
+      for (let i = 0; i < vCount; i++) seq[i] = i;
+      this._baryGeo.indices = seq;
+      this._baryGeo.indexCount = vCount;
+    }
+  }
+
+  setAttribute(name: string, attribute: BufferAttribute): this {
+    this.attributes[name] = attribute;
+    const vCount = attribute.count;
+    if (name === 'position') {
+      this._ensureVertexCount(vCount);
+      const verts = this._baryGeo.vertices;
+      for (let i = 0; i < vCount; i++) {
+        const o = i * VERTEX_FLOATS;
+        verts[o] = attribute.getX(i);
+        verts[o + 1] = attribute.getY(i);
+        verts[o + 2] = attribute.getZ(i);
+      }
+      this._baryGeo.bounds = computeBoundingSphereFromVertices(verts);
+      this.boundingBox = null;
+    } else if (name === 'normal') {
+      if (this._baryGeo.vertexCount < vCount) this._ensureVertexCount(vCount);
+      const verts = this._baryGeo.vertices;
+      const n = Math.min(vCount, this._baryGeo.vertexCount);
+      for (let i = 0; i < n; i++) {
+        const o = i * VERTEX_FLOATS;
+        verts[o + 3] = attribute.getX(i);
+        verts[o + 4] = attribute.getY(i);
+        verts[o + 5] = attribute.getZ(i);
+      }
+    } else if (name === 'uv') {
+      if (this._baryGeo.vertexCount < vCount) this._ensureVertexCount(vCount);
+      const verts = this._baryGeo.vertices;
+      const n = Math.min(vCount, this._baryGeo.vertexCount);
+      for (let i = 0; i < n; i++) {
+        const o = i * VERTEX_FLOATS;
+        verts[o + 6] = attribute.getX(i);
+        verts[o + 7] = attribute.getY(i);
+      }
+    } else if (name === 'uv1') {
+      if (this._baryGeo.vertexCount < vCount) this._ensureVertexCount(vCount);
+      const verts = this._baryGeo.vertices;
+      const n = Math.min(vCount, this._baryGeo.vertexCount);
+      for (let i = 0; i < n; i++) {
+        const o = i * VERTEX_FLOATS;
+        verts[o + 8] = attribute.getX(i);
+        verts[o + 9] = attribute.getY(i);
+      }
+    } else if (name === 'color') {
+      if (this._baryGeo.vertexCount < vCount) this._ensureVertexCount(vCount);
+      this.setVertexColors(attribute.array);
+    }
+    return this;
+  }
+
+  getAttribute(name: string): BufferAttribute | undefined {
+    return this.attributes[name];
+  }
+
+  setIndex(index: number[] | Uint16Array | Uint32Array | BufferAttribute | null): this {
+    if (index === null) {
+      this.index = null;
+      const vCount = this._baryGeo.vertexCount;
+      const seq = new Uint32Array(vCount);
+      for (let i = 0; i < vCount; i++) seq[i] = i;
+      this._baryGeo.indices = seq;
+      this._baryGeo.indexCount = vCount;
+      return this;
+    }
+    const attr = index instanceof BufferAttribute ? index : new Uint32BufferAttribute(index, 1);
+    this.index = attr;
+    const u32 = attr.array instanceof Uint32Array ? attr.array : new Uint32Array(attr.array);
+    this._baryGeo.indices = u32;
+    this._baryGeo.indexCount = u32.length;
+    return this;
+  }
+
+  computeVertexNormals(): this {
+    const verts = this._baryGeo.vertices;
+    const idx = this._baryGeo.indices;
+    const vCount = this._baryGeo.vertexCount;
+    const acc = new Float32Array(vCount * 3);
+    for (let t = 0; t + 2 < idx.length; t += 3) {
+      const i0 = idx[t], i1 = idx[t + 1], i2 = idx[t + 2];
+      if (i0 >= vCount || i1 >= vCount || i2 >= vCount) continue;
+      const o0 = i0 * VERTEX_FLOATS, o1 = i1 * VERTEX_FLOATS, o2 = i2 * VERTEX_FLOATS;
+      const ax = verts[o1] - verts[o0], ay = verts[o1 + 1] - verts[o0 + 1], az = verts[o1 + 2] - verts[o0 + 2];
+      const bx = verts[o2] - verts[o0], by = verts[o2 + 1] - verts[o0 + 1], bz = verts[o2 + 2] - verts[o0 + 2];
+      const nx = ay * bz - az * by;
+      const ny = az * bx - ax * bz;
+      const nz = ax * by - ay * bx;
+      acc[i0 * 3] += nx; acc[i0 * 3 + 1] += ny; acc[i0 * 3 + 2] += nz;
+      acc[i1 * 3] += nx; acc[i1 * 3 + 1] += ny; acc[i1 * 3 + 2] += nz;
+      acc[i2 * 3] += nx; acc[i2 * 3 + 1] += ny; acc[i2 * 3 + 2] += nz;
+    }
+    for (let i = 0; i < vCount; i++) {
+      let nx = acc[i * 3], ny = acc[i * 3 + 1], nz = acc[i * 3 + 2];
+      const len = Math.hypot(nx, ny, nz);
+      if (len > 1e-10) {
+        nx /= len; ny /= len; nz /= len;
+      } else {
+        nx = 0; ny = 1; nz = 0;
+      }
+      const o = i * VERTEX_FLOATS;
+      verts[o + 3] = nx; verts[o + 4] = ny; verts[o + 5] = nz;
+      acc[i * 3] = nx; acc[i * 3 + 1] = ny; acc[i * 3 + 2] = nz;
+    }
+    this.attributes['normal'] = new Float32BufferAttribute(acc, 3);
+    return this;
+  }
+
+  applyMatrix4(m: Matrix4): this {
+    const verts = this._baryGeo.vertices;
+    const vCount = this._baryGeo.vertexCount;
+    const e = m.elements;
+    // Upper 3x3 determinant and cofactor matrix (inverse-transpose * det) for accurate non-uniform & mirrored normals
+    const a00 = e[0], a01 = e[4], a02 = e[8];
+    const a10 = e[1], a11 = e[5], a12 = e[9];
+    const a20 = e[2], a21 = e[6], a22 = e[10];
+    const c00 = a11 * a22 - a12 * a21;
+    const c01 = -(a10 * a22 - a12 * a20);
+    const c02 = a10 * a21 - a11 * a20;
+    const c10 = -(a01 * a22 - a02 * a21);
+    const c11 = a00 * a22 - a02 * a20;
+    const c12 = -(a00 * a21 - a01 * a20);
+    const c20 = a01 * a12 - a02 * a11;
+    const c21 = -(a00 * a12 - a02 * a10);
+    const c22 = a00 * a11 - a01 * a10;
+    const det = a00 * c00 + a01 * c01 + a02 * c02;
+    const nSign = det < 0 ? -1 : 1;
+
+    for (let i = 0; i < vCount; i++) {
+      const o = i * VERTEX_FLOATS;
+      const x = verts[o], y = verts[o + 1], z = verts[o + 2];
+      verts[o] = e[0] * x + e[4] * y + e[8] * z + e[12];
+      verts[o + 1] = e[1] * x + e[5] * y + e[9] * z + e[13];
+      verts[o + 2] = e[2] * x + e[6] * y + e[10] * z + e[14];
+
+      const nx = verts[o + 3], ny = verts[o + 4], nz = verts[o + 5];
+      const tnx = (c00 * nx + c01 * ny + c02 * nz) * nSign;
+      const tny = (c10 * nx + c11 * ny + c12 * nz) * nSign;
+      const tnz = (c20 * nx + c21 * ny + c22 * nz) * nSign;
+      const nLen = Math.hypot(tnx, tny, tnz);
+      if (nLen > 1e-10) {
+        verts[o + 3] = tnx / nLen;
+        verts[o + 4] = tny / nLen;
+        verts[o + 5] = tnz / nLen;
+      }
+    }
+    if (det < 0) {
+      const idx = this._baryGeo.indices;
+      for (let t = 0; t + 2 < idx.length; t += 3) {
+        const tmp = idx[t + 1];
+        idx[t + 1] = idx[t + 2];
+        idx[t + 2] = tmp;
+      }
+    }
+    this._baryGeo.bounds = computeBoundingSphereFromVertices(verts);
+    this.boundingBox = null;
+    return this;
+  }
+
+  translate(x: number, y: number, z: number): this {
+    return this.applyMatrix4(new Matrix4().makeTranslation(x, y, z));
+  }
+
+  rotateX(angle: number): this {
+    return this.applyMatrix4(new Matrix4().makeRotationX(angle));
+  }
+
+  rotateY(angle: number): this {
+    return this.applyMatrix4(new Matrix4().makeRotationY(angle));
+  }
+
+  rotateZ(angle: number): this {
+    return this.applyMatrix4(new Matrix4().makeRotationZ(angle));
+  }
+
+  scale(x: number, y: number, z: number): this {
+    return this.applyMatrix4(new Matrix4().makeScale(x, y, z));
+  }
+
+  center(): this {
+    const box = this.computeBoundingBox();
+    if (!box.isEmpty()) {
+      const c = box.getCenter(new Vector3());
+      this.translate(-c.x, -c.y, -c.z);
+    }
+    return this;
+  }
+
+  clone(): BufferGeometry {
+    const g = this._baryGeo;
+    const copy: GeometryData = {
+      vertices: new Float32Array(g.vertices),
+      indices: new Uint32Array(g.indices),
+      bounds: [g.bounds[0], g.bounds[1], g.bounds[2], g.bounds[3]],
+      vertexCount: g.vertexCount,
+      indexCount: g.indexCount,
+      ...(g.colors ? { colors: new Float32Array(g.colors) } : {}),
+    };
+    return new BufferGeometry(copy);
   }
 
   computeBoundingBox(): Box3 {
@@ -938,6 +1235,12 @@ export class PlaneGeometry extends BufferGeometry {
 export class CylinderGeometry extends BufferGeometry {
   constructor(radiusTop = 1, radiusBottom = 1, height = 1, radialSegments = 24) {
     super(Geometries.cylinder(radiusTop, radiusBottom, height, radialSegments));
+  }
+}
+
+export class ConeGeometry extends BufferGeometry {
+  constructor(radius = 1, height = 1, radialSegments = 24) {
+    super(Geometries.cylinder(0, radius, height, radialSegments));
   }
 }
 
