@@ -287,4 +287,112 @@ describe('bary/three — v2.4.0 Drop-In Three.js Compatibility Layer', () => {
     renderer.dispose();
     renderer.dispose();
   });
+
+  it('deduplicates InstancedMesh color palettes and flushes live instanceColor & material.needsUpdate', () => {
+    const registered: Array<{ baseColor: [number, number, number, number]; roughness: number }> = [];
+    const updated: Array<{ id: number; roughness: number; r: number }> = [];
+    const handleMatUpdates: Array<{ slot: number; matId: number }> = [];
+    let nextSlot = 1;
+
+    const fakeEng = {
+      world: {
+        views: () => ({
+          positions: new Float32Array(64 * 4),
+          rotations: new Float32Array(64 * 4),
+          scales: new Float32Array(64 * 4),
+        }),
+        markSlotDirty() {},
+      },
+      scene: {
+        camera: {
+          projection: 'perspective',
+          orthoHalfHeight: 5,
+          fov: 45,
+          near: 0.1,
+          far: 100,
+          shiftX: 0,
+          shiftY: 0,
+          aspect: 1,
+          setPosition() {},
+          lookAt() {},
+        },
+        lights: {
+          clearPointLights() {},
+          pointLights: [],
+          setDirectionalLight() {},
+          setHemisphereLight() {},
+        },
+        spawnGroup: () => ({ id: nextSlot++, slot: nextSlot - 1, alive: true, setPosition() {}, setRotation() {}, setScale() {} }),
+        spawn: () => {
+          const slot = nextSlot++;
+          return {
+            id: slot,
+            slot,
+            alive: true,
+            setVisible() {},
+            setCastShadow() {},
+            setMaterial(matId: number) {
+              handleMatUpdates.push({ slot, matId });
+            },
+          };
+        },
+        registerMaterial: (desc: { baseColor: [number, number, number, number]; roughness: number }) => {
+          registered.push(desc);
+          return registered.length - 1;
+        },
+        updateMaterial: (id: number, desc: { baseColor: [number, number, number, number]; roughness: number }) => {
+          updated.push({ id, roughness: desc.roughness, r: desc.baseColor[0] });
+        },
+      },
+      renderer: {
+        shadowsEnabled: false,
+        exposure: 1,
+        toneMapping: 'aces',
+        skyHorizon: [0, 0, 0],
+        skyZenith: [0, 0, 0],
+        fogColor: [0, 0, 0],
+        fogDensity: 0,
+        fogHeightFalloff: 0,
+        fogBaseHeight: 0,
+        fogAnisotropy: 0,
+        backgroundBlurriness: 0,
+        backgroundIntensity: 1,
+        backgroundRotation: 0,
+        iblIntensity: 1,
+      },
+      render() {},
+      stats: { drawCalls: 1, frameCount: 1 },
+    };
+
+    const renderer = new THREE.WebGLRenderer({ canvas: { width: 640, height: 480 } as unknown as HTMLCanvasElement });
+    (renderer as unknown as { engine: typeof fakeEng }).engine = fakeEng;
+
+    const scene = new THREE.Scene();
+    const sharedMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5 });
+    const inst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), sharedMat, 12);
+    const palette = [new THREE.Color(0xff0000), new THREE.Color(0x00ff00), new THREE.Color(0x0000ff)];
+    for (let i = 0; i < 12; i++) {
+      inst.setColorAt(i, palette[i % 3]);
+    }
+    scene.add(inst);
+
+    const cam = new THREE.PerspectiveCamera(45, 640 / 480, 0.1, 100);
+    renderer.render(scene, cam);
+
+    // 1 base material + ONLY 3 deduplicated palette colors (NOT 12 duplicates!)
+    expect(registered.length).toBe(4);
+
+    // Frame 2: live recolor instance 0 to yellow & mutate roughness via material.needsUpdate
+    inst.setColorAt(0, new THREE.Color(0xffff00));
+    sharedMat.roughness = 0.18;
+    sharedMat.needsUpdate = true;
+    renderer.render(scene, cam);
+
+    expect(registered.length).toBe(5); // Only 1 new yellow palette slot created
+    expect(handleMatUpdates.length).toBe(12);
+    expect(handleMatUpdates[0].matId).toBe(4);
+    expect(updated.length).toBe(5); // Base + all 4 palette variants updated to roughness 0.18!
+    expect(updated[0].roughness).toBeCloseTo(0.18, 5);
+    expect(sharedMat.needsUpdate).toBe(false);
+  });
 });

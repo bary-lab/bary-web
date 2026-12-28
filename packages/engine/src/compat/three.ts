@@ -934,8 +934,11 @@ export class MeshStandardMaterial {
   alphaMode?: AlphaModeInput;
   side: number;
   flatShading: boolean;
+  needsUpdate = false;
   /** @internal */
   _baryMatIds = new WeakMap<BaryEngine, number>();
+  /** @internal Quantized RGB tint cache so 10k colored instances reuse GPU material slots. */
+  _tintedMatIds = new WeakMap<BaryEngine, Map<string, { id: number; color: Color }>>();
   private _disposed = false;
 
   constructor(params: MeshStandardMaterialParameters = {}) {
@@ -997,10 +1000,46 @@ export class MeshStandardMaterial {
     return id;
   }
 
+  /** @internal Registers or reuses a palette-deduplicated tinted GPU material slot for `InstancedMesh`. */
+  _ensureTintedRegistered(engine: BaryEngine, tintColor: Color): number {
+    let cache = this._tintedMatIds.get(engine);
+    if (!cache) {
+      cache = new Map();
+      this._tintedMatIds.set(engine, cache);
+    }
+    const r = Math.max(0, Math.min(255, Math.round(tintColor.r * 255)));
+    const g = Math.max(0, Math.min(255, Math.round(tintColor.g * 255)));
+    const b = Math.max(0, Math.min(255, Math.round(tintColor.b * 255)));
+    const key = `${r},${g},${b}`;
+    const existing = cache.get(key);
+    if (existing !== undefined) return existing.id;
+    const saved = tintColor.clone();
+    const id = engine.scene.registerMaterial(this.toBaryDescriptor(saved));
+    cache.set(key, { id, color: saved });
+    return id;
+  }
+
+  /** @internal Flushes live property mutations (`needsUpdate = true`) into the GPU material table. */
+  _flushUpdate(engine: BaryEngine): void {
+    if (!this.needsUpdate) return;
+    this.needsUpdate = false;
+    const baseId = this._baryMatIds.get(engine);
+    if (baseId !== undefined && typeof engine.scene.updateMaterial === 'function') {
+      engine.scene.updateMaterial(baseId, this.toBaryDescriptor());
+    }
+    const cache = this._tintedMatIds.get(engine);
+    if (cache && typeof engine.scene.updateMaterial === 'function') {
+      for (const entry of cache.values()) {
+        engine.scene.updateMaterial(entry.id, this.toBaryDescriptor(entry.color));
+      }
+    }
+  }
+
   dispose(): void {
     if (this._disposed) return;
     this._disposed = true;
     this._baryMatIds = new WeakMap<BaryEngine, number>();
+    this._tintedMatIds = new WeakMap<BaryEngine, Map<string, { id: number; color: Color }>>();
   }
 }
 
@@ -1975,6 +2014,7 @@ export class WebGPURenderer {
   private initPromise: Promise<BaryEngine> | null = null;
   private syncedMeshes: Mesh[] = [];
   private syncedInstanced: InstancedMesh[] = [];
+  private syncedMaterials = new Set<MeshStandardMaterial>();
   private syncedSet = new WeakSet<Object3D>();
   private disposed = false;
 
@@ -2149,6 +2189,7 @@ export class WebGPURenderer {
           node._boundEngine = eng;
           node._dirtyTransform = false;
           const baseMatId = node.material._ensureRegistered(eng);
+          this.syncedMaterials.add(node.material);
           node._instanceHandles.length = 0;
 
           for (let i = 0; i < node.maxCount; i++) {
@@ -2157,7 +2198,7 @@ export class WebGPURenderer {
             let matId = baseMatId;
             if (node.instanceColor) {
               node.getColorAt(i, tmpColor);
-              matId = eng.scene.registerMaterial(node.material.toBaryDescriptor(tmpColor));
+              matId = node.material._ensureTintedRegistered(eng, tmpColor);
             }
             const h = eng.scene.spawn({
               geometry: node.geometry._baryGeo,
@@ -2179,6 +2220,7 @@ export class WebGPURenderer {
         if (!this.syncedSet.has(node) || node._boundEngine !== eng) {
           this.syncedSet.add(node);
           const matId = node.material._ensureRegistered(eng);
+          this.syncedMaterials.add(node.material);
           const handle = eng.scene.spawn({
             geometry: node.geometry._baryGeo,
             materialId: matId,
@@ -2356,6 +2398,20 @@ export class WebGPURenderer {
         }
       }
 
+      if (inst.instanceColor && inst.instanceColor.needsUpdate) {
+        inst.instanceColor.needsUpdate = false;
+        this.syncedMaterials.add(inst.material);
+        for (let k = 0; k < inst._instanceHandles.length; k++) {
+          const h = inst._instanceHandles[k];
+          if (!h.alive) continue;
+          inst.getColorAt(k, tmpColor);
+          const matId = inst.material._ensureTintedRegistered(eng, tmpColor);
+          if (typeof h.setMaterial === 'function') {
+            h.setMaterial(matId);
+          }
+        }
+      }
+
       if (inst.instanceMatrix.needsUpdate) {
         inst.instanceMatrix.needsUpdate = false;
         for (let k = 0; k < inst._instanceHandles.length; k++) {
@@ -2382,6 +2438,15 @@ export class WebGPURenderer {
     }
     this.syncedInstanced.length = instWrite;
 
+    // 6. Flush any live material mutations (`mat.needsUpdate = true`) into GPU material storage
+    for (const mat of this.syncedMaterials) {
+      if (mat.disposed) {
+        this.syncedMaterials.delete(mat);
+      } else if (mat.needsUpdate) {
+        mat._flushUpdate(eng);
+      }
+    }
+
     eng.render(0.016);
     this.info.render.calls = eng.stats.drawCalls;
     this.info.render.frame = eng.stats.frameCount;
@@ -2397,6 +2462,7 @@ export class WebGPURenderer {
     this.disposed = true;
     this.syncedMeshes = [];
     this.syncedInstanced = [];
+    this.syncedMaterials.clear();
     this.engine?.dispose();
     this.engine = null;
   }

@@ -2,6 +2,15 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.53] - 2026-12-28
+
+### Fixed — `bary/three` Live `InstancedMesh.instanceColor` Flushing, Palette Deduplication & `material.needsUpdate` GPU Sync (Zero WASM Growth)
+- **Fixed `InstancedMesh.instanceColor` Runtime Update & 256-Material Overflow Bug (`packages/engine/src/compat/three.ts`)**:
+  - Replaced naive per-instance `registerMaterial` allocation (which overflowed `MAX_MATERIALS = 256` on 300+ colored instances) with quantized RGB palette deduplication (`_ensureTintedRegistered`) so thousands of instances sharing a color palette reuse GPU material slots cleanly.
+  - Wired `inst.instanceColor.needsUpdate` flushing into `WebGLRenderer.render()` via `EntityHandle.setMaterial(matId)` so runtime `setColorAt()` updates (hover highlights, heatmaps, CAD selections) render immediately after frame 0.
+- **Added Live `MeshStandardMaterial.needsUpdate` GPU Material Synchronization (`packages/engine/src/compat/three.ts`)**:
+  - Tracked synced materials on `WebGLRenderer` and flushed live property changes (`color`, `roughness`, `metalness`, `opacity`, `emissiveIntensity`, etc.) into `scene.updateMaterial()` for both base materials and all cached tinted `InstancedMesh` variants (**0 B WASM growth**).
+
 ## [2.4.52] - 2026-12-28
 
 ### Fixed & Added — Synchronized HDRI Environment Rotation Across PBR IBL & Skybox + CAD ViewCube Presets (Zero WASM Growth)
