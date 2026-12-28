@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.40';
+export const BARY_VERSION = '2.4.41';
 
 export {
   createEngine,
@@ -116,6 +116,7 @@ export {
   computePerceptualLuma,
   computeChromaticAberrationOffset,
   computeCircleOfConfusionPx,
+  evaluateContactShadowHit,
   MIN_BLOOM_MIPS,
   MAX_BLOOM_MIPS,
   getPostProcessShaderSources,

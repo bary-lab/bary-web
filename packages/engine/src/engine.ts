@@ -22,6 +22,9 @@ export interface EngineOptions extends WasmLoadOptions {
   bloomIntensity?: number;
   ssaoEnabled?: boolean;
   ssaoIntensity?: number;
+  contactShadowsEnabled?: boolean;
+  contactShadowLength?: number;
+  contactShadowIntensity?: number;
   ssrEnabled?: boolean;
   ssrIntensity?: number;
   godRaysEnabled?: boolean;
@@ -470,6 +473,9 @@ export async function createEngine(options: EngineOptions): Promise<BaryEngine> 
     bloomIntensity: options.bloomIntensity,
     ssaoEnabled: options.ssaoEnabled,
     ssaoIntensity: options.ssaoIntensity,
+    contactShadowsEnabled: options.contactShadowsEnabled,
+    contactShadowLength: options.contactShadowLength,
+    contactShadowIntensity: options.contactShadowIntensity,
     ssrEnabled: options.ssrEnabled,
     ssrIntensity: options.ssrIntensity,
     godRaysEnabled: options.godRaysEnabled,

@@ -219,6 +219,9 @@ export interface RendererOptions {
   bloomIntensity?: number;
   ssaoEnabled?: boolean;
   ssaoIntensity?: number;
+  contactShadowsEnabled?: boolean;
+  contactShadowLength?: number;
+  contactShadowIntensity?: number;
   ssrEnabled?: boolean;
   ssrIntensity?: number;
   godRaysEnabled?: boolean;
@@ -284,6 +287,9 @@ export class WebGPURenderer {
   bloomIntensity: number;
   ssaoEnabled: boolean;
   ssaoIntensity: number;
+  contactShadowsEnabled: boolean;
+  contactShadowLength: number;
+  contactShadowIntensity: number;
   fxaaEnabled: boolean;
   dofEnabled: boolean;
   dofFocusDistance: number;
@@ -447,6 +453,9 @@ export class WebGPURenderer {
     this.bloomIntensity = options.bloomIntensity ?? 0.32;
     this.ssaoEnabled = options.ssaoEnabled !== false;
     this.ssaoIntensity = options.ssaoIntensity ?? 0.65;
+    this.contactShadowsEnabled = options.contactShadowsEnabled ?? false;
+    this.contactShadowLength = options.contactShadowLength ?? 0.35;
+    this.contactShadowIntensity = options.contactShadowIntensity ?? 0.72;
     this.ssrEnabled = options.ssrEnabled ?? false;
     this.ssrIntensity = options.ssrIntensity ?? 0.85;
     this.godRaysEnabled = options.godRaysEnabled ?? false;
@@ -830,6 +839,9 @@ export class WebGPURenderer {
       bloomIntensity: this.bloomIntensity,
       ssaoEnabled: this.ssaoEnabled,
       ssaoIntensity: this.ssaoIntensity,
+      contactShadowsEnabled: this.contactShadowsEnabled,
+      contactShadowLength: this.contactShadowLength,
+      contactShadowIntensity: this.contactShadowIntensity,
       ssrEnabled: this.ssrEnabled,
       ssrIntensity: this.ssrIntensity,
       godRaysEnabled: this.godRaysEnabled,
@@ -1497,6 +1509,7 @@ export class WebGPURenderer {
     const useHdrPost =
       this.bloomEnabled ||
       this.ssaoEnabled ||
+      this.contactShadowsEnabled ||
       this.ssrEnabled ||
       this.godRaysEnabled ||
       this.fxaaEnabled ||
@@ -2078,6 +2091,14 @@ export class WebGPURenderer {
         bloomIntensity: this.bloomIntensity,
         ssaoEnabled: this.ssaoEnabled,
         ssaoIntensity: this.ssaoIntensity,
+        contactShadowsEnabled: this.contactShadowsEnabled,
+        contactShadowLength: this.contactShadowLength,
+        contactShadowIntensity: this.contactShadowIntensity,
+        sunDirToLight: [
+          -lights.directional.direction[0],
+          -lights.directional.direction[1],
+          -lights.directional.direction[2],
+        ],
         ssrEnabled: this.ssrEnabled,
         ssrIntensity: this.ssrIntensity,
         godRaysEnabled: this.godRaysEnabled,

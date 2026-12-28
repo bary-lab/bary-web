@@ -2,6 +2,14 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.41] - 2026-12-28
+
+### Added — Projection-Agnostic Real-Time Screen-Space Contact Shadows (`contactShadowsEnabled`, Zero Extra VRAM & Zero WASM Growth)
+- **Screen-Space Contact Shadows (`packages/engine/src/renderer/{postprocess,pipeline}.ts`, `engine.ts`, `index.ts`, `contact-shadows.test.ts`)**:
+  - Added an 8-step IGN-jittered projection-agnostic world-space depth raymarch toward the directional light inside the existing half-res `atmosTex` pass (`AtmosUniforms`: `176 B -> 192 B`, 16-byte aligned; writing visibility into the previously unused `atmosTex.a` channel and applying via the free `CompositeParams.optics.w` slot — **0 extra textures/VRAM, 0 B growth in `CompositeParams`, 0 B WASM growth**).
+  - Reconstructs world-space surface separation (`length(samplePos - sceneWp)`) rather than assuming perspective linearization so micro-contact shadows work identically under both perspective and orthographic CAD cameras, closing sub-centimeter shadow-map bias gaps under macro parts, tires, bolts, and architectural moldings.
+  - Exposed `contactShadowsEnabled`, `contactShadowLength` (default `0.35 m`), and `contactShadowIntensity` (default `0.72`) across `EngineOptions`, `RendererOptions`, `WebGPURenderer`, and `PostProcessConfig`, and exported `evaluateContactShadowHit()`.
+
 ## [2.4.40] - 2026-12-28
 
 ### Added — Official 40th-Patch Release: `BarySceneIR v1` `environment.toneMapping` & Standalone HTML 4-Mode Tone-Mapper Switcher (`v2.4.36 → v2.4.40` Milestone)

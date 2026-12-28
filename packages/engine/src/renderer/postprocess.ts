@@ -85,6 +85,34 @@ export function computeBilateralDepthWeight(zCenter: number, zSample: number): n
 }
 
 /**
+ * Pure CPU mirror of the projection-agnostic screen-space contact-shadow hit predicate
+ * in `fs_atmos_ssr`. Evaluates whether a world-space shadow ray point (`rayNdcZ` in WebGPU `[0, 1]`)
+ * lies strictly behind the visible depth-buffer surface (`sceneDepth`) within the physical
+ * `[minBias, maxThickness]` occluder slab — works identically under perspective and orthographic cameras.
+ */
+export function evaluateContactShadowHit(
+  rayNdcZ: number,
+  sceneDepth: number,
+  worldSepMeters: number,
+  contactLengthMeters = 0.35,
+  minBiasMeters = 0.012,
+): boolean {
+  if (
+    !Number.isFinite(rayNdcZ) ||
+    !Number.isFinite(sceneDepth) ||
+    !Number.isFinite(worldSepMeters) ||
+    sceneDepth >= 0.9998 ||
+    rayNdcZ <= sceneDepth
+  ) {
+    return false;
+  }
+  const len = Math.max(0.05, Number.isFinite(contactLengthMeters) ? contactLengthMeters : 0.35);
+  const minBias = Math.max(0.002, Number.isFinite(minBiasMeters) ? minBiasMeters : 0.012);
+  const maxThick = Math.max(len * 0.85, 0.12);
+  return worldSepMeters > minBias && worldSepMeters < maxThick;
+}
+
+/**
  * Computes the adaptive bloom mipmap pyramid depth (`4..7`) so the coarsest mip
  * converges to the same ~`60×33` physical grid across 1080p, 4K Retina, and 8K displays,
  * keeping bloom halo radius resolution-independent.
@@ -210,9 +238,10 @@ ${FULLSCREEN_VS}
 struct AtmosUniforms {
   invViewProj: mat4x4<f32>,
   viewProj: mat4x4<f32>,
-  cameraPos: vec4<f32>,   // xyz: pos, w: ssrIntensity
-  sunScreen: vec4<f32>,   // xy: sunUV, z: godRayIntensity, w: fullW
-  sunColor: vec4<f32>,    // rgb: shaftTint, w: fullH
+  cameraPos: vec4<f32>,     // xyz: pos, w: ssrIntensity
+  sunScreen: vec4<f32>,     // xy: sunUV, z: godRayIntensity, w: fullW
+  sunColor: vec4<f32>,      // rgb: shaftTint, w: fullH
+  contactParams: vec4<f32>, // xyz: normalized dirToSun (-dirLightDir), w: contactLengthMeters (0 = off)
 };
 
 @group(0) @binding(0) var<uniform> a: AtmosUniforms;
@@ -308,7 +337,48 @@ fn fs_atmos_ssr(in: VSOut) -> @location(0) vec4<f32> {
     }
   }
 
-  return vec4<f32>(outRgb, 1.0);
+  // 3. Projection-Agnostic Screen-Space Contact Shadows (8-step IGN-jittered depth raymarch toward sun)
+  // Closes sub-centimeter shadow-map bias gaps under macro parts, tires, bolts & moldings (perspective + ortho).
+  var contactVis = 1.0;
+  let contactLen = a.contactParams.w;
+  if (contactLen > 0.001 && d0 < 0.9994) {
+    let wp = reconstructWorldPos(in.uv, d0);
+    let sunL = normalize(a.contactParams.xyz);
+    let noiseC = fract(52.9829189 * fract(dot(in.pos.xy, vec2<f32>(0.06711056, 0.00583715))));
+    let stepM = contactLen / 8.0;
+    let camDist = length(wp - a.cameraPos.xyz);
+    let minBias = clamp(camDist * 0.0035, 0.008, 0.06);
+    let maxThick = max(contactLen * 0.85, 0.12);
+    var hitOcc = 0.0;
+
+    for (var cs = 0; cs < 8; cs = cs + 1) {
+      let fi = (f32(cs) + 0.35 + noiseC * 0.65) / 8.0;
+      let samplePos = wp + sunL * (fi * contactLen);
+      let clip = a.viewProj * vec4<f32>(samplePos, 1.0);
+      if (clip.w <= 1e-4) { break; }
+      let ndc = clip.xyz / clip.w;
+      let suv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+      if (suv.x < 0.005 || suv.x > 0.995 || suv.y < 0.005 || suv.y > 0.995 || ndc.z < 0.0 || ndc.z > 1.0) {
+        break;
+      }
+      let sc = vec2<i32>(suv * vec2<f32>(a.sunScreen.w, a.sunColor.w));
+      let sceneD = ${loadDepth('sc')};
+      if (sceneD < 0.9998 && ndc.z > sceneD) {
+        let sceneWp = reconstructWorldPos(suv, sceneD);
+        let sep = length(samplePos - sceneWp);
+        if (sep > minBias && sep < maxThick) {
+          let edgeFade = smoothstep(0.0, 0.06, suv.x) * smoothstep(1.0, 0.94, suv.x)
+                       * smoothstep(0.0, 0.06, suv.y) * smoothstep(1.0, 0.94, suv.y);
+          let distFade = 1.0 - fi * 0.55;
+          hitOcc = max(hitOcc, edgeFade * distFade);
+          break;
+        }
+      }
+    }
+    contactVis = clamp(1.0 - hitOcc * 0.85, 0.15, 1.0);
+  }
+
+  return vec4<f32>(outRgb, contactVis);
 }
 `;
 }
@@ -428,7 +498,7 @@ ${TONE_MAP_WGSL_LIB}
 struct CompositeParams {
   settings: vec4<f32>, // x: exposure, y: bloomIntensity, z: ssaoStrength, w: vignette
   extras: vec4<f32>,   // x: atmosStrength, y: contrast, z: saturation, w: toneMapMode (0=AgxPunchy,1=Agx,2=Aces,3=Neutral)
-  optics: vec4<f32>,   // x: chromaticAberration (0..1), y: filmGrain (0..1), z: frameSeed, w: pad
+  optics: vec4<f32>,   // x: chromaticAberration (0..1), y: filmGrain (0..1), z: frameSeed, w: contactShadowIntensity (0..1)
 };
 
 @group(0) @binding(0) var<uniform> u: CompositeParams;
@@ -450,9 +520,10 @@ fn evalCompositeSrgb(uv: vec2<f32>, fragXy: vec2<f32>) -> vec3<f32> {
   }
   let bloom = textureSampleLevel(bloomTex, linSamp, uv, 0.0).rgb;
   let ao = textureSampleLevel(aoTex, linSamp, uv, 0.0).r;
-  let atmos = textureSampleLevel(atmosTex, linSamp, uv, 0.0).rgb;
+  let atmosSample = textureSampleLevel(atmosTex, linSamp, uv, 0.0);
+  let contactVis = mix(1.0, atmosSample.a, u.optics.w);
 
-  var col = hdr * mix(1.0, ao, u.settings.z) + atmos * u.extras.x + bloom * u.settings.y;
+  var col = hdr * (mix(1.0, ao, u.settings.z) * contactVis) + atmosSample.rgb * u.extras.x + bloom * u.settings.y;
 
   let vig = 1.0 - r2 * u.settings.w;
   col = col * max(vig, 0.70);
@@ -729,6 +800,10 @@ export interface PostProcessConfig {
   bloomIntensity: number;
   ssaoEnabled: boolean;
   ssaoIntensity: number;
+  contactShadowsEnabled?: boolean;
+  contactShadowLength?: number;
+  contactShadowIntensity?: number;
+  sunDirToLight?: [number, number, number];
   ssrEnabled: boolean;
   ssrIntensity: number;
   godRaysEnabled: boolean;
@@ -780,7 +855,7 @@ export class PostProcessor {
   private readonly compositeUniformBuf: GPUBuffer;
   private readonly fxaaUniformBuf: GPUBuffer;
   private readonly ssaoData = new Float32Array(8);
-  private readonly atmosData = new Float32Array(44); // 2x mat4 + 3x vec4 = 176 bytes
+  private readonly atmosData = new Float32Array(48); // 2x mat4 + 4x vec4 = 192 bytes
   private readonly blurData = new Float32Array(16 * 64); // 16 x 256B dynamic slots (up to 7 bloom mips)
   private readonly dofData = new Float32Array(8);
   private readonly compositeData = new Float32Array(12);
@@ -831,7 +906,7 @@ export class PostProcessor {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.atmosUniformBuf = device.createBuffer({
-      size: 44 * 4,
+      size: 48 * 4,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.blurUniformBuf = device.createBuffer({
@@ -1202,9 +1277,19 @@ export class PostProcessor {
       pBlur.end();
     }
 
-    // 2. Volumetric God Rays + Real-Time Wet-Asphalt SSR
-    const runAtmos = cfg.ssrEnabled || cfg.godRaysEnabled;
+    // 2. Volumetric God Rays + Real-Time Wet-Asphalt SSR + Projection-Agnostic Contact Shadows
+    const runAtmosVisual = cfg.ssrEnabled || cfg.godRaysEnabled;
+    const runContactShadows = Boolean(cfg.contactShadowsEnabled);
+    const runAtmos = runAtmosVisual || runContactShadows;
     if (runAtmos) {
+      const sd = cfg.sunDirToLight ?? [0.55, 0.85, 0.45];
+      const sdLen = Math.hypot(sd[0], sd[1], sd[2]) || 1;
+      const contactLen =
+        runContactShadows && Number.isFinite(cfg.contactShadowLength)
+          ? Math.max(0.05, Math.min(4.0, cfg.contactShadowLength!))
+          : runContactShadows
+            ? 0.35
+            : 0.0;
       this.atmosData.set(cfg.invViewProj, 0);
       this.atmosData.set(cfg.viewProj, 16);
       this.atmosData[32] = cfg.cameraPos[0];
@@ -1219,6 +1304,10 @@ export class PostProcessor {
       this.atmosData[41] = cfg.sunShaftColor[1];
       this.atmosData[42] = cfg.sunShaftColor[2];
       this.atmosData[43] = this.height;
+      this.atmosData[44] = sd[0] / sdLen;
+      this.atmosData[45] = sd[1] / sdLen;
+      this.atmosData[46] = sd[2] / sdLen;
+      this.atmosData[47] = contactLen;
       this.device.queue.writeBuffer(this.atmosUniformBuf, 0, this.atmosData);
 
       const pAtmos = encoder.beginRenderPass({
@@ -1336,14 +1425,16 @@ export class PostProcessor {
     this.compositeData[1] = cfg.bloomEnabled ? cfg.bloomIntensity * bloomEnergyScale : 0.0;
     this.compositeData[2] = cfg.ssaoEnabled ? 1.0 : 0.0;
     this.compositeData[3] = cfg.vignette;
-    this.compositeData[4] = runAtmos ? 1.0 : 0.0;
+    this.compositeData[4] = runAtmosVisual ? 1.0 : 0.0;
     this.compositeData[5] = contrast;
     this.compositeData[6] = cfg.saturation;
     this.compositeData[7] = toneMapModeToId(cfg.toneMapping);
     this.compositeData[8] = chromaticAberration;
     this.compositeData[9] = filmGrain;
     this.compositeData[10] = this.frameCounter;
-    this.compositeData[11] = 0.0;
+    this.compositeData[11] = runContactShadows
+      ? Math.max(0.0, Math.min(1.0, Number.isFinite(cfg.contactShadowIntensity) ? cfg.contactShadowIntensity! : 0.72))
+      : 0.0;
     this.device.queue.writeBuffer(this.compositeUniformBuf, 0, this.compositeData);
 
     if (cfg.fxaaEnabled) {
