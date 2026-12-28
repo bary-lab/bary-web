@@ -171,8 +171,8 @@ describe('Screen-Space Opaque Background Transmission Refraction (v2.4.31)', () 
       expect(src).toContain('let hasOpaqueBackdrop = (drawBatch.w & 2u) != 0u;');
       expect(src).toContain('(drawBatch.w & 1u) == 0u');
     }
-    expect(PBR_SKINNED_WGSL).toContain('@group(0) @binding(14) var<storage, read> skinVertices: array<SkinVertex>;');
-    expect(PBR_SKINNED_WGSL).toContain('@group(0) @binding(15) var<storage, read> jointMatrices: array<mat4x4<f32>>;');
+    expect(PBR_SKINNED_WGSL).toContain('@group(0) @binding(16) var<storage, read> skinVertices: array<SkinVertex>;');
+    expect(PBR_SKINNED_WGSL).toContain('@group(0) @binding(17) var<storage, read> jointMatrices: array<mat4x4<f32>>;');
   });
 
   it('tracks transmissive materials on MaterialTable and lazily allocates opaqueSceneTex only on demand', () => {
@@ -209,14 +209,14 @@ describe('Screen-Space Opaque Background Transmission Refraction (v2.4.31)', () 
 
     // Verify WebGPURenderer bind group layouts expose binding(13) opaqueSceneTex + fragment visibility on drawBatch binding(8)
     const renderer = new WebGPURenderer(device, context, 'bgra8unorm', { antialias: true });
-    const pbrGlobal = createdBindGroupLayouts.find((bgl) => bgl.entries.length === 14);
-    const pbrSkinned = createdBindGroupLayouts.find((bgl) => bgl.entries.length === 16);
+    const pbrGlobal = createdBindGroupLayouts.find((bgl) => bgl.entries.length === 16);
+    const pbrSkinned = createdBindGroupLayouts.find((bgl) => bgl.entries.length === 18);
     expect(pbrGlobal).toBeDefined();
     expect(pbrSkinned).toBeDefined();
     expect((pbrGlobal!.entries[8].visibility & GPUShaderStage.FRAGMENT) !== 0).toBe(true);
     expect(pbrGlobal!.entries[13].binding).toBe(13);
-    expect(pbrSkinned!.entries[14].binding).toBe(14);
-    expect(pbrSkinned!.entries[15].binding).toBe(15);
+    expect(pbrSkinned!.entries[16].binding).toBe(16);
+    expect(pbrSkinned!.entries[17].binding).toBe(17);
     renderer.dispose();
   });
 });

@@ -276,6 +276,11 @@ struct PointLightGPU {
   spotParams: vec4<f32>, // x: cos(outerCone) for Spot OR halfHeight/radius for Area, y: kind (0=point, 1=spot, 2=rectArea, 3=diskArea), z: cos(halfSpread), w: rollRad
 };
 
+struct SpotShadowUniform {
+  viewProj: mat4x4<f32>,
+  params: vec4<f32>, // x: spotLightIndex, y: depthBias, z: invSpotShadowMapSize, w: enabled (>0.5)
+};
+
 struct NormalFrame3x3 {
   normalMat: mat3x3<f32>,
   detSign: f32,
@@ -295,6 +300,8 @@ struct NormalFrame3x3 {
 @group(0) @binding(11) var brdfLut: texture_2d<f32>;
 @group(0) @binding(12) var iblSampler: sampler;
 @group(0) @binding(13) var opaqueSceneTex: texture_2d<f32>;
+@group(0) @binding(14) var<uniform> spotShadow: SpotShadowUniform;
+@group(0) @binding(15) var spotShadowMap: texture_depth_2d;
 
 fn projectRefractedUV(worldPos: vec3<f32>, refrDir: vec3<f32>, V: vec3<f32>, refrDist: f32) -> vec3<f32> {
   let refrPt = worldPos + (refrDir + V) * refrDist;
@@ -712,6 +719,46 @@ fn puddleNoise(p: vec2<f32>) -> f32 {
   return clamp((a + b) * 0.45 + 0.52, 0.0, 1.0);
 }
 
+// Perspective Spot-Light 8-tap IGN-rotated Vogel Disk PCF shadow lookup.
+// Guarded solely by uniform spotShadow.params.w so textureSampleCompare stays in strict WebGPU uniform control flow.
+fn sampleSpotShadowPCF8(worldPos: vec3<f32>, N: vec3<f32>, fragXY: vec2<f32>) -> f32 {
+  if (spotShadow.params.w <= 0.5) {
+    return 1.0;
+  }
+  let spotIdx = u32(spotShadow.params.x + 0.5);
+  let toSpot = pointLights[spotIdx].posRange.xyz - worldPos;
+  let spotDist = max(length(toSpot), 0.05);
+  let lSpot = toSpot / spotDist;
+  let cosT = clamp(dot(N, lSpot), 0.0, 1.0);
+  let slope = sqrt(max(1.0 - cosT * cosT, 0.0));
+  let normalOff = clamp(spotDist * 0.006, 0.004, 0.08) * (0.35 + slope * 0.65);
+
+  let clip = spotShadow.viewProj * vec4<f32>(worldPos + N * normalOff, 1.0);
+  let safeW = max(abs(clip.w), 1e-4);
+  let ndc = clip.xyz / safeW;
+  let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+  let inBounds =
+      step(1e-4, clip.w)
+    * step(0.002, uv.x) * step(uv.x, 0.998)
+    * step(0.002, uv.y) * step(uv.y, 0.998)
+    * step(0.0, ndc.z) * step(ndc.z, 1.0);
+
+  let depthBias = spotShadow.params.y * (0.4 + (1.0 - cosT) * 1.6);
+  let refDepth = clamp(ndc.z - depthBias, 0.0, 1.0);
+  let noise = fract(52.9829189 * fract(dot(fragXY, vec2<f32>(0.06711056, 0.00583715))));
+  let baseAngle = noise * 6.2831853;
+  let radius = spotShadow.params.z * 2.2;
+
+  var sum = 0.0;
+  for (var k = 0; k < 8; k = k + 1) {
+    let r = sqrt((f32(k) + 0.5) / 8.0) * radius;
+    let theta = f32(k) * 2.39996323 + baseAngle;
+    let sUV = clamp(uv + vec2<f32>(cos(theta), sin(theta)) * r, vec2<f32>(0.001), vec2<f32>(0.999));
+    sum = sum + textureSampleCompare(spotShadowMap, shadowSampler, sUV, refDepth);
+  }
+  return mix(1.0, sum * 0.125, inBounds);
+}
+
 // Physical RectArea (kind=2) & DiskArea (kind=3) studio softbox evaluation:
 // Strict emitter front-side masking, Frostbite bounded solid-angle diffuse irradiance,
 // gridded softbox spread cone, and Karis (2013) Representative Point specular highlights.
@@ -992,6 +1039,9 @@ fn shadePBR_HDR(
   var Lo = (dirBase * coatAtten + evaluateClearcoatBRDF(N, V, Ldir, scene.dirLightColor.rgb, clearcoat, ccRough)) * shadow;
 
   // 2. Dynamic point, spot & oriented physical RectArea/DiskArea studio lights (up to 32)
+  let spotShadowVis = sampleSpotShadowPCF8(worldPos, N, fragXY);
+  let spotShadowIdx = u32(spotShadow.params.x + 0.5);
+  let hasSpotShadow = spotShadow.params.w > 0.5;
   let lightCount = u32(scene.hemiGround.w);
   for (var i = 0u; i < lightCount; i = i + 1u) {
     let pl = pointLights[i];
@@ -1017,7 +1067,7 @@ fn shadePBR_HDR(
         let angleScale = 1.0 / max(cosInner - cosOuter, 1e-4);
         let cd = dot(spotDir, -L);
         let angular = clamp(cd * angleScale - cosOuter * angleScale, 0.0, 1.0);
-        atten = atten * angular * angular;
+        atten = atten * angular * angular * select(1.0, spotShadowVis, hasSpotShadow && i == spotShadowIdx);
       }
       if (atten > 1e-5) {
         let rad = pl.colorInt.rgb * (pl.colorInt.w * atten);
@@ -1294,6 +1344,9 @@ fn fs_main_sdr(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @loca
               + evaluateSheenBRDF(N, V, Ldir, scene.dirLightColor.rgb, sheenColor, sheenRough);
   var Lo = (dirBase * coatAtten + evaluateClearcoatBRDF(N, V, Ldir, scene.dirLightColor.rgb, clearcoat, ccRough)) * shadow;
 
+  let spotShadowVis = sampleSpotShadowPCF8(in.worldPos, N, in.clipPos.xy);
+  let spotShadowIdx = u32(spotShadow.params.x + 0.5);
+  let hasSpotShadow = spotShadow.params.w > 0.5;
   let lightCount = u32(scene.hemiGround.w);
   for (var i = 0u; i < lightCount; i = i + 1u) {
     let pl = pointLights[i];
@@ -1319,7 +1372,7 @@ fn fs_main_sdr(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @loca
         let angleScale = 1.0 / max(cosInner - cosOuter, 1e-4);
         let cd = dot(spotDir, -L);
         let angular = clamp(cd * angleScale - cosOuter * angleScale, 0.0, 1.0);
-        atten = atten * angular * angular;
+        atten = atten * angular * angular * select(1.0, spotShadowVis, hasSpotShadow && i == spotShadowIdx);
       }
       if (atten > 1e-5) {
         let rad = pl.colorInt.rgb * (pl.colorInt.w * atten);
@@ -1525,8 +1578,8 @@ export const PBR_SKINNED_WGSL = /* wgsl */ `
 ${PBR_SHARED_FUNCTIONS}
 ${SKIN_TYPES_WGSL}
 
-@group(0) @binding(14) var<storage, read> skinVertices: array<SkinVertex>;
-@group(0) @binding(15) var<storage, read> jointMatrices: array<mat4x4<f32>>;
+@group(0) @binding(16) var<storage, read> skinVertices: array<SkinVertex>;
+@group(0) @binding(17) var<storage, read> jointMatrices: array<mat4x4<f32>>;
 
 ${TEXTURED_FRAGMENT_BODY}
 

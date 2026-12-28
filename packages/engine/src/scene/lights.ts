@@ -3,6 +3,7 @@ import {
   mat4LookAtRH,
   mat4Multiply,
   mat4OrthoWebGPU,
+  mat4PerspectiveWebGPU,
   normalize3,
   type ColorRGB,
   type Vec3Tuple,
@@ -10,6 +11,8 @@ import {
 
 export const MAX_POINT_LIGHTS = 32;
 export const POINT_LIGHT_STRIDE_BYTES = 64; // 4 x vec4f (packs Point, Spot, RectArea & DiskArea in zero extra bytes)
+export const SPOT_SHADOW_MAP_SIZE = 1024;
+export const SPOT_SHADOW_UNIFORM_BYTES = 80; // mat4x4f (64 B) + vec4f params (16 B), 16-byte WGSL aligned
 /** Near-cascade frustum extent ratio relative to the far directional shadow extent (`3.57×` sharper hero shadows). */
 export const SHADOW_NEAR_CASCADE_RATIO = 0.28;
 
@@ -67,6 +70,8 @@ export interface PointLightConfig {
   up?: Vec3Tuple;
   /** Gridded softbox beam spread angle in degrees (`5..180`, default `180` = full cosine hemisphere). */
   spreadDeg?: number;
+  /** Whether this spotlight casts a real-time perspective depth shadow map (default `false`). */
+  castShadow?: boolean;
 }
 
 export interface SpotLightConfig {
@@ -80,6 +85,8 @@ export interface SpotLightConfig {
   innerConeAngle?: number;
   /** Outer cone half-angle in radians (`innerConeAngle..PI/2`, default `PI/4`). */
   outerConeAngle?: number;
+  /** Cast a real-time `1024×1024` perspective depth shadow map (8-tap IGN Vogel PCF, default `false`). */
+  castShadow?: boolean;
 }
 
 export interface RectAreaLightConfig {
@@ -404,6 +411,58 @@ export interface ShadowCascadeMatrices {
   farTexelWorldSize: number;
 }
 
+export interface SpotShadowMatrixResult {
+  viewMatrix: Float32Array;
+  projMatrix: Float32Array;
+  viewProjMatrix: Float32Array;
+  frustumPlanes: Float32Array;
+  fovYRad: number;
+  near: number;
+  far: number;
+}
+
+/**
+ * Computes a tight WebGPU perspective (`Z ∈ [0, 1]`) shadow frustum & 6 culling planes
+ * matching a physical spotlight's outer cone angle and attenuation range.
+ */
+export function computeSpotShadowMatrix(
+  spot: Pick<PointLightConfig, 'position' | 'direction' | 'outerConeAngle' | 'range'>,
+  out: {
+    view?: Float32Array;
+    proj?: Float32Array;
+    viewProj?: Float32Array;
+    planes?: Float32Array;
+  } = {},
+): SpotShadowMatrixResult {
+  const viewMatrix = out.view ?? new Float32Array(16);
+  const projMatrix = out.proj ?? new Float32Array(16);
+  const viewProjMatrix = out.viewProj ?? new Float32Array(16);
+  const frustumPlanes = out.planes ?? new Float32Array(24);
+
+  const rawDir = spot.direction
+    ? normalize3(spot.direction[0], spot.direction[1], spot.direction[2])
+    : ([0, -1, 0] as Vec3Tuple);
+  const dir: Vec3Tuple =
+    rawDir[0] === 0 && rawDir[1] === 0 && rawDir[2] === 0 ? [0, -1, 0] : rawDir;
+  const eye: Vec3Tuple = [spot.position[0], spot.position[1], spot.position[2]];
+  const focus: Vec3Tuple = [eye[0] + dir[0], eye[1] + dir[1], eye[2] + dir[2]];
+  const up: Vec3Tuple = Math.abs(dir[1]) > 0.95 ? [0, 0, 1] : [0, 1, 0];
+
+  const outerHalf = Number.isFinite(spot.outerConeAngle)
+    ? Math.max(0.04, Math.min(Math.PI * 0.46, spot.outerConeAngle!))
+    : Math.PI * 0.25;
+  const fovYRad = Math.min(Math.PI * 0.92, outerHalf * 2.04);
+  const far = Math.max(1.0, Number.isFinite(spot.range) ? spot.range : 30.0);
+  const near = Math.max(0.05, Math.min(0.5, far * 0.005));
+
+  mat4LookAtRH(viewMatrix, eye, focus, up);
+  mat4PerspectiveWebGPU(projMatrix, fovYRad, 1.0, near, far);
+  mat4Multiply(viewProjMatrix, projMatrix, viewMatrix);
+  extractFrustumPlanesWebGPU(frustumPlanes, viewProjMatrix);
+
+  return { viewMatrix, projMatrix, viewProjMatrix, frustumPlanes, fovYRad, near, far };
+}
+
 /**
  * Pure CPU mirror of the 2-cascade side-by-side `4096×2048` shadow atlas selection in WGSL.
  * Maps Cascade 0 (near hero) strictly into `u ∈ [0.0005, 0.4995]` and Cascade 1 (far world)
@@ -566,6 +625,7 @@ export class LightRig {
       height,
       up: light.up ? [...light.up] : undefined,
       spreadDeg,
+      castShadow: Boolean(light.castShadow),
     });
     return this.pointLights.length - 1;
   }
@@ -581,7 +641,20 @@ export class LightRig {
       kind: 'spot',
       innerConeAngle: light.innerConeAngle,
       outerConeAngle: light.outerConeAngle,
+      castShadow: light.castShadow,
     });
+  }
+
+  /** Returns the index of the first active shadow-casting spotlight, or `-1` when none cast shadows. */
+  findShadowCastingSpotIndex(): number {
+    const n = Math.min(this.pointLights.length, MAX_POINT_LIGHTS);
+    for (let i = 0; i < n; i++) {
+      const l = this.pointLights[i];
+      if (l.kind === 'spot' && l.castShadow && l.intensity > 0 && l.range > 0) {
+        return i;
+      }
+    }
+    return -1;
   }
 
   /** Adds a physical oriented rectangular softbox area light (Frostbite solid-angle + Karis 2013 specular). */

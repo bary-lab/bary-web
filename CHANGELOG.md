@@ -2,6 +2,16 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.39] - 2026-12-28
+
+### Added — Real-Time Perspective Spot-Light Shadow Maps (`castShadow: true`, Lazy `1024×1024` Depth Pass & 8-Tap IGN Vogel PCF)
+- **Perspective Spot-Light Shadow Pipeline (`packages/engine/src/{scene/lights,renderer/shaders,renderer/pipeline}.ts`, `index.ts`)**:
+  - Added `castShadow?: boolean` on `SpotLightConfig` / `PointLightConfig`, `LightRig.findShadowCastingSpotIndex()`, and `computeSpotShadowMatrix()` generating a tight WebGPU perspective (`Z ∈ [0, 1]`) frustum & 6 culling planes matching the spotlight's outer cone and range (**0 B WASM growth**, `SCENE_UNIFORM_BYTES` unchanged at `432 B`).
+  - Added `SpotShadowUniform` (`80 B`, 16-byte WGSL aligned, `@binding(14)`) and `@binding(15) spotShadowMap` (shifting skinned vertex bindings to `@binding(16)/(17)`) across all HDR & Direct-SDR PBR shaders, with uniform-control-flow 8-tap IGN-rotated Vogel Disk PCF (`sampleSpotShadowPCF8`) evaluated once before the local light loop and normal-slope biased against perspective acne.
+  - Lazily allocates the `1024×1024 depth32float` shadow texture and spot cull/indirect buffers on the first frame a shadow-casting spotlight is active (zero extra VRAM and zero extra render passes when unused), with full `dispose()` cleanup.
+- **Three.js Compat & `BarySceneIR v1` Interop (`packages/engine/src/{compat/three,ir/bridge}.ts`, `spot-shadows.test.ts`)**:
+  - Added `SpotLight.castShadow` in `bary/three` (forwarded automatically when `renderer.shadowMap.enabled` is true) and bidirectional `castShadow` import/export on `spot` lights in `BarySceneIR v1`.
+
 ## [2.4.38] - 2026-12-28
 
 ### Fixed & Added — `OrbitControls` Orthographic Zoom, True Camera-Basis Pan, Multi-Touch Pinch & `focusBounds()`

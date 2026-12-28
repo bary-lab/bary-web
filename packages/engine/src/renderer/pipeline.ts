@@ -7,7 +7,14 @@ import {
 } from '../geometry/primitives.js';
 import type { ColorRGB } from '../math/types.js';
 import type { PerspectiveCamera } from '../scene/camera.js';
-import { LightRig, MAX_POINT_LIGHTS, POINT_LIGHT_STRIDE_BYTES } from '../scene/lights.js';
+import {
+  LightRig,
+  MAX_POINT_LIGHTS,
+  POINT_LIGHT_STRIDE_BYTES,
+  SPOT_SHADOW_MAP_SIZE,
+  SPOT_SHADOW_UNIFORM_BYTES,
+  computeSpotShadowMatrix,
+} from '../scene/lights.js';
 import { MATERIAL_STRIDE_BYTES, MaterialTable, MAX_MATERIALS } from '../scene/material.js';
 import { ALPHA_BLEND, CHUNK_SIZE, FLAG_ALIVE, FLAG_VISIBLE, type WasmWorld } from '../wasm/kernel.js';
 import { BaryAssetError } from '../errors.js';
@@ -355,6 +362,14 @@ export class WebGPURenderer {
   // Uniforms & lighting/materials
   private readonly sceneUniformData = new Float32Array(SCENE_UNIFORM_FLOATS);
   private readonly sceneUniformBuffer: GPUBuffer;
+  private readonly spotShadowUniformData = new Float32Array(SPOT_SHADOW_UNIFORM_BYTES / 4);
+  private readonly spotShadowUniformBuffer: GPUBuffer;
+  private readonly spotShadowCamBuffer: GPUBuffer;
+  private readonly spotCullUniformBuffer: GPUBuffer;
+  private readonly spotShadowViewScratch = new Float32Array(16);
+  private readonly spotShadowProjScratch = new Float32Array(16);
+  private readonly spotShadowViewProjScratch = new Float32Array(16);
+  private readonly spotShadowPlanesScratch = new Float32Array(24);
   private readonly shadowNearCamBuffer: GPUBuffer;
   private readonly shadowFarCamBuffer: GPUBuffer;
   private readonly cameraCullUniformBuffer: GPUBuffer;
@@ -385,19 +400,28 @@ export class WebGPURenderer {
   // Cached bind groups
   private cameraCullBG!: GPUBindGroup;
   private shadowCullBG!: GPUBindGroup;
+  private spotCullBG: GPUBindGroup | null = null;
   private shadowStaticNearBG!: GPUBindGroup;
   private shadowSkinnedNearBG!: GPUBindGroup;
   private shadowStaticFarBG!: GPUBindGroup;
   private shadowSkinnedFarBG!: GPUBindGroup;
+  private shadowStaticSpotBG: GPUBindGroup | null = null;
+  private shadowSkinnedSpotBG: GPUBindGroup | null = null;
   private skyBG: GPUBindGroup;
   private pbrGlobalBG!: GPUBindGroup;
   private pbrSkinnedGlobalBG!: GPUBindGroup;
   private transparentPbrGlobalBG!: GPUBindGroup;
   private transparentPbrSkinnedGlobalBG!: GPUBindGroup;
 
-  // Shadow map & opaque transmission backdrop fallback
+  // Shadow map, lazy spot shadow map & opaque transmission backdrop fallback
   private shadowMapTexture: GPUTexture;
   private shadowMapView: GPUTextureView;
+  private dummySpotShadowTex: GPUTexture;
+  private dummySpotShadowView: GPUTextureView;
+  private spotShadowMapTexture: GPUTexture | null = null;
+  private spotShadowMapView: GPUTextureView | null = null;
+  private spotIndirectBuffer: GPUBuffer | null = null;
+  private spotVisibleBuffer: GPUBuffer | null = null;
   private shadowSampler: GPUSampler;
   private dummyOpaqueTex: GPUTexture;
   private dummyOpaqueView: GPUTextureView;
@@ -481,6 +505,18 @@ export class WebGPURenderer {
       size: SCENE_UNIFORM_BYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
+    this.spotShadowUniformBuffer = device.createBuffer({
+      size: SPOT_SHADOW_UNIFORM_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.spotShadowCamBuffer = device.createBuffer({
+      size: 64,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.spotCullUniformBuffer = device.createBuffer({
+      size: CULL_UNIFORM_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
     this.shadowNearCamBuffer = device.createBuffer({
       size: 64,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -533,6 +569,13 @@ export class WebGPURenderer {
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     });
     this.shadowMapView = this.shadowMapTexture.createView();
+    // 1x1 depth dummy bound at @binding(15) until a shadow-casting SpotLight lazily allocates 1024x1024
+    this.dummySpotShadowTex = device.createTexture({
+      size: [1, 1, 1],
+      format: 'depth32float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this.dummySpotShadowView = this.dummySpotShadowTex.createView();
     this.shadowSampler = device.createSampler({
       compare: 'less-equal',
       magFilter: 'linear',
@@ -603,14 +646,16 @@ export class WebGPURenderer {
       { binding: 11, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 12, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       { binding: 13, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 14, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 15, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
     ];
 
     this.pbrGlobalLayout = device.createBindGroupLayout({ entries: baseGlobalEntries });
     this.pbrSkinnedGlobalLayout = device.createBindGroupLayout({
       entries: [
         ...baseGlobalEntries,
-        { binding: 14, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
-        { binding: 15, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 16, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 17, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
       ],
     });
 
@@ -995,6 +1040,7 @@ export class WebGPURenderer {
       this.batchCapacity *= 2;
       this.cameraIndirectBuffer.destroy();
       this.shadowIndirectBuffer.destroy();
+      this.spotIndirectBuffer?.destroy();
       this.batchOffsetsBuffer.destroy();
       this.drawBatchUniformBuffer.destroy();
       this.cameraIndirectBuffer = this.device.createBuffer({
@@ -1005,6 +1051,12 @@ export class WebGPURenderer {
         size: this.batchCapacity * INDIRECT_STRIDE_BYTES,
         usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       });
+      if (this.spotShadowMapTexture) {
+        this.spotIndirectBuffer = this.device.createBuffer({
+          size: this.batchCapacity * INDIRECT_STRIDE_BYTES,
+          usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        });
+      }
       this.batchOffsetsBuffer = this.device.createBuffer({
         size: this.batchCapacity * 4,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
@@ -1059,6 +1111,7 @@ export class WebGPURenderer {
       this.instanceMetaBuffer.destroy();
       this.cameraVisibleBuffer.destroy();
       this.shadowVisibleBuffer.destroy();
+      this.spotVisibleBuffer?.destroy();
       this.transparentVisibleBuffer.destroy();
     }
 
@@ -1083,12 +1136,37 @@ export class WebGPURenderer {
       size: nextCap * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
+    if (this.spotShadowMapTexture) {
+      this.spotVisibleBuffer = this.device.createBuffer({
+        size: nextCap * 4,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+    }
     this.transparentVisibleBuffer = this.device.createBuffer({
       size: nextCap * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
     this.rebuildBindGroups();
     return true;
+  }
+
+  private ensureSpotShadowResources(): void {
+    if (this.spotShadowMapTexture) return;
+    this.spotShadowMapTexture = this.device.createTexture({
+      size: [SPOT_SHADOW_MAP_SIZE, SPOT_SHADOW_MAP_SIZE, 1],
+      format: 'depth32float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this.spotShadowMapView = this.spotShadowMapTexture.createView();
+    this.spotIndirectBuffer = this.device.createBuffer({
+      size: this.batchCapacity * INDIRECT_STRIDE_BYTES,
+      usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.spotVisibleBuffer = this.device.createBuffer({
+      size: this.instanceCapacity * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.rebuildBindGroups();
   }
 
   private rebuildBindGroups(): void {
@@ -1114,34 +1192,51 @@ export class WebGPURenderer {
         { binding: 5, resource: { buffer: this.batchOffsetsBuffer } },
       ],
     });
-    const makeShadowStaticBG = (camBuf: GPUBuffer) =>
+    const makeShadowStaticBG = (camBuf: GPUBuffer, visBuf: GPUBuffer) =>
       this.device.createBindGroup({
         layout: this.shadowStaticLayout,
         entries: [
           { binding: 0, resource: { buffer: camBuf } },
           { binding: 1, resource: { buffer: this.worldMatricesBuffer } },
-          { binding: 2, resource: { buffer: this.shadowVisibleBuffer } },
+          { binding: 2, resource: { buffer: visBuf } },
           { binding: 3, resource: { buffer: this.drawBatchUniformBuffer, offset: 0, size: 16 } },
         ],
       });
-    const makeShadowSkinnedBG = (camBuf: GPUBuffer) =>
+    const makeShadowSkinnedBG = (camBuf: GPUBuffer, visBuf: GPUBuffer) =>
       this.device.createBindGroup({
         layout: this.shadowSkinnedLayout,
         entries: [
           { binding: 0, resource: { buffer: camBuf } },
           { binding: 1, resource: { buffer: this.worldMatricesBuffer } },
-          { binding: 2, resource: { buffer: this.shadowVisibleBuffer } },
+          { binding: 2, resource: { buffer: visBuf } },
           { binding: 3, resource: { buffer: this.drawBatchUniformBuffer, offset: 0, size: 16 } },
           { binding: 4, resource: { buffer: this.instanceMetaBuffer } },
           { binding: 5, resource: { buffer: this.skinVertexBuffer } },
           { binding: 6, resource: { buffer: this.jointMatricesBuffer } },
         ],
       });
-    this.shadowStaticNearBG = makeShadowStaticBG(this.shadowNearCamBuffer);
-    this.shadowSkinnedNearBG = makeShadowSkinnedBG(this.shadowNearCamBuffer);
-    this.shadowStaticFarBG = makeShadowStaticBG(this.shadowFarCamBuffer);
-    this.shadowSkinnedFarBG = makeShadowSkinnedBG(this.shadowFarCamBuffer);
+    this.shadowStaticNearBG = makeShadowStaticBG(this.shadowNearCamBuffer, this.shadowVisibleBuffer);
+    this.shadowSkinnedNearBG = makeShadowSkinnedBG(this.shadowNearCamBuffer, this.shadowVisibleBuffer);
+    this.shadowStaticFarBG = makeShadowStaticBG(this.shadowFarCamBuffer, this.shadowVisibleBuffer);
+    this.shadowSkinnedFarBG = makeShadowSkinnedBG(this.shadowFarCamBuffer, this.shadowVisibleBuffer);
 
+    if (this.spotIndirectBuffer && this.spotVisibleBuffer) {
+      this.spotCullBG = this.device.createBindGroup({
+        layout: this.cullLayout,
+        entries: [
+          { binding: 0, resource: { buffer: this.spotCullUniformBuffer } },
+          { binding: 1, resource: { buffer: this.worldBoundsBuffer } },
+          { binding: 2, resource: { buffer: this.instanceMetaBuffer } },
+          { binding: 3, resource: { buffer: this.spotIndirectBuffer } },
+          { binding: 4, resource: { buffer: this.spotVisibleBuffer } },
+          { binding: 5, resource: { buffer: this.batchOffsetsBuffer } },
+        ],
+      });
+      this.shadowStaticSpotBG = makeShadowStaticBG(this.spotShadowCamBuffer, this.spotVisibleBuffer);
+      this.shadowSkinnedSpotBG = makeShadowSkinnedBG(this.spotShadowCamBuffer, this.spotVisibleBuffer);
+    }
+
+    const spotMapView = this.spotShadowMapView ?? this.dummySpotShadowView;
     const makePbrEntries = (
       visibleBuf: GPUBuffer,
       drawUniformBuf: GPUBuffer,
@@ -1161,6 +1256,8 @@ export class WebGPURenderer {
       { binding: 11, resource: this.ibl.brdfLutView },
       { binding: 12, resource: this.ibl.sampler },
       { binding: 13, resource: opaqueView },
+      { binding: 14, resource: { buffer: this.spotShadowUniformBuffer } },
+      { binding: 15, resource: spotMapView },
     ];
 
     const basePbrEntries = makePbrEntries(
@@ -1176,8 +1273,8 @@ export class WebGPURenderer {
       layout: this.pbrSkinnedGlobalLayout,
       entries: [
         ...basePbrEntries,
-        { binding: 14, resource: { buffer: this.skinVertexBuffer } },
-        { binding: 15, resource: { buffer: this.jointMatricesBuffer } },
+        { binding: 16, resource: { buffer: this.skinVertexBuffer } },
+        { binding: 17, resource: { buffer: this.jointMatricesBuffer } },
       ],
     });
 
@@ -1185,6 +1282,7 @@ export class WebGPURenderer {
   }
 
   private rebuildTransparentBindGroups(opaqueView: GPUTextureView): void {
+    const spotMapView = this.spotShadowMapView ?? this.dummySpotShadowView;
     const transPbrEntries: GPUBindGroupEntry[] = [
       { binding: 0, resource: { buffer: this.sceneUniformBuffer } },
       { binding: 1, resource: { buffer: this.worldMatricesBuffer } },
@@ -1200,6 +1298,8 @@ export class WebGPURenderer {
       { binding: 11, resource: this.ibl.brdfLutView },
       { binding: 12, resource: this.ibl.sampler },
       { binding: 13, resource: opaqueView },
+      { binding: 14, resource: { buffer: this.spotShadowUniformBuffer } },
+      { binding: 15, resource: spotMapView },
     ];
     this.transparentPbrGlobalBG = this.device.createBindGroup({
       layout: this.pbrGlobalLayout,
@@ -1209,8 +1309,8 @@ export class WebGPURenderer {
       layout: this.pbrSkinnedGlobalLayout,
       entries: [
         ...transPbrEntries,
-        { binding: 14, resource: { buffer: this.skinVertexBuffer } },
-        { binding: 15, resource: { buffer: this.jointMatricesBuffer } },
+        { binding: 16, resource: { buffer: this.skinVertexBuffer } },
+        { binding: 17, resource: { buffer: this.jointMatricesBuffer } },
       ],
     });
     this.opaqueBackdropBoundView = opaqueView;
@@ -1360,6 +1460,40 @@ export class WebGPURenderer {
       SHADOW_MAP_SIZE,
     );
     const useShadows = this.shadowsEnabled && lights.directional.castShadow;
+    const spotShadowIdx = this.shadowsEnabled ? lights.findShadowCastingSpotIndex() : -1;
+    const useSpotShadow = spotShadowIdx >= 0;
+    if (useSpotShadow) {
+      this.ensureSpotShadowResources();
+      const spotRes = computeSpotShadowMatrix(lights.pointLights[spotShadowIdx], {
+        view: this.spotShadowViewScratch,
+        proj: this.spotShadowProjScratch,
+        viewProj: this.spotShadowViewProjScratch,
+        planes: this.spotShadowPlanesScratch,
+      });
+      this.spotShadowUniformData.set(spotRes.viewProjMatrix, 0);
+      this.spotShadowUniformData[16] = spotShadowIdx;
+      this.spotShadowUniformData[17] = 0.0012;
+      this.spotShadowUniformData[18] = 1.0 / SPOT_SHADOW_MAP_SIZE;
+      this.spotShadowUniformData[19] = 1.0;
+      this.device.queue.writeBuffer(
+        this.spotShadowCamBuffer,
+        0,
+        spotRes.viewProjMatrix.buffer,
+        spotRes.viewProjMatrix.byteOffset,
+        64,
+      );
+      uploadedBytes += 64;
+    } else {
+      this.spotShadowUniformData[19] = 0.0;
+    }
+    this.device.queue.writeBuffer(
+      this.spotShadowUniformBuffer,
+      0,
+      this.spotShadowUniformData.buffer,
+      this.spotShadowUniformData.byteOffset,
+      SPOT_SHADOW_UNIFORM_BYTES,
+    );
+    uploadedBytes += SPOT_SHADOW_UNIFORM_BYTES;
     const useHdrPost =
       this.bloomEnabled ||
       this.ssaoEnabled ||
@@ -1511,6 +1645,9 @@ export class WebGPURenderer {
         if (useShadows) {
           this.device.queue.writeBuffer(this.shadowIndirectBuffer, 0, this.indirectTemplate.buffer, 0, indirectBytes);
         }
+        if (useSpotShadow && this.spotIndirectBuffer) {
+          this.device.queue.writeBuffer(this.spotIndirectBuffer, 0, this.indirectTemplate.buffer, 0, indirectBytes);
+        }
 
         this.cullUniformF32.set(camera.frustumPlanes, 0);
         this.cullUniformU32[24] = maxSlot;
@@ -1526,6 +1663,14 @@ export class WebGPURenderer {
           this.cullUniformU32[26] = 7; // ALIVE | VISIBLE | CAST_SHADOW
           this.cullUniformU32[27] = 0;
           this.device.queue.writeBuffer(this.shadowCullUniformBuffer, 0, this.cullUniformScratch);
+        }
+        if (useSpotShadow) {
+          this.cullUniformF32.set(this.spotShadowPlanesScratch, 0);
+          this.cullUniformU32[24] = maxSlot;
+          this.cullUniformU32[25] = numBatches;
+          this.cullUniformU32[26] = 7; // ALIVE | VISIBLE | CAST_SHADOW
+          this.cullUniformU32[27] = 0;
+          this.device.queue.writeBuffer(this.spotCullUniformBuffer, 0, this.cullUniformScratch);
         }
       }
     }
@@ -1639,6 +1784,10 @@ export class WebGPURenderer {
         cullPass.setBindGroup(0, this.shadowCullBG);
         cullPass.dispatchWorkgroups(workgroups);
       }
+      if (useSpotShadow && this.spotCullBG) {
+        cullPass.setBindGroup(0, this.spotCullBG);
+        cullPass.dispatchWorkgroups(workgroups);
+      }
       cullPass.end();
     }
 
@@ -1689,6 +1838,51 @@ export class WebGPURenderer {
         }
       }
       shadowPass.end();
+    }
+
+    // 6c-2. Perspective Spot-Light Shadow Pass (1024x1024 depth32float, lazily allocated only when a SpotLight casts shadows)
+    if (
+      useSpotShadow &&
+      this.spotShadowMapView &&
+      this.shadowStaticSpotBG &&
+      this.shadowSkinnedSpotBG &&
+      this.spotIndirectBuffer
+    ) {
+      const spotPass = encoder.beginRenderPass({
+        colorAttachments: [],
+        depthStencilAttachment: {
+          view: this.spotShadowMapView,
+          depthClearValue: 1.0,
+          depthLoadOp: 'clear',
+          depthStoreOp: 'store',
+        },
+      });
+      if (opaqueBatches.length > 0) {
+        spotPass.setVertexBuffer(0, this.vertexBuffer);
+        spotPass.setIndexBuffer(this.indexBuffer, 'uint32');
+        let lastPipe: GPURenderPipeline | null = null;
+        for (const b of opaqueBatches) {
+          const pipe = b.skinned
+            ? this.shadowSkinnedPipeline
+            : b.doubleSided
+              ? this.shadowStaticDoublePipeline
+              : b.negativeScale
+                ? this.shadowStaticBackCWPipeline
+                : this.shadowStaticBackPipeline;
+          if (pipe !== lastPipe) {
+            spotPass.setPipeline(pipe);
+            lastPipe = pipe;
+          }
+          spotPass.setBindGroup(
+            0,
+            b.skinned ? this.shadowSkinnedSpotBG : this.shadowStaticSpotBG,
+            [b.batchId * DRAW_BATCH_DYNAMIC_STRIDE],
+          );
+          spotPass.drawIndexedIndirect(this.spotIndirectBuffer, b.batchId * INDIRECT_STRIDE_BYTES);
+          drawCalls++;
+        }
+      }
+      spotPass.end();
     }
 
     // 6d. Main Pass: Dual-Path (Direct-to-Swapchain SDR Fast-Path vs Cinema HDR rgba16float)
@@ -1982,6 +2176,9 @@ export class WebGPURenderer {
     this.skinVertexBuffer.destroy();
     this.jointMatricesBuffer.destroy();
     this.sceneUniformBuffer.destroy();
+    this.spotShadowUniformBuffer.destroy();
+    this.spotShadowCamBuffer.destroy();
+    this.spotCullUniformBuffer.destroy();
     this.shadowNearCamBuffer.destroy();
     this.shadowFarCamBuffer.destroy();
     this.cameraCullUniformBuffer.destroy();
@@ -1990,6 +2187,7 @@ export class WebGPURenderer {
     this.pointLightsBuffer.destroy();
     this.cameraIndirectBuffer.destroy();
     this.shadowIndirectBuffer.destroy();
+    this.spotIndirectBuffer?.destroy();
     this.batchOffsetsBuffer.destroy();
     this.drawBatchUniformBuffer.destroy();
     this.transparentDrawUniformBuffer.destroy();
@@ -1999,9 +2197,12 @@ export class WebGPURenderer {
       this.instanceMetaBuffer.destroy();
       this.cameraVisibleBuffer.destroy();
       this.shadowVisibleBuffer.destroy();
+      this.spotVisibleBuffer?.destroy();
       this.transparentVisibleBuffer.destroy();
     }
     this.shadowMapTexture.destroy();
+    this.dummySpotShadowTex.destroy();
+    this.spotShadowMapTexture?.destroy();
     this.dummyOpaqueTex.destroy();
     this.ibl.dispose();
     this.post.dispose();

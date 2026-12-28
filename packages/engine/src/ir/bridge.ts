@@ -368,6 +368,7 @@ export function importSceneIR(
         range: light.range ?? 30,
         innerConeAngle: (innerDeg * Math.PI) / 180,
         outerConeAngle: (outerDeg * Math.PI) / 180,
+        castShadow: light.castShadow ?? false,
       });
     } else if (light.kind === 'rectArea') {
       const sz = light.size ?? [1.5, 1.0];
@@ -633,6 +634,7 @@ export function exportSceneIR(
           color: [roundClean(pl.color[0]), roundClean(pl.color[1]), roundClean(pl.color[2])],
           intensity: roundClean(pl.intensity),
           range: roundClean(pl.range),
+          ...(pl.kind === 'spot' && pl.castShadow !== undefined ? { castShadow: pl.castShadow } : {}),
         };
       }
       return { ...light };
@@ -691,6 +693,7 @@ export function exportSceneIR(
           range: roundClean(pl.range),
           innerConeDeg: roundClean(((pl.innerConeAngle ?? 0.4363) * 180) / Math.PI),
           outerConeDeg: roundClean(((pl.outerConeAngle ?? 0.7330) * 180) / Math.PI),
+          ...(pl.castShadow ? { castShadow: true } : {}),
         });
       } else {
         lights.push({

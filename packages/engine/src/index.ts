@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.38';
+export const BARY_VERSION = '2.4.39';
 
 export {
   createEngine,
@@ -32,11 +32,14 @@ export {
   LightRig,
   MAX_POINT_LIGHTS,
   POINT_LIGHT_STRIDE_BYTES,
+  SPOT_SHADOW_MAP_SIZE,
+  SPOT_SHADOW_UNIFORM_BYTES,
   SHADOW_NEAR_CASCADE_RATIO,
   KHR_LUMENS_PER_WATT,
   khrPunctualToRadiometric,
   computePcssPenumbraTexels,
   computeTightShadowFrustum,
+  computeSpotShadowMatrix,
   selectShadowCascadeAtlasUV,
   computeAreaLightRollRad,
   reconstructAreaLightBasis,
@@ -49,6 +52,7 @@ export {
   type DiskAreaLightConfig,
   type TightShadowFrustumResult,
   type ShadowCascadeMatrices,
+  type SpotShadowMatrixResult,
 } from './scene/lights.js';
 export {
   MaterialTable,

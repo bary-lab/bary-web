@@ -593,6 +593,7 @@ describe('bary v2.3.0 — Khronos glTF 2.0 conformance & WebGPU edge-case harden
       const checks: Array<{ source: string; name: string; expectedBytes: number; mustAlign16: boolean }> = [
         { source: CULL_WGSL, name: 'CullUniforms', expectedBytes: CULL_UNIFORM_BYTES, mustAlign16: true },
         { source: PBR_WGSL, name: 'SceneUniforms', expectedBytes: SCENE_UNIFORM_BYTES, mustAlign16: true },
+        { source: PBR_WGSL, name: 'SpotShadowUniform', expectedBytes: 80, mustAlign16: true },
         { source: PBR_WGSL, name: 'MaterialGPU', expectedBytes: MATERIAL_STRIDE_BYTES, mustAlign16: true },
         { source: PBR_WGSL, name: 'PointLightGPU', expectedBytes: POINT_LIGHT_STRIDE_BYTES, mustAlign16: true },
         { source: PBR_SKINNED_WGSL, name: 'SkinVertex', expectedBytes: SKIN_VERTEX_STRIDE_BYTES, mustAlign16: true },

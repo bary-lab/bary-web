@@ -1437,6 +1437,7 @@ export class SpotLight extends Object3D {
   angle: number;
   penumbra: number;
   decay: number;
+  castShadow = false;
   readonly target = new Object3D();
 
   constructor(
@@ -2003,6 +2004,7 @@ export class WebGPURenderer {
             range: node.distance > 0 ? node.distance : 60,
             innerConeAngle: inner,
             outerConeAngle: outer,
+            castShadow: this.shadowMap.enabled && node.castShadow,
           });
         }
       } else if (node instanceof PointLight) {
