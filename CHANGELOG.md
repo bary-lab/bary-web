@@ -2,6 +2,13 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.57] - 2026-12-28
+
+### Added — `bary/three` `AnimationAction` `LoopOnce`/`LoopRepeat`/`LoopPingPong`, `clampWhenFinished` & `AnimationMixer` Events (`0 B` WASM Growth)
+- **Full Three.js Animation Playback Modes & Lifecycle Events (`packages/engine/src/compat/three.ts`, `compat-three.test.ts`)**:
+  - Exported `LoopOnce`, `LoopRepeat`, and `LoopPingPong` constants and upgraded `AnimationAction` with `setLoop(mode, repetitions)`, `clampWhenFinished`, `paused`, `time`, `clipDuration`, `setDuration(sec)`, and `fadeIn(sec)`.
+  - Upgraded `AnimationMixer` with `addEventListener`/`removeEventListener`/`dispatchEvent` for `'finished'` and `'loop'` events, `setTime()`, and exact playback advancement driving `target.setTime()`/`setSpeed()`/`setPlaying()` (**0 B WASM growth**).
+
 ## [2.4.56] - 2026-12-28
 
 ### Fixed & Added — Physical Nishita Atmospheric Auto-Sun & Air-Mass Transmittance Parity (`0 B` WASM Growth)

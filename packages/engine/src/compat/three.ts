@@ -2481,46 +2481,105 @@ export interface AnimationMixerTarget {
   setPlaying(playing: boolean): void;
 }
 
+/** Three.js-compatible animation loop constants. */
+export const LoopOnce = 2200 as const;
+export const LoopRepeat = 2201 as const;
+export const LoopPingPong = 2202 as const;
+export type AnimationActionLoopStyles = typeof LoopOnce | typeof LoopRepeat | typeof LoopPingPong;
+
+export interface AnimationMixerEvent {
+  type: 'finished' | 'loop';
+  action: AnimationAction;
+  direction?: 1 | -1;
+  loopDelta?: number;
+}
+
+export type AnimationMixerListener = (event: AnimationMixerEvent) => void;
+
 /** Three.js-compatible `AnimationAction` backed by Bary's zero-GC Rust WASM animation & crossfade engine. */
 export class AnimationAction {
   readonly clipIndex: number;
   readonly clipName: string;
+  readonly clipDuration: number;
+  time = 0;
   timeScale = 1.0;
   weight = 1.0;
+  loop: AnimationActionLoopStyles = LoopRepeat;
+  repetitions = Infinity;
+  clampWhenFinished = false;
+  paused = false;
   private _running = false;
+  private _loopCount = -1;
+  private _direction: 1 | -1 = 1;
 
   constructor(
     private readonly mixer: AnimationMixer,
     clipIndex: number,
     clipName: string,
+    clipDuration = 0,
   ) {
     this.clipIndex = clipIndex;
     this.clipName = clipName;
+    this.clipDuration = Number.isFinite(clipDuration) && clipDuration > 0 ? clipDuration : 0;
   }
 
   play(): this {
     this._running = true;
+    this.paused = false;
+    this._loopCount = -1;
+    this._direction = 1;
     this.mixer._activateAction(this, 0, false);
     return this;
   }
 
   stop(): this {
     this._running = false;
+    this.paused = false;
+    this.time = 0;
+    this._loopCount = -1;
+    this._direction = 1;
     if (this.mixer._activeAction === this) {
+      this.mixer.target.setTime(0);
       this.mixer.target.setPlaying(false);
     }
     return this;
   }
 
   reset(): this {
+    this.paused = false;
+    this.time = 0;
+    this._loopCount = -1;
+    this._direction = 1;
     this.mixer.target.setTime(0);
+    return this;
+  }
+
+  setLoop(mode: AnimationActionLoopStyles, repetitions = Infinity): this {
+    this.loop = mode;
+    this.repetitions = mode === LoopOnce ? 1 : Math.max(1, repetitions);
+    return this;
+  }
+
+  setDuration(durationSec: number): this {
+    if (this.clipDuration > 1e-6 && Number.isFinite(durationSec) && durationSec > 1e-6) {
+      return this.setEffectiveTimeScale(this.clipDuration / durationSec);
+    }
+    return this;
+  }
+
+  fadeIn(durationSec = 0.25): this {
+    this._running = true;
+    this.paused = false;
+    this._loopCount = -1;
+    this._direction = 1;
+    this.mixer._activateAction(this, Math.max(0, durationSec), true);
     return this;
   }
 
   setEffectiveTimeScale(timeScale: number): this {
     this.timeScale = Number.isFinite(timeScale) ? timeScale : 1.0;
     if (this.mixer._activeAction === this) {
-      this.mixer.target.setSpeed(this.timeScale);
+      this.mixer.target.setSpeed(this.timeScale * this.mixer.timeScale * this._direction);
     }
     return this;
   }
@@ -2533,12 +2592,103 @@ export class AnimationAction {
   crossFadeTo(fadeInAction: AnimationAction, durationSec = 0.25, resetTargetTime = true): this {
     this._running = false;
     fadeInAction._running = true;
+    fadeInAction.paused = false;
+    fadeInAction._loopCount = -1;
+    fadeInAction._direction = 1;
+    if (resetTargetTime) fadeInAction.time = 0;
     this.mixer._activateAction(fadeInAction, Math.max(0, durationSec), resetTargetTime);
     return this;
   }
 
   isRunning(): boolean {
-    return this._running;
+    return this._running && !this.paused;
+  }
+
+  /** @internal Advances local action playback for `LoopOnce`, finite `LoopRepeat`, and `LoopPingPong`. */
+  _step(deltaSec: number, mixerTimeScale: number): void {
+    if (!this._running || this.paused) {
+      if (this.paused) this.mixer.target.setPlaying(false);
+      return;
+    }
+    const effScale = this.timeScale * mixerTimeScale;
+    const dur = this.clipDuration;
+    if (dur <= 1e-6) {
+      this.time += deltaSec * effScale;
+      return;
+    }
+
+    const signedDelta = deltaSec * effScale * this._direction;
+    let nextTime = this.time + signedDelta;
+
+    if (this.loop === LoopOnce) {
+      if (nextTime >= dur || nextTime < 0) {
+        const forward = signedDelta >= 0;
+        const clamped = this.clampWhenFinished ? (forward ? dur : 0) : 0;
+        this.time = clamped;
+        this._running = false;
+        this.mixer.target.setTime(clamped);
+        this.mixer.target.setPlaying(false);
+        this.mixer.dispatchEvent({ type: 'finished', action: this, direction: forward ? 1 : -1 });
+        return;
+      }
+      this.time = nextTime;
+      this.mixer.target.setTime(this.time);
+      return;
+    }
+
+    if (this.loop === LoopPingPong) {
+      let loops = 0;
+      while (nextTime >= dur || nextTime < 0) {
+        if (nextTime >= dur) {
+          nextTime = 2 * dur - nextTime;
+          this._direction = -1;
+          loops++;
+        } else if (nextTime < 0) {
+          nextTime = -nextTime;
+          this._direction = 1;
+          loops++;
+        }
+      }
+      this.time = Math.max(0, Math.min(dur, nextTime));
+      if (loops > 0) {
+        this._loopCount = (this._loopCount < 0 ? 0 : this._loopCount) + loops;
+        if (this._loopCount >= this.repetitions) {
+          const endT = this.clampWhenFinished ? (this._direction === -1 ? dur : 0) : 0;
+          this.time = endT;
+          this._running = false;
+          this.mixer.target.setTime(endT);
+          this.mixer.target.setPlaying(false);
+          this.mixer.dispatchEvent({ type: 'finished', action: this, direction: this._direction });
+          return;
+        }
+        this.mixer.target.setSpeed(effScale * this._direction);
+        this.mixer.dispatchEvent({ type: 'loop', action: this, loopDelta: loops });
+      }
+      this.mixer.target.setTime(this.time);
+      return;
+    }
+
+    // LoopRepeat
+    if (nextTime >= dur || nextTime < 0) {
+      const loopDelta = Math.floor(Math.abs(nextTime) / dur) + (nextTime < 0 ? 1 : 0);
+      this._loopCount = (this._loopCount < 0 ? 0 : this._loopCount) + loopDelta;
+      if (this._loopCount >= this.repetitions) {
+        const forward = signedDelta >= 0;
+        const endT = this.clampWhenFinished ? (forward ? dur : 0) : 0;
+        this.time = endT;
+        this._running = false;
+        this.mixer.target.setTime(endT);
+        this.mixer.target.setPlaying(false);
+        this.mixer.dispatchEvent({ type: 'finished', action: this, direction: forward ? 1 : -1 });
+        return;
+      }
+      this.time = ((nextTime % dur) + dur) % dur;
+      this.mixer.target.setTime(this.time);
+      this.mixer.dispatchEvent({ type: 'loop', action: this, loopDelta });
+      return;
+    }
+    this.time = nextTime;
+    this.mixer.target.setTime(this.time);
   }
 }
 
@@ -2550,9 +2700,29 @@ export class AnimationMixer {
   /** @internal */
   _activeAction: AnimationAction | null = null;
   private readonly actions = new Map<number, AnimationAction>();
+  private readonly listeners = new Map<'finished' | 'loop', Set<AnimationMixerListener>>();
 
   constructor(target: AnimationMixerTarget) {
     this.target = target;
+  }
+
+  addEventListener(type: 'finished' | 'loop', listener: AnimationMixerListener): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(listener);
+  }
+
+  removeEventListener(type: 'finished' | 'loop', listener: AnimationMixerListener): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  dispatchEvent(event: AnimationMixerEvent): void {
+    const set = this.listeners.get(event.type);
+    if (!set) return;
+    for (const fn of set) fn(event);
   }
 
   clipAction(clip: number | string | { name: string }): AnimationAction {
@@ -2569,7 +2739,8 @@ export class AnimationMixer {
     }
     const existing = this.actions.get(idx);
     if (existing) return existing;
-    const action = new AnimationAction(this, idx, this.target.animations[idx].name);
+    const clipMeta = this.target.animations[idx];
+    const action = new AnimationAction(this, idx, clipMeta.name, clipMeta.duration ?? 0);
     this.actions.set(idx, action);
     return action;
   }
@@ -2587,6 +2758,16 @@ export class AnimationMixer {
     }
   }
 
+  setTime(timeInSeconds: number): this {
+    if (!Number.isFinite(timeInSeconds)) return this;
+    this.time = Math.max(0, timeInSeconds);
+    if (this._activeAction) {
+      this._activeAction.time = this.time;
+      this.target.setTime(this.time);
+    }
+    return this;
+  }
+
   stopAllAction(): this {
     for (const act of this.actions.values()) act.stop();
     this._activeAction = null;
@@ -2597,6 +2778,9 @@ export class AnimationMixer {
   update(deltaSec: number): this {
     if (Number.isFinite(deltaSec) && deltaSec > 0) {
       this.time += deltaSec * this.timeScale;
+      if (this._activeAction) {
+        this._activeAction._step(deltaSec, this.timeScale);
+      }
     }
     return this;
   }

@@ -395,4 +395,75 @@ describe('bary/three — v2.4.0 Drop-In Three.js Compatibility Layer', () => {
     expect(updated[0].roughness).toBeCloseTo(0.18, 5);
     expect(sharedMat.needsUpdate).toBe(false);
   });
+
+  it('supports LoopOnce clampWhenFinished, finite LoopRepeat, LoopPingPong, setDuration, and Mixer events (v2.4.57)', () => {
+    let lastTime = 0;
+    let lastSpeed = 1;
+    let playing = false;
+    let currentClip = 0;
+    const target: THREE.AnimationMixerTarget = {
+      animations: [
+        { name: 'DoorOpen', duration: 2.0 },
+        { name: 'Pulse', duration: 1.0 },
+      ],
+      get currentClipIndex() {
+        return currentClip;
+      },
+      setClip(idx, reset) {
+        currentClip = typeof idx === 'number' ? idx : 0;
+        if (reset) lastTime = 0;
+      },
+      crossFadeTo(idx) {
+        currentClip = typeof idx === 'number' ? idx : 0;
+      },
+      setTime(t) {
+        lastTime = t;
+      },
+      setSpeed(s) {
+        lastSpeed = s;
+      },
+      setPlaying(p) {
+        playing = p;
+      },
+    };
+
+    const mixer = new THREE.AnimationMixer(target);
+    const events: string[] = [];
+    mixer.addEventListener('loop', (e) => events.push(`loop:${e.action.clipName}:${e.loopDelta}`));
+    mixer.addEventListener('finished', (e) => events.push(`finished:${e.action.clipName}:${e.direction}`));
+
+    // 1. LoopOnce + clampWhenFinished holds final pose & fires 'finished'
+    const open = mixer.clipAction('DoorOpen');
+    open.setLoop(THREE.LoopOnce, 1);
+    open.clampWhenFinished = true;
+    open.play();
+    expect(open.isRunning()).toBe(true);
+    mixer.update(1.2);
+    expect(lastTime).toBeCloseTo(1.2, 5);
+    expect(playing).toBe(true);
+    mixer.update(1.0);
+    expect(open.isRunning()).toBe(false);
+    expect(playing).toBe(false);
+    expect(lastTime).toBeCloseTo(2.0, 5);
+    expect(events).toEqual(['finished:DoorOpen:1']);
+
+    // 2. LoopPingPong reverses direction at clip duration and fires 'loop' then 'finished' after 2 legs
+    events.length = 0;
+    const pulse = mixer.clipAction('Pulse');
+    pulse.setLoop(THREE.LoopPingPong, 2);
+    pulse.clampWhenFinished = false;
+    pulse.setDuration(0.5); // 2x speed!
+    pulse.fadeIn(0.1);
+    expect(lastSpeed).toBeCloseTo(2.0, 5);
+    mixer.update(0.35); // 0.7s along clip
+    expect(lastTime).toBeCloseTo(0.7, 5);
+    mixer.update(0.25); // 1.2s -> bounces back to 0.8s with direction -1!
+    expect(lastTime).toBeCloseTo(0.8, 5);
+    expect(lastSpeed).toBeCloseTo(-2.0, 5);
+    expect(events).toEqual(['loop:Pulse:1']);
+    mixer.update(0.5); // bounces past 0 -> hits 2nd repetition -> finishes cleanly at 0
+    expect(pulse.isRunning()).toBe(false);
+    expect(lastTime).toBeCloseTo(0.0, 5);
+    expect(events).toEqual(['loop:Pulse:1', 'finished:Pulse:1']);
+  });
 });
