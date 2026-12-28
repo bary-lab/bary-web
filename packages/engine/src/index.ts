@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.25';
+export const BARY_VERSION = '2.4.26';
 
 export {
   createEngine,
@@ -25,6 +25,7 @@ export {
 export { GPUParticleSystem, type GPUParticleOptions } from './compute/gpuParticles.js';
 export { OrbitControls, type OrbitControlsOptions } from './controls/orbit.js';
 export { PerspectiveCamera, type CameraOptions } from './scene/camera.js';
+export { applyCameraLensShift } from './math/types.js';
 export { EntityHandle } from './scene/entity.js';
 export {
   LightRig,

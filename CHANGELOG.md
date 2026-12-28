@@ -2,6 +2,15 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.26] - 2026-12-28
+
+### Added — Architectural Optical Lens Shift (`shiftX` / `shiftY`) — 1:1 Blender & `bary` Camera Parity
+- **Off-Axis Tilt-Shift Projection, Frustum Culling & Picking (`packages/engine/src/{math/types,scene/camera}.ts`, `index.ts`)**:
+  - Exported `applyCameraLensShift(proj, aspect, shiftX, shiftY)` matching Blender & `bary-scene`'s exact sensor-fraction optical shift formula for both landscape and portrait viewports, enabling 2-point vertical perspective correction (parallel skyscrapers/architecture) with accurate off-axis GPU frustum culling and `screenPointToRay` picking.
+  - Added `shiftX` / `shiftY` and `setLensShift(shiftX, shiftY)` to `PerspectiveCamera` and `bary/three` (`PerspectiveCamera` + `Raycaster.setFromCamera` + `WebGLRenderer.render`).
+- **`BarySceneIR v1` & Standalone HTML Camera Shift Parity (`packages/engine/src/{ir/schema,ir/bridge,export/htmlExporter}.ts`)**:
+  - Added validated optional `shiftX?: number` / `shiftY?: number` (`[-2, 2]`) to `IRCamera` with lossless `importSceneIR` / `exportSceneIR` round-trip and live WebGPU + Canvas3D off-axis projection in zero-CDN single-file HTML exports (**0 B WASM growth**).
+
 ## [2.4.25] - 2026-12-28
 
 ### Added — Official 25th-Patch Release: Standalone HTML `KHR_materials_dispersion` & Live Keyframe Animation Playback (`v2.4.21 → v2.4.25` Milestone)

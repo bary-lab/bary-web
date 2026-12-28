@@ -313,6 +313,8 @@ export function importSceneIR(
     scene.camera.fov = activeCam.fovDeg;
     scene.camera.near = activeCam.near;
     scene.camera.far = activeCam.far;
+    scene.camera.shiftX = activeCam.shiftX ?? 0;
+    scene.camera.shiftY = activeCam.shiftY ?? 0;
     scene.camera.setPosition(activeCam.position[0], activeCam.position[1], activeCam.position[2]);
     scene.camera.lookAt(activeCam.target[0], activeCam.target[1], activeCam.target[2]);
     scene.camera.up[0] = activeCam.up[0];
@@ -521,6 +523,8 @@ export function exportSceneIR(
     fovDeg: roundClean(scene.camera.fov),
     near: roundClean(scene.camera.near),
     far: roundClean(scene.camera.far),
+    ...(Math.abs(scene.camera.shiftX) > 1e-6 ? { shiftX: roundClean(scene.camera.shiftX) } : {}),
+    ...(Math.abs(scene.camera.shiftY) > 1e-6 ? { shiftY: roundClean(scene.camera.shiftY) } : {}),
   };
 
   const cameras: IRCamera[] = binding

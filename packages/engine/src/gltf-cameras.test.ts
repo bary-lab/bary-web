@@ -1,11 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import {
+  LightRig,
+  MaterialTable,
   PerspectiveCamera,
   WasmWorld,
+  applyCameraLensShift,
   applyGlbCamera,
+  exportSceneIR,
+  exportSceneToHTML,
+  generateDemoSceneIR,
+  importSceneIR,
   loadBaryWasm,
+  safeParseSceneIR,
+  type IRSceneLike,
   type LoadedGlbCamera,
 } from './index.js';
+import * as THREE from './compat/three.js';
 
 function buildMinimalGlb(jsonObj: unknown): Uint8Array {
   const jsonStr = JSON.stringify(jsonObj);
@@ -117,5 +127,91 @@ describe('Standard glTF 2.0 cameras interop (v2.4.17)', () => {
     expect(cam.near).toBeCloseTo(0.08, 4);
     expect(cam.far).toBeGreaterThanOrEqual(500);
     expect(cam.aspect).toBeCloseTo(16 / 9, 4);
+  });
+
+  it('supports Blender/Bary architectural optical lens shift (shiftX/shiftY) across PerspectiveCamera, BarySceneIR, HTML & bary/three (v2.4.26)', async () => {
+    const cam = new PerspectiveCamera({
+      fov: 45,
+      aspect: 16 / 9,
+      near: 0.1,
+      far: 200,
+      position: [0, 1.8, 10],
+      target: [0, 1.8, 0],
+      shiftX: 0.05,
+      shiftY: 0.18,
+    });
+    // Exact Blender / bary-scene landscape formula: proj[8] = 2*shiftX, proj[9] = 2*shiftY*aspect
+    expect(cam.projMatrix[8]).toBeCloseTo(2 * 0.05, 5);
+    expect(cam.projMatrix[9]).toBeCloseTo(2 * 0.18 * (16 / 9), 5);
+
+    // Center-screen ray tilts upward in world Y when shiftY > 0 without pitching the camera
+    const centerRay = cam.screenPointToRay(0, 0);
+    expect(centerRay.direction[1]).toBeGreaterThan(0.18);
+    expect(centerRay.direction[0]).toBeGreaterThan(0.03);
+
+    // Portrait aspect formula: proj[8] = 2*shiftX/aspect, proj[9] = 2*shiftY
+    const portraitProj = new Float32Array(16);
+    applyCameraLensShift(portraitProj, 0.5, 0.1, 0.25);
+    expect(portraitProj[8]).toBeCloseTo(0.4, 5);
+    expect(portraitProj[9]).toBeCloseTo(0.5, 5);
+
+    // BarySceneIR v1 validation + lossless import/export round-trip + standalone HTML
+    const ir = generateDemoSceneIR('clean');
+    ir.cameras[0].shiftX = -0.04;
+    ir.cameras[0].shiftY = 0.22;
+    expect(safeParseSceneIR(ir).ok).toBe(true);
+
+    const badIr = structuredClone(ir);
+    badIr.cameras[0].shiftY = 5.0;
+    expect(safeParseSceneIR(badIr).ok).toBe(false);
+
+    const wasm = await loadBaryWasm();
+    const world = new WasmWorld(wasm, 64);
+    const materials = new MaterialTable();
+    const lights = new LightRig();
+    const sceneCam = new PerspectiveCamera();
+    const adapter: IRSceneLike = {
+      world,
+      camera: sceneCam,
+      materials,
+      lights,
+      registerMaterial: (d) => materials.register(d),
+      spawn: (opts) => {
+        const slot = world.spawn(0, opts.materialId ?? 0, 0.5);
+        return {
+          slot,
+          setPosition: (x: number, y: number, z: number) => world.setPosition(slot, x, y, z),
+          setRotation: (x: number, y: number, z: number, w: number) => world.setRotation(slot, x, y, z, w),
+          setScale: (x: number, y: number, z: number) => world.setScale(slot, x, y, z),
+          setVisible: (v: boolean) => world.setVisible(slot, v),
+        } as unknown as ReturnType<IRSceneLike['spawn']>;
+      },
+      spawnGroup: () => {
+        const slot = world.spawn(0, 0, 0);
+        return { slot, setVisible: (v: boolean) => world.setVisible(slot, v) } as unknown as ReturnType<IRSceneLike['spawnGroup']>;
+      },
+    };
+    const binding = importSceneIR(ir, adapter);
+    expect(sceneCam.shiftX).toBeCloseTo(-0.04, 5);
+    expect(sceneCam.shiftY).toBeCloseTo(0.22, 5);
+    const exported = exportSceneIR(adapter, { binding });
+    expect(exported.cameras[0].shiftX).toBeCloseTo(-0.04, 5);
+    expect(exported.cameras[0].shiftY).toBeCloseTo(0.22, 5);
+    world.dispose();
+
+    const html = exportSceneToHTML(ir).html;
+    expect(html).toContain('initCam.shiftX');
+    expect(html).toContain('initCam.shiftY');
+
+    // bary/three PerspectiveCamera + Raycaster parity
+    const tCam = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 200);
+    tCam.position.set(0, 1.8, 10);
+    tCam.lookAt(0, 1.8, 0);
+    tCam.setLensShift(0.05, 0.18);
+    const rc = new THREE.Raycaster();
+    rc.setFromCamera({ x: 0, y: 0 }, tCam);
+    expect(rc.ray.direction.x).toBeCloseTo(centerRay.direction[0], 4);
+    expect(rc.ray.direction.y).toBeCloseTo(centerRay.direction[1], 4);
+    expect(rc.ray.direction.z).toBeCloseTo(centerRay.direction[2], 4);
   });
 });

@@ -72,6 +72,8 @@ export interface IRCamera {
   fovDeg: number;
   near: number;
   far: number;
+  shiftX?: number;
+  shiftY?: number;
   active: boolean;
 }
 
@@ -466,6 +468,12 @@ export function validateSceneIR(input: unknown): IRParseResult {
       }
       if (!isFiniteNumber(c.far) || (isFiniteNumber(c.near) && c.far <= c.near)) {
         errors.push({ path: `${base}.far`, code: 'INVALID_FAR', message: 'Camera far plane must be finite and > near.', severity: 'error' });
+      }
+      if (c.shiftX !== undefined && (!isFiniteNumber(c.shiftX) || Math.abs(c.shiftX) > 2)) {
+        errors.push({ path: `${base}.shiftX`, code: 'INVALID_SHIFT', message: 'Camera shiftX must be finite in [-2, 2].', severity: 'error' });
+      }
+      if (c.shiftY !== undefined && (!isFiniteNumber(c.shiftY) || Math.abs(c.shiftY) > 2)) {
+        errors.push({ path: `${base}.shiftY`, code: 'INVALID_SHIFT', message: 'Camera shiftY must be finite in [-2, 2].', severity: 'error' });
       }
       if (typeof c.active !== 'boolean') {
         errors.push({ path: `${base}.active`, code: 'INVALID_ACTIVE', message: 'Camera active must be boolean.', severity: 'error' });

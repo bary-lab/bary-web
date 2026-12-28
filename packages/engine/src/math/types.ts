@@ -78,6 +78,28 @@ export function mat4PerspectiveWebGPU(
   return out;
 }
 
+/**
+ * Applies Blender / Bary Studio optical lens shift (`shiftX`, `shiftY` in fractions of the larger
+ * sensor dimension, clamped to `[-2, 2]`) to a WebGPU column-major perspective projection matrix.
+ * Enables 2-point architectural vertical perspective correction with exact frustum & ray parity.
+ */
+export function applyCameraLensShift(
+  proj: Float32Array,
+  aspect: number,
+  shiftX: number,
+  shiftY: number,
+): Float32Array {
+  const sxRaw = Number.isFinite(shiftX) ? Math.max(-2, Math.min(2, shiftX)) : 0;
+  const syRaw = Number.isFinite(shiftY) ? Math.max(-2, Math.min(2, shiftY)) : 0;
+  if (Math.abs(sxRaw) <= 1e-6 && Math.abs(syRaw) <= 1e-6) return proj;
+  const a = Math.max(aspect, 1e-3);
+  const sx = a >= 1.0 ? 2.0 * sxRaw : (2.0 * sxRaw) / a;
+  const sy = a >= 1.0 ? 2.0 * syRaw * a : 2.0 * syRaw;
+  proj[8] += sx;
+  proj[9] += sy;
+  return proj;
+}
+
 /** Right-handed orthographic projection into WebGPU NDC Z in [0, 1]. */
 export function mat4OrthoWebGPU(
   out: Float32Array,

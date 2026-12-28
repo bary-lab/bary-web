@@ -12,6 +12,7 @@
 import { createEngine, type BaryEngine } from '../engine.js';
 import { Geometries, VERTEX_FLOATS, type GeometryData } from '../geometry/primitives.js';
 import {
+  applyCameraLensShift,
   mat4Invert,
   mat4LookAtRH,
   mat4Multiply,
@@ -1451,6 +1452,8 @@ export class PerspectiveCamera extends Object3D {
   aspect: number;
   near: number;
   far: number;
+  shiftX = 0;
+  shiftY = 0;
   readonly up = new Vector3(0, 1, 0);
   /** @internal */
   readonly _target = new Vector3(0, 0, 0);
@@ -1469,6 +1472,12 @@ export class PerspectiveCamera extends Object3D {
     } else {
       this._target.set(x, y, z);
     }
+  }
+
+  setLensShift(shiftX: number, shiftY: number): this {
+    this.shiftX = Number.isFinite(shiftX) ? Math.max(-2, Math.min(2, shiftX)) : 0;
+    this.shiftY = Number.isFinite(shiftY) ? Math.max(-2, Math.min(2, shiftY)) : 0;
+    return this;
   }
 
   updateProjectionMatrix(): void {}
@@ -1518,6 +1527,7 @@ export class Raycaster {
 
     mat4LookAtRH(view, eye, target, up);
     mat4PerspectiveWebGPU(proj, (camera.fov * Math.PI) / 180, camera.aspect, camera.near, camera.far);
+    applyCameraLensShift(proj, camera.aspect, camera.shiftX, camera.shiftY);
     mat4Multiply(vp, proj, view);
     mat4Invert(invVP, vp);
 
@@ -1749,6 +1759,8 @@ export class WebGPURenderer {
     fCam.fov = camera.fov;
     fCam.near = camera.near;
     fCam.far = camera.far;
+    fCam.shiftX = camera.shiftX;
+    fCam.shiftY = camera.shiftY;
     fCam.aspect = this.domElement.width / Math.max(1, this.domElement.height);
     fCam.setPosition(camera.position.x, camera.position.y, camera.position.z);
     fCam.lookAt(camera._target.x, camera._target.y, camera._target.z);

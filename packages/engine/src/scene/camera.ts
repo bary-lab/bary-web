@@ -1,4 +1,5 @@
 import {
+  applyCameraLensShift,
   extractFrustumPlanesWebGPU,
   mat4Invert,
   mat4LookAtRH,
@@ -15,6 +16,10 @@ export interface CameraOptions {
   aspect?: number;
   near?: number;
   far?: number;
+  /** Horizontal optical lens shift in fractions of the larger sensor dimension (`[-2, 2]`, Blender `shift_x`). */
+  shiftX?: number;
+  /** Vertical optical lens shift in fractions of the larger sensor dimension (`[-2, 2]`, Blender `shift_y`). */
+  shiftY?: number;
   position?: Vec3Tuple;
   target?: Vec3Tuple;
   up?: Vec3Tuple;
@@ -25,6 +30,8 @@ export class PerspectiveCamera {
   aspect: number;
   near: number;
   far: number;
+  shiftX: number;
+  shiftY: number;
   readonly position: Vec3Tuple;
   readonly target: Vec3Tuple;
   readonly up: Vec3Tuple;
@@ -40,6 +47,8 @@ export class PerspectiveCamera {
     this.aspect = options.aspect ?? 16 / 9;
     this.near = options.near ?? 0.1;
     this.far = options.far ?? 500;
+    this.shiftX = options.shiftX ?? 0;
+    this.shiftY = options.shiftY ?? 0;
     this.position = options.position ? [...options.position] : [0, 12, 28];
     this.target = options.target ? [...options.target] : [0, 0, 0];
     this.up = options.up ? [...options.up] : [0, 1, 0];
@@ -60,9 +69,17 @@ export class PerspectiveCamera {
     return this;
   }
 
+  setLensShift(shiftX: number, shiftY: number): this {
+    this.shiftX = Number.isFinite(shiftX) ? Math.max(-2, Math.min(2, shiftX)) : 0;
+    this.shiftY = Number.isFinite(shiftY) ? Math.max(-2, Math.min(2, shiftY)) : 0;
+    this.updateMatrices();
+    return this;
+  }
+
   updateMatrices(): void {
     mat4LookAtRH(this.viewMatrix, this.position, this.target, this.up);
     mat4PerspectiveWebGPU(this.projMatrix, (this.fov * Math.PI) / 180, this.aspect, this.near, this.far);
+    applyCameraLensShift(this.projMatrix, this.aspect, this.shiftX, this.shiftY);
     mat4Multiply(this.viewProjMatrix, this.projMatrix, this.viewMatrix);
     mat4Invert(this.invViewProjMatrix, this.viewProjMatrix);
     extractFrustumPlanesWebGPU(this.frustumPlanes, this.viewProjMatrix);
