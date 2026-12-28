@@ -63,6 +63,8 @@ export interface IREnvironment {
   hdriPreset?: IRHdriPreset;
 }
 
+export type IRCameraProjection = 'perspective' | 'orthographic';
+
 export interface IRCamera {
   id: string;
   name: string;
@@ -72,6 +74,8 @@ export interface IRCamera {
   fovDeg: number;
   near: number;
   far: number;
+  projection?: IRCameraProjection;
+  orthoHalfHeight?: number;
   shiftX?: number;
   shiftY?: number;
   active: boolean;
@@ -474,6 +478,12 @@ export function validateSceneIR(input: unknown): IRParseResult {
       }
       if (!isFiniteNumber(c.far) || (isFiniteNumber(c.near) && c.far <= c.near)) {
         errors.push({ path: `${base}.far`, code: 'INVALID_FAR', message: 'Camera far plane must be finite and > near.', severity: 'error' });
+      }
+      if (c.projection !== undefined && c.projection !== 'perspective' && c.projection !== 'orthographic') {
+        errors.push({ path: `${base}.projection`, code: 'INVALID_PROJECTION', message: 'Camera projection must be perspective|orthographic.', severity: 'error' });
+      }
+      if (c.orthoHalfHeight !== undefined && (!isFiniteNumber(c.orthoHalfHeight) || c.orthoHalfHeight <= 0)) {
+        errors.push({ path: `${base}.orthoHalfHeight`, code: 'INVALID_ORTHO_SIZE', message: 'Camera orthoHalfHeight must be finite > 0.', severity: 'error' });
       }
       if (c.shiftX !== undefined && (!isFiniteNumber(c.shiftX) || Math.abs(c.shiftX) > 2)) {
         errors.push({ path: `${base}.shiftX`, code: 'INVALID_SHIFT', message: 'Camera shiftX must be finite in [-2, 2].', severity: 'error' });

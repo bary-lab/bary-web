@@ -2,6 +2,15 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.29] - 2026-12-28
+
+### Added — Orthographic Camera Projection (`PerspectiveCamera` / glTF / `bary/three` `OrthographicCamera`) & Standalone HTML Area Lights
+- **CAD / Architectural Orthographic Projection (`packages/engine/src/scene/{camera,gltf}.ts`, `ir/{schema,bridge}.ts`, `compat/three.ts`)**:
+  - Added `projection: 'perspective' | 'orthographic'`, `orthoHalfHeight`, `setOrthographic()`, and `setPerspective()` to `PerspectiveCamera` using exact WebGPU `[0, 1]` orthographic matrices (`mat4OrthoWebGPU`), lens-shift support, GPU frustum culling, and parallel near-plane `screenPointToRay` picking.
+  - Wired `applyGlbCamera()` to automatically apply glTF 2.0 `orthographic` (`xmag`/`ymag`) cameras, added `projection` & `orthoHalfHeight` validation/round-trip to `BarySceneIR v1`, and exported `OrthographicCamera` in `bary/three` with `Raycaster` and `WebGLRenderer` support (**0 B WASM growth**).
+- **Standalone HTML Studio Area Lights (`packages/engine/src/export/htmlExporter.ts`)**:
+  - Wired `rectArea` and `diskArea` IR softboxes into the zero-CDN `< 40 KB` HTML viewer with area-flux scaling and oriented spread cones (1:1 parity with `bary 2.5.28`).
+
 ## [2.4.28] - 2026-12-28
 
 ### Added — Physical Studio Area Lights (`RectAreaLight` & `DiskAreaLight`) with Zero-Growth 64-Byte GPU Packing

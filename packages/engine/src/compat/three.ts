@@ -16,6 +16,7 @@ import {
   mat4Invert,
   mat4LookAtRH,
   mat4Multiply,
+  mat4OrthoWebGPU,
   mat4PerspectiveWebGPU,
   normalize3,
   quatFromEulerYXZ,
@@ -1518,6 +1519,47 @@ export class PerspectiveCamera extends Object3D {
   updateProjectionMatrix(): void {}
 }
 
+export class OrthographicCamera extends Object3D {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  near: number;
+  far: number;
+  zoom = 1;
+  shiftX = 0;
+  shiftY = 0;
+  readonly up = new Vector3(0, 1, 0);
+  /** @internal */
+  readonly _target = new Vector3(0, 0, 0);
+
+  constructor(left = -1, right = 1, top = 1, bottom = -1, near = 0.1, far = 2000) {
+    super();
+    this.left = left;
+    this.right = right;
+    this.top = top;
+    this.bottom = bottom;
+    this.near = near;
+    this.far = far;
+  }
+
+  lookAt(x: number | Vector3, y = 0, z = 0): void {
+    if (x instanceof Vector3) {
+      this._target.copy(x);
+    } else {
+      this._target.set(x, y, z);
+    }
+  }
+
+  setLensShift(shiftX: number, shiftY: number): this {
+    this.shiftX = Number.isFinite(shiftX) ? Math.max(-2, Math.min(2, shiftX)) : 0;
+    this.shiftY = Number.isFinite(shiftY) ? Math.max(-2, Math.min(2, shiftY)) : 0;
+    return this;
+  }
+
+  updateProjectionMatrix(): void {}
+}
+
 export interface RaycasterIntersection {
   distance: number;
   point: Vector3;
@@ -1550,7 +1592,7 @@ export class Raycaster {
     this.ray.direction.copy(direction).normalize();
   }
 
-  setFromCamera(coords: { x: number; y: number }, camera: PerspectiveCamera): void {
+  setFromCamera(coords: { x: number; y: number }, camera: PerspectiveCamera | OrthographicCamera): void {
     const view = new Float32Array(16);
     const proj = new Float32Array(16);
     const vp = new Float32Array(16);
@@ -1561,8 +1603,23 @@ export class Raycaster {
     const up: Vec3Tuple = [camera.up.x, camera.up.y, camera.up.z];
 
     mat4LookAtRH(view, eye, target, up);
-    mat4PerspectiveWebGPU(proj, (camera.fov * Math.PI) / 180, camera.aspect, camera.near, camera.far);
-    applyCameraLensShift(proj, camera.aspect, camera.shiftX, camera.shiftY);
+    const isOrtho = camera instanceof OrthographicCamera;
+    if (isOrtho) {
+      const z = Math.max(camera.zoom, 1e-4);
+      const cx = (camera.right + camera.left) * 0.5;
+      const cy = (camera.top + camera.bottom) * 0.5;
+      const hw = ((camera.right - camera.left) * 0.5) / z;
+      const hh = ((camera.top - camera.bottom) * 0.5) / z;
+      mat4OrthoWebGPU(proj, cx - hw, cx + hw, cy - hh, cy + hh, camera.near, camera.far);
+      const asp = Math.abs(hw / Math.max(Math.abs(hh), 1e-4));
+      if (Math.abs(camera.shiftX) > 1e-6 || Math.abs(camera.shiftY) > 1e-6) {
+        proj[12] -= asp >= 1 ? 2 * camera.shiftX : (2 * camera.shiftX) / Math.max(asp, 1e-4);
+        proj[13] -= asp >= 1 ? 2 * camera.shiftY * asp : 2 * camera.shiftY;
+      }
+    } else {
+      mat4PerspectiveWebGPU(proj, (camera.fov * Math.PI) / 180, camera.aspect, camera.near, camera.far);
+      applyCameraLensShift(proj, camera.aspect, camera.shiftX, camera.shiftY);
+    }
     mat4Multiply(vp, proj, view);
     mat4Invert(invVP, vp);
 
@@ -1578,7 +1635,11 @@ export class Raycaster {
     const nearPt = unproject(coords.x, coords.y, 0.0);
     const farPt = unproject(coords.x, coords.y, 1.0);
     const dir = normalize3(farPt[0] - nearPt[0], farPt[1] - nearPt[1], farPt[2] - nearPt[2]);
-    this.ray.origin.set(eye[0], eye[1], eye[2]);
+    if (isOrtho) {
+      this.ray.origin.set(nearPt[0], nearPt[1], nearPt[2]);
+    } else {
+      this.ray.origin.set(eye[0], eye[1], eye[2]);
+    }
     this.ray.direction.set(dir[0], dir[1], dir[2]);
   }
 
@@ -1770,7 +1831,7 @@ export class WebGPURenderer {
    * (auto-batching thousands of individual `new THREE.Mesh` and `InstancedMesh` objects
    * into single indirect draw calls!) and executes one WebGPU GPU-driven frame.
    */
-  render(scene: Scene, camera: PerspectiveCamera): void {
+  render(scene: Scene, camera: PerspectiveCamera | OrthographicCamera): void {
     if (this.disposed) return;
     const eng = this.engine;
     if (!eng) {
@@ -1789,9 +1850,15 @@ export class WebGPURenderer {
       eng.renderer.skyZenith = [bg[0] * 0.72, bg[1] * 0.72, bg[2] * 0.72];
     }
 
-    // 2. Sync camera
+    // 2. Sync camera (perspective or orthographic)
     const fCam = eng.scene.camera;
-    fCam.fov = camera.fov;
+    if (camera instanceof OrthographicCamera) {
+      fCam.projection = 'orthographic';
+      fCam.orthoHalfHeight = Math.max(1e-3, Math.abs(camera.top - camera.bottom) / (2 * Math.max(camera.zoom, 1e-4)));
+    } else {
+      fCam.projection = 'perspective';
+      fCam.fov = camera.fov;
+    }
     fCam.near = camera.near;
     fCam.far = camera.far;
     fCam.shiftX = camera.shiftX;

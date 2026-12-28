@@ -310,6 +310,10 @@ export function importSceneIR(
   // 2. Active Camera
   const activeCam = snapshot.cameras.find((c) => c.active) ?? snapshot.cameras[0] ?? null;
   if (activeCam) {
+    scene.camera.projection = activeCam.projection === 'orthographic' ? 'orthographic' : 'perspective';
+    if (activeCam.orthoHalfHeight && activeCam.orthoHalfHeight > 1e-3) {
+      scene.camera.orthoHalfHeight = activeCam.orthoHalfHeight;
+    }
     scene.camera.fov = activeCam.fovDeg;
     scene.camera.near = activeCam.near;
     scene.camera.far = activeCam.far;
@@ -547,6 +551,12 @@ export function exportSceneIR(
     fovDeg: roundClean(scene.camera.fov),
     near: roundClean(scene.camera.near),
     far: roundClean(scene.camera.far),
+    ...(scene.camera.projection === 'orthographic'
+      ? {
+          projection: 'orthographic' as const,
+          orthoHalfHeight: roundClean(scene.camera.orthoHalfHeight),
+        }
+      : {}),
     ...(Math.abs(scene.camera.shiftX) > 1e-6 ? { shiftX: roundClean(scene.camera.shiftX) } : {}),
     ...(Math.abs(scene.camera.shiftY) > 1e-6 ? { shiftY: roundClean(scene.camera.shiftY) } : {}),
   };

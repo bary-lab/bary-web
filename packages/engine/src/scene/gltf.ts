@@ -71,8 +71,23 @@ export function applyGlbCamera(camera: PerspectiveCamera, glbCam: LoadedGlbCamer
   camera.up[0] = glbCam.up[0];
   camera.up[1] = glbCam.up[1];
   camera.up[2] = glbCam.up[2];
-  if (glbCam.type === 'perspective' && Number.isFinite(glbCam.fovDeg) && glbCam.fovDeg > 1 && glbCam.fovDeg < 179) {
-    camera.fov = glbCam.fovDeg;
+  if (glbCam.type === 'orthographic') {
+    camera.projection = 'orthographic';
+    const halfH =
+      Number.isFinite(glbCam.ymag) && glbCam.ymag > 1e-4
+        ? glbCam.ymag
+        : Number.isFinite(glbCam.xmag) && glbCam.xmag > 1e-4
+          ? glbCam.xmag / Math.max(camera.aspect, 1e-4)
+          : 5.0;
+    camera.orthoHalfHeight = halfH;
+    if (Number.isFinite(glbCam.xmag) && glbCam.xmag > 1e-4 && Number.isFinite(glbCam.ymag) && glbCam.ymag > 1e-4) {
+      camera.aspect = glbCam.xmag / glbCam.ymag;
+    }
+  } else {
+    camera.projection = 'perspective';
+    if (Number.isFinite(glbCam.fovDeg) && glbCam.fovDeg > 1 && glbCam.fovDeg < 179) {
+      camera.fov = glbCam.fovDeg;
+    }
   }
   if (Number.isFinite(glbCam.znear) && glbCam.znear > 1e-4) {
     camera.near = glbCam.znear;

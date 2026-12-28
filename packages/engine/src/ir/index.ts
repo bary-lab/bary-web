@@ -14,6 +14,7 @@ export {
   type IRAnimationInterpolation,
   type IRAnimationPath,
   type IRCamera,
+  type IRCameraProjection,
   type IREnvironment,
   type IRGenerator,
   type IRGeometry,
