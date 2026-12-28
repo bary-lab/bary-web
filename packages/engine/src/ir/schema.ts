@@ -17,6 +17,7 @@ export type IRHdriPreset =
   | 'black_studio'
   | (string & {});
 export type IRLightKind = 'directional' | 'point' | 'spot' | 'rectArea' | 'diskArea';
+export type IRLightUnit = 'legacy' | 'watts' | 'candela' | 'lux';
 export type IRAlphaMode = 'opaque' | 'mask' | 'blend';
 export type IRToneMapping = 'agx-punchy' | 'agx' | 'aces' | 'neutral';
 export type IRGeometryKind =
@@ -105,6 +106,8 @@ export interface IRLight {
   kind: IRLightKind;
   color: ColorRGB;
   intensity: number;
+  /** Physical photometric/radiometric unit matching native `bary` (`'legacy'` when omitted). */
+  unit?: IRLightUnit;
   position?: Vec3Tuple;
   direction?: Vec3Tuple;
   range?: number;
@@ -225,6 +228,8 @@ const VALID_HDRI_PRESETS = new Set<string>([
   'black_studio',
 ]);
 const VALID_LIGHT_KINDS = new Set<string>(['directional', 'point', 'spot', 'rectArea', 'diskArea']);
+const VALID_LIGHT_UNITS = new Set<string>(['legacy', 'watts', 'candela', 'lux']);
+const IR_LUMENS_PER_WATT = 683.0;
 const VALID_ALPHA_MODES = new Set<string>(['opaque', 'mask', 'blend']);
 const VALID_TONE_MAPPINGS = new Set<string>(['agx-punchy', 'agx', 'aces', 'neutral']);
 const VALID_GEOMETRY_KINDS = new Set<string>([
@@ -276,6 +281,41 @@ function checkTuple(
     }
   }
   return ok;
+}
+
+/**
+ * Converts a `BarySceneIR` light's `(intensity, unit, kind, size)` into the exact radiometric
+ * quantity used by both native `bary` (`Light::effective_radiometric_intensity`) and `bary-web`:
+ * - `directional`: irradiance (`W/m²`)
+ * - `point` / `spot`: radiant intensity (`W/sr`)
+ * - `rectArea` / `diskArea`: surface radiance (`W/(sr·m²)`)
+ */
+export function irLightEffectiveRadiometricIntensity(
+  light: Pick<IRLight, 'kind' | 'intensity' | 'unit' | 'size'>,
+): number {
+  const v = isFiniteNumber(light.intensity) ? Math.max(0, light.intensity) : 0;
+  const unit = light.unit ?? 'legacy';
+  if (unit === 'legacy') return v;
+  const area =
+    light.kind === 'rectArea'
+      ? Math.max(0.02, light.size?.[0] ?? 1.5) * Math.max(0.02, light.size?.[1] ?? 1.0)
+      : light.kind === 'diskArea'
+        ? Math.PI * (Math.max(0.02, light.size?.[0] ?? 1.2) * 0.5) ** 2
+        : 1.0;
+  if (unit === 'watts') {
+    if (light.kind === 'directional') return v;
+    if (light.kind === 'rectArea' || light.kind === 'diskArea') return v / (Math.PI * area);
+    return v / (4 * Math.PI);
+  }
+  if (unit === 'candela') {
+    if (light.kind === 'rectArea' || light.kind === 'diskArea') return v / (IR_LUMENS_PER_WATT * area);
+    return v / IR_LUMENS_PER_WATT;
+  }
+  if (unit === 'lux') {
+    if (light.kind === 'rectArea' || light.kind === 'diskArea') return v / (IR_LUMENS_PER_WATT * Math.PI);
+    return v / IR_LUMENS_PER_WATT;
+  }
+  return v;
 }
 
 /**
@@ -671,6 +711,9 @@ export function validateSceneIR(input: unknown): IRParseResult {
       }
       if (!isFiniteNumber(l.intensity) || l.intensity < 0) {
         errors.push({ path: `${base}.intensity`, code: 'INVALID_INTENSITY', message: 'Light intensity must be a finite number >= 0.', severity: 'error' });
+      }
+      if (l.unit !== undefined && (typeof l.unit !== 'string' || !VALID_LIGHT_UNITS.has(l.unit))) {
+        errors.push({ path: `${base}.unit`, code: 'INVALID_LIGHT_UNIT', message: 'Light unit must be legacy|watts|candela|lux.', severity: 'error' });
       }
       if (l.position !== undefined) checkTuple(l.position, 3, `${base}.position`, errors);
       if (l.direction !== undefined) checkTuple(l.direction, 3, `${base}.direction`, errors);

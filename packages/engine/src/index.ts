@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.64';
+export const BARY_VERSION = '2.4.65';
 
 export {
   createEngine,
@@ -254,6 +254,7 @@ export {
   evaluateIRAnimationChannel,
   exportSceneIR,
   importSceneIR,
+  irLightEffectiveRadiometricIntensity,
   parseSceneIR,
   safeParseSceneIR,
   serializeSceneIR,
@@ -277,6 +278,7 @@ export {
   type IRHdriPreset,
   type IRLight,
   type IRLightKind,
+  type IRLightUnit,
   type IRMaterial,
   type IRMeta,
   type IRNode,

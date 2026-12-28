@@ -2,6 +2,18 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.65] - 2026-12-28
+
+### Added — Official 65th-Patch Release: `BarySceneIR v1` Physical Light Units Parity (`v2.4.61 → v2.4.65` Milestone)
+- **`BarySceneIR v1` Physical Photometric/Radiometric Light Units (`packages/engine/src/ir/{schema,bridge,index}.ts`, `verify/{verify3d,autofix}.ts`, `export/htmlExporter.ts`, `ir-fog.test.ts`)**:
+  - Added validated optional `unit?: 'legacy' | 'watts' | 'candela' | 'lux'` (`IRLightUnit`) on `IRLight` and exported `irLightEffectiveRadiometricIntensity()`, matching native `bary` `Light::effective_radiometric_intensity()` 1:1 across all 5 light kinds (`directional`, `point`, `spot`, `rectArea`, `diskArea`).
+  - Converted physical Blender Watts & glTF `KHR_lights_punctual` Candela/Lux intensities into true radiometric values during `importSceneIR()`, preserved original `(unit, intensity)` losslessly on untouched `exportSceneIR({ binding })` round-trips, fixed false `OVEREXPOSED_SCENE` flags in `verifySceneIR()` / unit-preserving proportional scaling in `autoFixSceneIR()`, and honored `light.unit` inside the `< 40 KB` zero-CDN standalone HTML exporter (**0 B WASM growth**).
+- **Cumulative `v2.4.61 → v2.4.65` Official 65th-Patch Release Highlights**:
+  - **`bary/three` `Object3D` World Transforms, `lookAt()`, `Clock`, `lerp`/`slerp` (`v2.4.61`)**: Added parent-compensated world-space helpers, camera `-Z` `getWorldDirection()`, `Clock`, and vector/color/quaternion interpolation.
+  - **`bary/three` `BufferAttribute`, Procedural `BufferGeometry` & `ConeGeometry` (`v2.4.62`)**: Exported `BufferAttribute` typed subclasses, zero-arg custom `BufferGeometry` with `setAttribute`/`setIndex`/area-weighted `computeVertexNormals`/`applyMatrix4` (with cofactor normal matrix & negative-det winding flip), and `ConeGeometry`.
+  - **`verify-3d` Orthographic/Lens-Shift Frustum, Ortho `autoFixSceneIR` & Nishita Sun Audit (`v2.4.63`)**: Fixed false `OUT_OF_FRUSTUM` on CAD orthographic/tilt-shift cameras, fixed orthographic `frameCameraToScene()` resizing `orthoHalfHeight`, and evaluated `computeNishitaSunLight()` inside `verifySceneIR()`.
+  - **Analytical Exponential Height Fog & Nishita Auto-Sun in Zero-CDN Standalone HTML (`v2.4.64`)**: Brought closed-form exponential height fog and Nishita directional sun transmittance into both WebGPU WGSL & Canvas2D fallback paths inside the `< 40 KB` offline HTML exporter.
+
 ## [2.4.64] - 2026-12-28
 
 ### Added — Analytical Exponential Height Fog & Nishita Physical Auto-Sun in Zero-CDN `< 40 KB` Standalone HTML Exporter (`0 B` WASM Growth)

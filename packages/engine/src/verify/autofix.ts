@@ -1,5 +1,11 @@
 import { diffSceneIR, type IRPatchOp } from '../ir/bridge.js';
-import { cloneCanonicalIR, type BarySceneIR, type IRCamera, type IRLight } from '../ir/schema.js';
+import {
+  cloneCanonicalIR,
+  irLightEffectiveRadiometricIntensity,
+  type BarySceneIR,
+  type IRCamera,
+  type IRLight,
+} from '../ir/schema.js';
 import { normalize3, type Vec3Tuple } from '../math/types.js';
 import {
   computeWorldNodeGeometries,
@@ -311,7 +317,10 @@ export function autoFixSceneIR(ir: BarySceneIR, options: AutoFixOptions = {}): A
     if (hasOverexposed) {
       draft.environment.exposure = Math.min(draft.environment.exposure, 1.0);
       for (const l of draft.lights) {
-        if (l.intensity > 8) l.intensity = 3.0;
+        const eff = irLightEffectiveRadiometricIntensity(l);
+        if (eff > 8) {
+          l.intensity = l.unit && l.unit !== 'legacy' ? roundNum(l.intensity * (3.0 / eff)) : 3.0;
+        }
       }
       changed = true;
     }

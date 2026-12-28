@@ -1,5 +1,5 @@
 import type { IRPatchOp } from '../ir/bridge.js';
-import type { BarySceneIR, IRCamera, IRNode } from '../ir/schema.js';
+import { irLightEffectiveRadiometricIntensity, type BarySceneIR, type IRCamera, type IRNode } from '../ir/schema.js';
 import {
   applyCameraLensShift,
   dot3,
@@ -672,12 +672,13 @@ export function verifySceneIR(ir: BarySceneIR, options: VerifyOptions = {}): Ver
       });
       continue;
     }
-    if (l.intensity > 0) {
+    const effIntensity = irLightEffectiveRadiometricIntensity(l);
+    if (effIntensity > 0) {
       const luma = 0.2126 * l.color[0] + 0.7152 * l.color[1] + 0.0722 * l.color[2];
       if (luma > 0) {
         activeLightsCount++;
         const weight = l.kind === 'directional' ? 1.0 : 0.35;
-        activeLightContribution += l.intensity * luma * weight;
+        activeLightContribution += effIntensity * luma * weight;
       }
     }
   }

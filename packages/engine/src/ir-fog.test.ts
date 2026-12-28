@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { BARY_SCENE_IR_SCHEMA, BARY_SCENE_IR_VERSION, validateSceneIR, type BarySceneIR } from './ir/schema.js';
+import {
+  BARY_SCENE_IR_SCHEMA,
+  BARY_SCENE_IR_VERSION,
+  irLightEffectiveRadiometricIntensity,
+  validateSceneIR,
+  type BarySceneIR,
+} from './ir/schema.js';
 import { exportSceneIR, importSceneIR, type IRSceneLike } from './ir/bridge.js';
+import { exportSceneToHTML } from './export/htmlExporter.js';
+import { autoFixSceneIR } from './verify/autofix.js';
+import { verifySceneIR } from './verify/verify3d.js';
 import { PerspectiveCamera } from './scene/camera.js';
 import { EntityHandle } from './scene/entity.js';
 import { computeNishitaSunLight, LightRig } from './scene/lights.js';
@@ -379,6 +388,163 @@ describe('BarySceneIR v1 atmospheric fog interop (v2.4.45)', () => {
     expect(renderer.dofEnabled).toBe(false);
     const exportedPinhole = exportSceneIR(sceneLike);
     expect(exportedPinhole.cameras[0].dofFStop).toBeUndefined();
+
+    world.dispose();
+  });
+
+  it('validates, converts, round-trips, verifies, and exports BarySceneIR v1 physical light units (v2.4.65)', async () => {
+    // 1. Exact 1:1 radiometric parity with native bary Light::effective_radiometric_intensity()
+    expect(irLightEffectiveRadiometricIntensity({ kind: 'point', intensity: 100, unit: 'watts' })).toBeCloseTo(
+      100 / (4 * Math.PI),
+      5,
+    );
+    expect(irLightEffectiveRadiometricIntensity({ kind: 'directional', intensity: 3415, unit: 'lux' })).toBeCloseTo(
+      5.0,
+      5,
+    );
+    expect(irLightEffectiveRadiometricIntensity({ kind: 'point', intensity: 5435.141, unit: 'candela' })).toBeCloseTo(
+      100 / (4 * Math.PI),
+      4,
+    );
+    expect(
+      irLightEffectiveRadiometricIntensity({
+        kind: 'rectArea',
+        intensity: 500,
+        unit: 'watts',
+        size: [0.5, 0.5],
+      }),
+    ).toBeCloseTo(500 / (Math.PI * 0.25), 4);
+    expect(
+      irLightEffectiveRadiometricIntensity({
+        kind: 'diskArea',
+        intensity: 683 * Math.PI,
+        unit: 'lux',
+        size: [1.0, 1.0],
+      }),
+    ).toBeCloseTo(1.0, 5);
+    expect(irLightEffectiveRadiometricIntensity({ kind: 'spot', intensity: 42.5, unit: 'legacy' })).toBeCloseTo(
+      42.5,
+      6,
+    );
+
+    const physIr: BarySceneIR = {
+      ...makeBaseIR({ ambientIntensity: 0.3, exposure: 1.0 }),
+      lights: [
+        {
+          id: 'sun_lux',
+          name: 'GltfSun',
+          kind: 'directional',
+          color: [1, 0.98, 0.95],
+          intensity: 2049,
+          unit: 'lux',
+          direction: [-0.4, -0.8, -0.4],
+          castShadow: true,
+        },
+        {
+          id: 'lamp_cd',
+          name: 'GltfLamp',
+          kind: 'point',
+          color: [1, 0.92, 0.85],
+          intensity: 800,
+          unit: 'candela',
+          position: [2, 3, 2],
+          range: 25,
+        },
+        {
+          id: 'softbox_w',
+          name: 'StudioSoftbox',
+          kind: 'rectArea',
+          color: [1, 1, 1],
+          intensity: 150,
+          unit: 'watts',
+          position: [-2, 3, 2],
+          direction: [0.4, -0.6, -0.4],
+          size: [2.0, 1.5],
+          range: 30,
+        },
+      ],
+      materials: [
+        {
+          id: 'mat_box',
+          name: 'BoxMat',
+          baseColor: [0.7, 0.72, 0.76, 1],
+          metallic: 0.1,
+          roughness: 0.45,
+        },
+      ],
+      nodes: [
+        {
+          id: 'node_box',
+          name: 'Subject',
+          parentId: null,
+          position: [0, 0.5, 0],
+          rotationQuat: [0, 0, 0, 1],
+          scale: [1, 1, 1],
+          visible: true,
+          materialId: 'mat_box',
+          geometry: { kind: 'box', params: { width: 1, height: 1, depth: 1 } },
+        },
+      ],
+    };
+
+    // 2. Schema validation accepts valid units and rejects invalid units
+    expect(validateSceneIR(physIr).ok).toBe(true);
+    const badUnitIr = structuredClone(physIr);
+    (badUnitIr.lights[0] as unknown as { unit: string }).unit = 'lumens';
+    expect(validateSceneIR(badUnitIr).errors.some((e) => e.code === 'INVALID_LIGHT_UNIT')).toBe(true);
+
+    // 3. verifySceneIR evaluates radiometric intensity — realistic glTF/Blender lights pass at 100/100
+    const verifyReport = verifySceneIR(physIr);
+    expect(verifyReport.passed).toBe(true);
+    expect(verifyReport.score).toBe(100);
+    expect(verifyReport.issues.some((i) => i.code === 'OVEREXPOSED_SCENE')).toBe(false);
+
+    // Genuinely overexposed physical-unit scene is detected and proportionally auto-fixed preserving unit
+    const hotIr = structuredClone(physIr);
+    hotIr.lights[0].intensity = 100_000; // ~146.4 W/m^2
+    expect(verifySceneIR(hotIr).issues.some((i) => i.code === 'OVEREXPOSED_SCENE')).toBe(true);
+    const fixed = autoFixSceneIR(hotIr);
+    expect(fixed.after.passed).toBe(true);
+    expect(fixed.ir.lights[0].unit).toBe('lux');
+    expect(irLightEffectiveRadiometricIntensity(fixed.ir.lights[0])).toBeCloseTo(3.0, 2);
+
+    // 4. importSceneIR converts to radiometric LightRig values; exportSceneIR preserves unit losslessly
+    const mod = await loadBaryWasm();
+    const world = new WasmWorld(mod, 32);
+    const lights = new LightRig();
+    const sceneLike: IRSceneLike = {
+      world,
+      camera: new PerspectiveCamera(),
+      materials: new MaterialTable(),
+      lights,
+      registerMaterial: () => 0,
+      spawn: () => new EntityHandle(world, world.spawn(0, 0, 1)),
+      spawnGroup: () => new EntityHandle(world, world.spawn(0xffff_ffff, 0, 0)),
+    };
+    const binding = importSceneIR(physIr, sceneLike);
+    expect(lights.directional.intensity).toBeCloseTo(3.0, 4);
+    expect(lights.pointLights[0].intensity).toBeCloseTo(800 / 683, 4);
+    expect(lights.pointLights[1].intensity).toBeCloseTo(150 / (Math.PI * 3.0), 4);
+
+    const exportedUntouched = exportSceneIR(sceneLike, { binding });
+    expect(exportedUntouched.lights[0].unit).toBe('lux');
+    expect(exportedUntouched.lights[0].intensity).toBe(2049);
+    expect(exportedUntouched.lights[1].unit).toBe('candela');
+    expect(exportedUntouched.lights[1].intensity).toBe(800);
+    expect(exportedUntouched.lights[2].unit).toBe('watts');
+    expect(exportedUntouched.lights[2].intensity).toBe(150);
+
+    // Mutating live radiometric intensity drops stale physical unit cleanly
+    lights.directional.intensity = 4.25;
+    const exportedMutated = exportSceneIR(sceneLike, { binding });
+    expect(exportedMutated.lights[0].unit).toBeUndefined();
+    expect(exportedMutated.lights[0].intensity).toBeCloseTo(4.25, 4);
+
+    // 5. Standalone HTML exporter converts physical units and stays < 40 KB
+    const htmlRes = exportSceneToHTML(physIr);
+    expect(htmlRes.verifyReport.passed).toBe(true);
+    expect(htmlRes.html).toContain('const lRad=');
+    expect(htmlRes.rawBytes).toBeLessThan(40_000);
 
     world.dispose();
   });

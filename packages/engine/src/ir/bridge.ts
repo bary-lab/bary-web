@@ -18,6 +18,7 @@ import {
   BARY_SCENE_IR_VERSION,
   cloneCanonicalIR,
   computeGeometryLocalBounds,
+  irLightEffectiveRadiometricIntensity,
   type BarySceneIR,
   type IRAlphaMode,
   type IRAnimationChannel,
@@ -421,12 +422,13 @@ export function importSceneIR(
   });
   let primaryDirectionalSet = false;
   for (const light of snapshot.lights) {
+    const radIntensity = irLightEffectiveRadiometricIntensity(light);
     if (light.kind === 'directional' && !primaryDirectionalSet) {
       primaryDirectionalSet = true;
       scene.lights.setDirectionalLight({
         direction: light.direction ? ([...light.direction] as Vec3Tuple) : [-0.4, -0.8, -0.4],
         color: [...light.color] as ColorRGB,
-        intensity: light.intensity,
+        intensity: radIntensity,
         castShadow: light.castShadow ?? true,
       });
     } else if (light.kind === 'spot') {
@@ -436,7 +438,7 @@ export function importSceneIR(
         position: light.position ? ([...light.position] as Vec3Tuple) : [0, 5, 0],
         direction: light.direction ? ([...light.direction] as Vec3Tuple) : [0, -1, 0],
         color: [...light.color] as ColorRGB,
-        intensity: light.intensity,
+        intensity: radIntensity,
         range: light.range ?? 30,
         innerConeAngle: (innerDeg * Math.PI) / 180,
         outerConeAngle: (outerDeg * Math.PI) / 180,
@@ -448,7 +450,7 @@ export function importSceneIR(
         position: light.position ? ([...light.position] as Vec3Tuple) : [0, 5, 0],
         direction: light.direction ? ([...light.direction] as Vec3Tuple) : [0, -1, 0],
         color: [...light.color] as ColorRGB,
-        intensity: light.intensity,
+        intensity: radIntensity,
         width: sz[0],
         height: sz[1],
         range: light.range ?? 60,
@@ -461,7 +463,7 @@ export function importSceneIR(
         position: light.position ? ([...light.position] as Vec3Tuple) : [0, 5, 0],
         direction: light.direction ? ([...light.direction] as Vec3Tuple) : [0, -1, 0],
         color: [...light.color] as ColorRGB,
-        intensity: light.intensity,
+        intensity: radIntensity,
         diameter: sz[0],
         range: light.range ?? 60,
         spreadDeg: light.spreadDeg ?? 180,
@@ -470,7 +472,7 @@ export function importSceneIR(
       scene.lights.addPointLight({
         position: light.position ? ([...light.position] as Vec3Tuple) : [0, 5, 0],
         color: [...light.color] as ColorRGB,
-        intensity: light.intensity,
+        intensity: radIntensity,
         range: light.range ?? 30,
       });
     }
@@ -806,25 +808,41 @@ export function exportSceneIR(
             exportedDir = [...light.direction] as Vec3Tuple;
           }
         }
+        const origRad = irLightEffectiveRadiometricIntensity(light);
+        const liveRad = scene.lights.directional.intensity;
+        const preserveUnit =
+          light.unit !== undefined &&
+          light.unit !== 'legacy' &&
+          Math.abs(liveRad - origRad) <= Math.max(1e-4, origRad * 1e-4);
+        const { unit: _oldUnit, ...lightRest } = light;
         return {
-          ...light,
+          ...lightRest,
+          ...(preserveUnit ? { unit: light.unit } : {}),
           color: [
             roundClean(scene.lights.directional.color[0]),
             roundClean(scene.lights.directional.color[1]),
             roundClean(scene.lights.directional.color[2]),
           ],
-          intensity: roundClean(scene.lights.directional.intensity),
+          intensity: preserveUnit ? light.intensity : roundClean(liveRad),
           direction: exportedDir,
           castShadow: scene.lights.directional.castShadow,
         };
       }
       const pl = scene.lights.pointLights[ptIdx++];
       if (pl) {
+        const origRad = irLightEffectiveRadiometricIntensity(light);
+        const liveRad = pl.intensity;
+        const preserveUnit =
+          light.unit !== undefined &&
+          light.unit !== 'legacy' &&
+          Math.abs(liveRad - origRad) <= Math.max(1e-4, origRad * 1e-4);
+        const { unit: _oldUnit, ...lightRest } = light;
         return {
-          ...light,
+          ...lightRest,
+          ...(preserveUnit ? { unit: light.unit } : {}),
           position: [roundClean(pl.position[0]), roundClean(pl.position[1]), roundClean(pl.position[2])],
           color: [roundClean(pl.color[0]), roundClean(pl.color[1]), roundClean(pl.color[2])],
-          intensity: roundClean(pl.intensity),
+          intensity: preserveUnit ? light.intensity : roundClean(liveRad),
           range: roundClean(pl.range),
           ...(pl.kind === 'spot' && pl.castShadow !== undefined ? { castShadow: pl.castShadow } : {}),
         };
