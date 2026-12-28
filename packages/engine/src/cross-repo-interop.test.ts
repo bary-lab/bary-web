@@ -152,6 +152,9 @@ function buildBaryStudioCanonicalPayload(): string {
           emissiveStrength: 1.8,
           ior: 1.52,
           transmission: 0.92,
+          thicknessFactor: 1.25,
+          attenuationDistance: 0.65,
+          attenuationColor: [0.18, 0.88, 0.48],
           alphaMode: 'blend',
           alphaCutoff: 0.5,
           doubleSided: true,
@@ -335,6 +338,9 @@ describe('Cross-Repo bary-studio <-> bary (bary.scene.v1) Contract Parity', () =
     const exportedGlass = exported.materials.find((m) => m.id === 'mat_2')!;
     expect(exportedGlass.ior).toBeCloseTo(1.52, 5);
     expect(exportedGlass.transmission).toBeCloseTo(0.92, 5);
+    expect(exportedGlass.thicknessFactor).toBeCloseTo(1.25, 5);
+    expect(exportedGlass.attenuationDistance).toBeCloseTo(0.65, 5);
+    expect(exportedGlass.attenuationColor).toEqual([0.18, 0.88, 0.48]);
     expect(exportedGlass.emissiveStrength).toBeCloseTo(1.8, 5);
     expect(exportedGlass.alphaMode).toBe('blend');
     expect(exportedGlass.doubleSided).toBe(true);
@@ -352,6 +358,7 @@ describe('Cross-Repo bary-studio <-> bary (bary.scene.v1) Contract Parity', () =
     expect(htmlRes.gzipBytes).toBeLessThan(15_000);
     expect(htmlRes.html).toContain('bary-studio');
     expect(htmlRes.html).toContain('VERIFY PASS');
+    expect(htmlRes.html).toContain('volAtt = exp(log(ac)');
     expect(htmlRes.html).not.toMatch(/<(?:script|link)[^>]+(?:src|href)\s*=\s*["']https?:\/\//i);
 
     world.dispose();
@@ -444,6 +451,12 @@ describe('Cross-Repo bary-studio <-> bary (bary.scene.v1) Contract Parity', () =
     expect(exportedVelvet?.iridescenceThickness).toBeCloseTo(480, 2);
     expect(exportedVelvet?.anisotropy).toBeCloseTo(0.72, 4);
     expect(exportedVelvet?.anisotropyRotation).toBeCloseTo(0.65, 4);
+
+    // Confirm KHR_materials_volume round-trips cleanly in raw (unbound) export as well
+    const rawGlass = rawExport.materials.find((m) => (m.transmission ?? 0) > 0.5);
+    expect(rawGlass?.thicknessFactor).toBeCloseTo(1.25, 4);
+    expect(rawGlass?.attenuationDistance).toBeCloseTo(0.65, 4);
+    expect(rawGlass?.attenuationColor?.[1]).toBeCloseTo(0.88, 4);
 
     world.dispose();
   });

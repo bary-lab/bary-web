@@ -2,6 +2,20 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.20] - 2026-12-28
+
+### Added — Official 20th-Patch Release: Full 10/10 Khronos PBR `BarySceneIR v1` + Standalone HTML Beer-Lambert Parity (`v2.4.16 → v2.4.20` Milestone)
+- **`BarySceneIR v1` `KHR_materials_volume` Schema & Lossless Bridge (`packages/engine/src/ir/{schema,bridge}.ts`)**:
+  - Added `thicknessFactor`, `attenuationDistance`, and `attenuationColor` to `IRMaterial` with strict finite/range validation and full bidirectional `importSceneIR` / `exportSceneIR` (both bound and raw modes) — completing **10/10 core Khronos PBR extensions** losslessly across BOTH `.glb` AND `.bary.json` (1:1 cross-repo parity with `bary v2.5.20`).
+- **Standalone Zero-CDN HTML Viewer Beer-Lambert Colored Glass (`packages/engine/src/export/htmlExporter.ts`)**:
+  - Added volumetric Beer-Lambert absorption (`exp(log(attenuationColor) * min(opticalDepth / max(ndv, 0.35), 24.0))`) to both the single-file WebGPU Cook-Torrance GGX + AgX Punchy shader (`@location(7) vol: vec4f`) and the Canvas3D fallback — **0 B WASM growth** (`81.51 KB` gzip) and `< 40 KB` raw standalone HTML.
+- **Cumulative `v2.4.16 → v2.4.20` Release Highlights**:
+  - **Standalone HTML Cinema Upgrade (`v2.4.16`)**: Cook-Torrance GGX + Multi-Scatter GGX + Blender 5.3.1 25-Stop AgX Punchy + 8 local Point/Spot lights + KHR PBR in `< 40 KB` zero-CDN single-file HTML.
+  - **Standard glTF 2.0 `cameras` Interop (`v2.4.17`)**: Rust WASM `perspective`/`orthographic` camera parser + `applyGlbCamera` / `InstantiateGLBOptions.applyCamera` for 1:1 shot framing with Blender & headless `bary`.
+  - **`KHR_materials_volume` Beer-Lambert Glass (`v2.4.18`)**: Rust WASM parser, 160 B `MaterialTable`, all 3 WebGPU PBR shaders, and `bary/three` `MeshPhysicalMaterial` volume parity (**10/10 core Khronos PBR extensions**).
+  - **Tangent-Plane 12-Tap Horizon SSAO + 3×3 Joint Bilateral Depth Filter (`v2.4.19`)**: Eliminates sloped-surface self-occlusion striping and foreground/background silhouette halo bleeding (`rgba16float` depth-packed SSAO).
+  - **Full 10/10 Khronos `BarySceneIR v1` & HTML Beer-Lambert Parity (`v2.4.20`)**: Lossless `.bary.json`, `.glb`, and zero-CDN `.html` volumetric glass parity in **`81.51 KB` gzip WASM** (`<= 85 KB` budget)!
+
 ## [2.4.19] - 2026-12-28
 
 ### Upgraded — Tangent-Plane 12-Tap Horizon SSAO & 3×3 Joint Bilateral Depth-Aware Filter (Zero Halo Bleeding)

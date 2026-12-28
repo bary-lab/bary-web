@@ -261,6 +261,9 @@ function materialToDescriptor(mat: IRMaterial): PBRMaterialDescriptor {
     anisotropy: mat.anisotropy,
     anisotropyRotation: mat.anisotropyRotation,
     transmission: mat.transmission,
+    thicknessFactor: mat.thicknessFactor,
+    attenuationDistance: mat.attenuationDistance,
+    attenuationColor: mat.attenuationColor ? ([...mat.attenuationColor] as ColorRGB) : undefined,
     alphaMode: alphaModeToNumber(mat.alphaMode),
     alphaCutoff: mat.alphaCutoff ?? 0.5,
     doubleSided: mat.doubleSided ?? false,
@@ -644,6 +647,10 @@ export function exportSceneIR(
       const hasSpecCol = spc[0] < 0.999 || spc[1] < 0.999 || spc[2] < 0.999;
       const irid = roundClean(scene.materials.iridescenceOf(numericId));
       const aniso = roundClean(scene.materials.anisotropyOf(numericId));
+      const thick = roundClean(scene.materials.thicknessOf(numericId));
+      const attDist = scene.materials.attenuationDistanceOf(numericId);
+      const attCol = scene.materials.attenuationColorOf(numericId);
+      const hasAttCol = attCol[0] < 0.999 || attCol[1] < 0.999 || attCol[2] < 0.999;
       return {
         ...orig,
         baseColor: [
@@ -685,6 +692,9 @@ export function exportSceneIR(
               anisotropyRotation: roundClean(scene.materials.anisotropyRotationOf(numericId)),
             }
           : {}),
+        ...(thick > 0 ? { thicknessFactor: thick } : {}),
+        ...(Number.isFinite(attDist) && attDist > 0 ? { attenuationDistance: roundClean(attDist) } : {}),
+        ...(hasAttCol ? { attenuationColor: [roundClean(attCol[0]), roundClean(attCol[1]), roundClean(attCol[2])] as ColorRGB } : {}),
         alphaCutoff: roundClean(matData[o + 12]),
         alphaMode: numberToAlphaMode(scene.materials.alphaModeOf(numericId)),
         doubleSided: scene.materials.isDoubleSided(numericId),
@@ -702,6 +712,10 @@ export function exportSceneIR(
       const hasSpecCol = spc[0] < 0.999 || spc[1] < 0.999 || spc[2] < 0.999;
       const irid = roundClean(scene.materials.iridescenceOf(i));
       const aniso = roundClean(scene.materials.anisotropyOf(i));
+      const thick = roundClean(scene.materials.thicknessOf(i));
+      const attDist = scene.materials.attenuationDistanceOf(i);
+      const attCol = scene.materials.attenuationColorOf(i);
+      const hasAttCol = attCol[0] < 0.999 || attCol[1] < 0.999 || attCol[2] < 0.999;
       materials.push({
         id: `mat_${i}`,
         name: i === 0 ? 'DefaultMaterial' : `Material_${i}`,
@@ -740,6 +754,9 @@ export function exportSceneIR(
               anisotropyRotation: roundClean(scene.materials.anisotropyRotationOf(i)),
             }
           : {}),
+        ...(thick > 0 ? { thicknessFactor: thick } : {}),
+        ...(Number.isFinite(attDist) && attDist > 0 ? { attenuationDistance: roundClean(attDist) } : {}),
+        ...(hasAttCol ? { attenuationColor: [roundClean(attCol[0]), roundClean(attCol[1]), roundClean(attCol[2])] as ColorRGB } : {}),
         alphaMode: numberToAlphaMode(scene.materials.alphaModeOf(i)),
         alphaCutoff: roundClean(matData[o + 12]),
         doubleSided: scene.materials.isDoubleSided(i),

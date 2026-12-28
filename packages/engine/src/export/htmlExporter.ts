@@ -370,8 +370,8 @@ const VIEWER_SCRIPT = `
     const format = navigator.gpu.getPreferredCanvasFormat();
     ctx.configure({ device, format, alphaMode: 'opaque' });
 
-    // Interleaved vertex format (26 floats = 104 B):
-    // pos3, norm3, col4, em3+specF1, mr(met,rough,ior,trans), cc(coat,coatR,cutoff,flags), sh(sheenRGB,sheenR)
+    // Interleaved vertex format (30 floats = 120 B):
+    // pos3, norm3, col4, em3+specF1, mr(met,rough,ior,trans), cc(coat,coatR,cutoff,flags), sh(sheenRGB,sheenR), vol(attRGB,optDepth)
     const opVerts = [], trVerts = [];
     for (const d of drawables) {
       const m = d.mat;
@@ -390,6 +390,10 @@ const VIEWER_SCRIPT = `
       const shAmt = m.sheen ?? 0;
       const shC = m.sheenColor || (shAmt > 0 ? [shAmt, shAmt, shAmt] : [0, 0, 0]);
       const shR = Math.max(0.08, m.sheenRoughness ?? 0.5);
+      const ac = m.attenuationColor || [1, 1, 1];
+      const th = m.thicknessFactor ?? 0;
+      const ad = m.attenuationDistance ?? 0;
+      const optD = th > 0 && ad > 0 ? th / ad : 0;
       const isBlend = m.alphaMode === 'blend' || tr > 0.01 || bc[3] < 0.999;
       const dst = isBlend ? trVerts : opVerts;
       for (const vi of d.idx) {
@@ -397,15 +401,16 @@ const VIEWER_SCRIPT = `
         dst.push(
           p[0],p[1],p[2], n[0],n[1],n[2], bc[0],bc[1],bc[2],bc[3],
           em[0]*es,em[1]*es,em[2]*es,specF,
-          met,rgh,ior,tr, cc,ccR,cutoff,flags, shC[0],shC[1],shC[2],shR
+          met,rgh,ior,tr, cc,ccR,cutoff,flags, shC[0],shC[1],shC[2],shR,
+          ac[0],ac[1],ac[2],optD
         );
       }
     }
     const mkBuf = (arr) => {
       const f = new Float32Array(arr);
-      const b = device.createBuffer({ size: Math.max(104, f.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+      const b = device.createBuffer({ size: Math.max(120, f.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
       if (f.byteLength > 0) device.queue.writeBuffer(b, 0, f);
-      return { buf: b, count: arr.length / 26 };
+      return { buf: b, count: arr.length / 30 };
     };
     const opMesh = mkBuf(opVerts), trMesh = mkBuf(trVerts);
     const uBuf = device.createBuffer({ size: 528, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -417,13 +422,13 @@ const VIEWER_SCRIPT = `
       struct VSOut {
         @builtin(position) pos: vec4f, @location(0) wp: vec3f, @location(1) wn: vec3f,
         @location(2) col: vec4f, @location(3) ems: vec4f, @location(4) mr: vec4f,
-        @location(5) cc: vec4f, @location(6) sh: vec4f
+        @location(5) cc: vec4f, @location(6) sh: vec4f, @location(7) vol: vec4f
       };
       @vertex fn vs(
         @location(0) p: vec3f, @location(1) n: vec3f, @location(2) c: vec4f, @location(3) e: vec4f,
-        @location(4) mr: vec4f, @location(5) cc: vec4f, @location(6) sh: vec4f
+        @location(4) mr: vec4f, @location(5) cc: vec4f, @location(6) sh: vec4f, @location(7) vol: vec4f
       ) -> VSOut {
-        var o: VSOut; o.pos = u.vp * vec4f(p, 1.0); o.wp = p; o.wn = n; o.col = c; o.ems = e; o.mr = mr; o.cc = cc; o.sh = sh; return o;
+        var o: VSOut; o.pos = u.vp * vec4f(p, 1.0); o.wp = p; o.wn = n; o.col = c; o.ems = e; o.mr = mr; o.cc = cc; o.sh = sh; o.vol = vol; return o;
       }
       fn agxCurve(x: f32) -> f32 {
         var t = array<f32, 23>(0.0,0.00814,0.01773,0.02914,0.04354,0.0609,0.07903,0.10555,0.13984,0.18287,0.23837,0.31058,0.40412,0.51161,0.61686,0.70833,0.78577,0.84625,0.89479,0.9362,0.96856,0.9979,1.0);
@@ -548,7 +553,12 @@ const VIEWER_SCRIPT = `
           let refr = refract(-V, N, eta);
           let tDir = select(R, normalize(refr), dot(refr, refr) > 1e-4);
           let fGl = dF0 + (1.0 - dF0) * omn5;
-          ibl += envDome(tDir, r * 0.7) * i.col.rgb * tr * (1.0 - fGl) * (0.55 + u.env.x);
+          var volAtt = vec3f(1.0);
+          if (i.vol.w > 1e-4) {
+            let ac = clamp(i.vol.rgb, vec3f(1e-4), vec3f(1.0));
+            volAtt = exp(log(ac) * min(i.vol.w / max(ndv, 0.35), 24.0));
+          }
+          ibl += envDome(tDir, r * 0.7) * i.col.rgb * volAtt * tr * (1.0 - fGl) * (0.55 + u.env.x);
           outA = clamp(fGl + (1.0 - tr) * (1.0 - fGl), 0.14, 1.0);
         }
         col += ibl + i.ems.xyz;
@@ -556,7 +566,7 @@ const VIEWER_SCRIPT = `
       }
     \` });
 
-    const vLayout = [{ arrayStride: 104, attributes: [
+    const vLayout = [{ arrayStride: 120, attributes: [
       { shaderLocation:0, offset:0, format:'float32x3' },
       { shaderLocation:1, offset:12, format:'float32x3' },
       { shaderLocation:2, offset:24, format:'float32x4' },
@@ -564,6 +574,7 @@ const VIEWER_SCRIPT = `
       { shaderLocation:4, offset:56, format:'float32x4' },
       { shaderLocation:5, offset:72, format:'float32x4' },
       { shaderLocation:6, offset:88, format:'float32x4' },
+      { shaderLocation:7, offset:104, format:'float32x4' },
     ]}];
     const opPipe = device.createRenderPipeline({
       layout: 'auto',
@@ -704,6 +715,12 @@ const VIEWER_SCRIPT = `
             r = bc[0]*lr + em[0]*es; g = bc[1]*lg + em[1]*es; b = bc[2]*lb + em[2]*es;
           }
           const alpha = m.transmission > 0.01 ? Math.max(0.22, 1 - m.transmission * 0.72) : bc[3];
+          if (m.transmission > 0.01 && m.thicknessFactor > 0 && m.attenuationDistance > 0 && m.attenuationColor) {
+            const od = Math.min(m.thicknessFactor / m.attenuationDistance, 24);
+            r *= Math.exp(Math.log(Math.max(1e-4, m.attenuationColor[0])) * od);
+            g *= Math.exp(Math.log(Math.max(1e-4, m.attenuationColor[1])) * od);
+            b *= Math.exp(Math.log(Math.max(1e-4, m.attenuationColor[2])) * od);
+          }
           const col = alpha < 0.99
             ? 'rgba(' + tone(r) + ',' + tone(g) + ',' + tone(b) + ',' + alpha.toFixed(2) + ')'
             : 'rgb(' + tone(r) + ',' + tone(g) + ',' + tone(b) + ')';

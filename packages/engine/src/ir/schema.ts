@@ -93,6 +93,9 @@ export interface IRMaterial {
   iridescence?: number;
   iridescenceIor?: number;
   iridescenceThickness?: number;
+  thicknessFactor?: number;
+  attenuationDistance?: number;
+  attenuationColor?: ColorRGB;
   alphaMode?: IRAlphaMode;
   alphaCutoff?: number;
   doubleSided?: boolean;
@@ -583,6 +586,13 @@ export function validateSceneIR(input: unknown): IRParseResult {
       if (mat.transmission !== undefined && (!isFiniteNumber(mat.transmission) || mat.transmission < 0 || mat.transmission > 1)) {
         errors.push({ path: `${base}.transmission`, code: 'INVALID_TRANSMISSION', message: 'Material transmission must be in [0, 1].', severity: 'error' });
       }
+      if (mat.thicknessFactor !== undefined && (!isFiniteNumber(mat.thicknessFactor) || mat.thicknessFactor < 0)) {
+        errors.push({ path: `${base}.thicknessFactor`, code: 'INVALID_THICKNESS_FACTOR', message: 'Material thicknessFactor must be >= 0.', severity: 'error' });
+      }
+      if (mat.attenuationDistance !== undefined && (!isFiniteNumber(mat.attenuationDistance) || mat.attenuationDistance <= 0)) {
+        errors.push({ path: `${base}.attenuationDistance`, code: 'INVALID_ATTENUATION_DISTANCE', message: 'Material attenuationDistance must be > 0.', severity: 'error' });
+      }
+      if (mat.attenuationColor !== undefined) checkTuple(mat.attenuationColor, 3, `${base}.attenuationColor`, errors);
       if (mat.alphaMode !== undefined && (typeof mat.alphaMode !== 'string' || !VALID_ALPHA_MODES.has(mat.alphaMode))) {
         errors.push({ path: `${base}.alphaMode`, code: 'INVALID_ALPHA_MODE', message: 'alphaMode must be opaque|mask|blend.', severity: 'error' });
       }
