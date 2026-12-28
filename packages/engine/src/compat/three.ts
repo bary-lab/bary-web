@@ -2238,10 +2238,21 @@ export class OrthographicCamera extends Object3D {
   updateProjectionMatrix(): void {}
 }
 
+export interface RaycasterFace {
+  a: number;
+  b: number;
+  c: number;
+  normal: Vector3;
+  materialIndex: number;
+}
+
 export interface RaycasterIntersection {
   distance: number;
   point: Vector3;
   object: Object3D;
+  face?: RaycasterFace;
+  faceIndex?: number;
+  uv?: Vector2;
   instanceId?: number;
 }
 
@@ -2276,9 +2287,10 @@ function resolveCameraWorldPose(
 }
 
 /**
- * Exact Ray-vs-OBB (transformed local-space AABB slab) raycaster compatible with `THREE.Raycaster`.
- * Works both headless (Node/Vitest) and alongside live `BaryEngine` WebGPU scenes, supporting
- * nested hierarchies, non-uniform & negative scales, and `InstancedMesh` (`instanceId`).
+ * Exact triangle-accurate Möller–Trumbore raycaster (with OBB quick-reject) compatible with
+ * `THREE.Raycaster`. Works both headless (Node/Vitest) and alongside live `BaryEngine` WebGPU
+ * scenes, supporting nested hierarchies, non-uniform & negative scales, `FrontSide`/`BackSide`/
+ * `DoubleSide` culling, `face`/`faceIndex`/`uv`, and `InstancedMesh` (`instanceId`).
  */
 export class Raycaster {
   readonly ray = {
@@ -2385,21 +2397,38 @@ export class Raycaster {
       if (!localBox.isEmpty()) {
         const instMat = new Matrix4();
         const worldInst = new Matrix4();
+        const side = node.material?.side ?? FrontSide;
         for (let i = 0; i < node.count; i++) {
           node.getMatrixAt(i, instMat);
           worldInst.multiplyMatrices(node.matrixWorld, instMat);
-          const hit = this._testRayAgainstOBB(localBox, worldInst);
+          const hit = this._intersectMeshGeometry(node.geometry, localBox, worldInst, side);
           if (hit) {
-            out.push({ distance: hit.distance, point: hit.point, object: node, instanceId: i });
+            out.push({
+              distance: hit.distance,
+              point: hit.point,
+              object: node,
+              face: hit.face,
+              faceIndex: hit.faceIndex,
+              uv: hit.uv,
+              instanceId: i,
+            });
           }
         }
       }
     } else if (node instanceof Mesh) {
       const localBox = node.geometry.computeBoundingBox();
       if (!localBox.isEmpty()) {
-        const hit = this._testRayAgainstOBB(localBox, node.matrixWorld);
+        const side = node.material?.side ?? FrontSide;
+        const hit = this._intersectMeshGeometry(node.geometry, localBox, node.matrixWorld, side);
         if (hit) {
-          out.push({ distance: hit.distance, point: hit.point, object: node });
+          out.push({
+            distance: hit.distance,
+            point: hit.point,
+            object: node,
+            face: hit.face,
+            faceIndex: hit.faceIndex,
+            uv: hit.uv,
+          });
         }
       }
     }
@@ -2411,10 +2440,12 @@ export class Raycaster {
     }
   }
 
-  private _testRayAgainstOBB(
+  private _intersectMeshGeometry(
+    geometry: BufferGeometry,
     localBox: Box3,
     worldMatrix: Matrix4,
-  ): { distance: number; point: Vector3 } | null {
+    side: number,
+  ): { distance: number; point: Vector3; face?: RaycasterFace; faceIndex?: number; uv?: Vector2 } | null {
     const inv = new Float32Array(16);
     if (!mat4Invert(inv, worldMatrix.elements)) return null;
 
@@ -2451,15 +2482,110 @@ export class Raycaster {
     if (!slab(lox, ldx, localBox.min.x, localBox.max.x)) return null;
     if (!slab(loy, ldy, localBox.min.y, localBox.max.y)) return null;
     if (!slab(loz, ldz, localBox.min.z, localBox.max.z)) return null;
+    if (tmax < 0 || !Number.isFinite(tmax)) return null;
 
-    const t = tmin >= 0 ? tmin : tmax;
-    if (t < 0 || !Number.isFinite(t)) return null;
+    const verts = geometry._baryGeo.vertices;
+    const indices = geometry._baryGeo.indices;
+    const triCount = Math.floor(geometry._baryGeo.indexCount / 3);
+    if (triCount <= 0 || verts.length < VERTEX_FLOATS) {
+      const t = tmin >= 0 ? tmin : tmax;
+      if (t < 0 || !Number.isFinite(t)) return null;
+      const hitPt = new Vector3(ox + dx * t, oy + dy * t, oz + dz * t);
+      const worldDist = hitPt.distanceTo(this.ray.origin);
+      if (worldDist < this.near || worldDist > this.far) return null;
+      return { distance: worldDist, point: hitPt };
+    }
 
-    const hitPt = new Vector3(ox + dx * t, oy + dy * t, oz + dz * t);
+    const rayLen = Math.hypot(dx, dy, dz) || 1;
+    const minT = Math.max(0, this.near) / rayLen;
+    const maxT = Number.isFinite(this.far) ? this.far / rayLen : Infinity;
+    if (tmin > maxT) return null;
+
+    let bestT = Infinity;
+    let bestFaceIdx = -1;
+    let bestA = 0, bestB = 0, bestC = 0;
+    let bestU = 0, bestV = 0;
+    let bestNx = 0, bestNy = 0, bestNz = 1;
+
+    const EPS = 1e-10;
+    for (let f = 0; f < triCount; f++) {
+      const i0 = indices[f * 3];
+      const i1 = indices[f * 3 + 1];
+      const i2 = indices[f * 3 + 2];
+      const o0 = i0 * VERTEX_FLOATS;
+      const o1 = i1 * VERTEX_FLOATS;
+      const o2 = i2 * VERTEX_FLOATS;
+      if (o0 + 7 >= verts.length || o1 + 7 >= verts.length || o2 + 7 >= verts.length) continue;
+
+      const v0x = verts[o0], v0y = verts[o0 + 1], v0z = verts[o0 + 2];
+      const e1x = verts[o1] - v0x, e1y = verts[o1 + 1] - v0y, e1z = verts[o1 + 2] - v0z;
+      const e2x = verts[o2] - v0x, e2y = verts[o2 + 1] - v0y, e2z = verts[o2 + 2] - v0z;
+
+      // Möller–Trumbore: pvec = ld × e2; det = e1 · pvec = -ld · (e1 × e2)
+      const px = ldy * e2z - ldz * e2y;
+      const py = ldz * e2x - ldx * e2z;
+      const pz = ldx * e2y - ldy * e2x;
+      const det = e1x * px + e1y * py + e1z * pz;
+
+      if (side === FrontSide) {
+        if (det < EPS) continue;
+      } else if (side === BackSide) {
+        if (det > -EPS) continue;
+      } else {
+        if (Math.abs(det) < EPS) continue;
+      }
+
+      const invDet = 1 / det;
+      const tx = lox - v0x, ty = loy - v0y, tz = loz - v0z;
+      const u = (tx * px + ty * py + tz * pz) * invDet;
+      if (u < -1e-6 || u > 1 + 1e-6) continue;
+
+      const qx = ty * e1z - tz * e1y;
+      const qy = tz * e1x - tx * e1z;
+      const qz = tx * e1y - ty * e1x;
+      const v = (ldx * qx + ldy * qy + ldz * qz) * invDet;
+      if (v < -1e-6 || u + v > 1 + 1e-6) continue;
+
+      const t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+      if (t < minT || t > maxT || t >= bestT) continue;
+
+      bestT = t;
+      bestFaceIdx = f;
+      bestA = i0;
+      bestB = i1;
+      bestC = i2;
+      bestU = Math.max(0, Math.min(1, u));
+      bestV = Math.max(0, Math.min(1 - bestU, v));
+      bestNx = e1y * e2z - e1z * e2y;
+      bestNy = e1z * e2x - e1x * e2z;
+      bestNz = e1x * e2y - e1y * e2x;
+    }
+
+    if (bestFaceIdx < 0) return null;
+
+    const hitPt = new Vector3(ox + dx * bestT, oy + dy * bestT, oz + dz * bestT);
     const worldDist = hitPt.distanceTo(this.ray.origin);
     if (worldDist < this.near || worldDist > this.far) return null;
 
-    return { distance: worldDist, point: hitPt };
+    const nLen = Math.hypot(bestNx, bestNy, bestNz) || 1;
+    const face: RaycasterFace = {
+      a: bestA,
+      b: bestB,
+      c: bestC,
+      normal: new Vector3(bestNx / nLen, bestNy / nLen, bestNz / nLen),
+      materialIndex: 0,
+    };
+
+    const o0 = bestA * VERTEX_FLOATS;
+    const o1 = bestB * VERTEX_FLOATS;
+    const o2 = bestC * VERTEX_FLOATS;
+    const w = 1 - bestU - bestV;
+    const uv = new Vector2(
+      w * verts[o0 + 6] + bestU * verts[o1 + 6] + bestV * verts[o2 + 6],
+      w * verts[o0 + 7] + bestU * verts[o1 + 7] + bestV * verts[o2 + 7],
+    );
+
+    return { distance: worldDist, point: hitPt, face, faceIndex: bestFaceIdx, uv };
   }
 }
 

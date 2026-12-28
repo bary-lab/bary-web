@@ -2,6 +2,13 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.66] - 2026-12-28
+
+### Improved — `bary/three` Exact Triangle-Accurate Möller–Trumbore `Raycaster` with `face`, `faceIndex`, `uv` & Side Culling (`0 B` WASM Growth)
+- **Triangle-Accurate Ray Picking (`packages/engine/src/compat/three.ts`, `compat-three.test.ts`)**:
+  - Upgraded `THREE.Raycaster` from coarse OBB bounding-box intersection to OBB quick-reject + exact Möller–Trumbore ray-triangle intersection across both `Mesh` and `InstancedMesh` (eliminating false bounding-box hits through concave voids such as `TorusGeometry` center holes).
+  - Honored `material.side` (`FrontSide`, `BackSide`, `DoubleSide`) culling and returned exact Three.js-compatible `face: { a, b, c, normal, materialIndex }`, `faceIndex`, and barycentric interpolated `uv: Vector2` (**0 B WASM growth**).
+
 ## [2.4.65] - 2026-12-28
 
 ### Added — Official 65th-Patch Release: `BarySceneIR v1` Physical Light Units Parity (`v2.4.61 → v2.4.65` Milestone)

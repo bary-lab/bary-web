@@ -666,4 +666,65 @@ describe('bary/three — v2.4.0 Drop-In Three.js Compatibility Layer', () => {
     expect(cBox.max.y - cBox.min.y).toBeCloseTo(4, 3);
     expect(cone._baryGeo.vertexCount).toBeGreaterThan(20);
   });
+
+  it('Raycaster performs exact Möller–Trumbore triangle picking with torus hole miss, face/uv, and side culling (v2.4.66)', () => {
+    // 1. Torus centered at origin in XZ plane (majorRadius=1.2, tube=0.25): ray through center hole MUST miss!
+    const torus = new THREE.Mesh(new THREE.TorusGeometry(1.2, 0.25, 16, 32));
+    const rcHole = new THREE.Raycaster(new THREE.Vector3(0, 5, 0), new THREE.Vector3(0, -1, 0));
+    expect(rcHole.intersectObject(torus)).toHaveLength(0);
+
+    // Ray aimed straight at torus ring at x=1.2 hits top of tube (y ≈ +0.25 -> distance ≈ 4.75) with face + uv
+    const rcRing = new THREE.Raycaster(new THREE.Vector3(1.2, 5, 0), new THREE.Vector3(0, -1, 0));
+    const ringHits = rcRing.intersectObject(torus);
+    expect(ringHits).toHaveLength(1);
+    expect(ringHits[0].distance).toBeCloseTo(4.75, 1);
+    expect(ringHits[0].point.y).toBeCloseTo(0.25, 1);
+    expect(ringHits[0].faceIndex).toBeGreaterThanOrEqual(0);
+    expect(ringHits[0].face?.normal.y).toBeGreaterThan(0.8);
+    expect(ringHits[0].uv).toBeDefined();
+    expect(Number.isFinite(ringHits[0].uv!.x)).toBe(true);
+
+    // 2. Custom +Z-facing quad at z=0 with explicit UVs (0,0)-(1,1) tests barycentric UV + Front/Back/DoubleSide culling
+    const quadGeo = new THREE.BufferGeometry();
+    quadGeo.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3),
+    );
+    quadGeo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1], 2));
+    quadGeo.setIndex([0, 1, 2, 0, 2, 3]);
+
+    const frontMat = new THREE.MeshStandardMaterial({ side: THREE.FrontSide });
+    const quad = new THREE.Mesh(quadGeo, frontMat);
+
+    // Ray from +Z hitting (0.5, -0.5, 0) -> UV should be (0.75, 0.25)
+    const rcFront = new THREE.Raycaster(new THREE.Vector3(0.5, -0.5, 4), new THREE.Vector3(0, 0, -1));
+    const frontHit = rcFront.intersectObject(quad);
+    expect(frontHit).toHaveLength(1);
+    expect(frontHit[0].distance).toBeCloseTo(4, 5);
+    expect(frontHit[0].uv!.x).toBeCloseTo(0.75, 5);
+    expect(frontHit[0].uv!.y).toBeCloseTo(0.25, 5);
+    expect(frontHit[0].face!.normal.z).toBeCloseTo(1, 5);
+
+    // Ray from -Z misses FrontSide, hits BackSide & DoubleSide
+    const rcBack = new THREE.Raycaster(new THREE.Vector3(0.5, -0.5, -4), new THREE.Vector3(0, 0, 1));
+    expect(rcBack.intersectObject(quad)).toHaveLength(0);
+
+    frontMat.side = THREE.BackSide;
+    expect(rcFront.intersectObject(quad)).toHaveLength(0);
+    expect(rcBack.intersectObject(quad)).toHaveLength(1);
+
+    frontMat.side = THREE.DoubleSide;
+    expect(rcFront.intersectObject(quad)).toHaveLength(1);
+    expect(rcBack.intersectObject(quad)).toHaveLength(1);
+
+    // 3. InstancedMesh triangle accuracy: instance 0 centered at origin (hole misses), instance 1 shifted by (-1.2, 0, 0) (tube hits!)
+    const inst = new THREE.InstancedMesh(new THREE.TorusGeometry(1.2, 0.25, 16, 32), undefined, 2);
+    inst.setMatrixAt(0, new THREE.Matrix4().makeTranslation(0, 0, 0));
+    inst.setMatrixAt(1, new THREE.Matrix4().makeTranslation(-1.2, 0, 0));
+    const instHits = rcHole.intersectObject(inst);
+    expect(instHits).toHaveLength(1);
+    expect(instHits[0].instanceId).toBe(1);
+    expect(instHits[0].distance).toBeCloseTo(4.75, 1);
+    expect(instHits[0].face).toBeDefined();
+  });
 });

@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.65';
+export const BARY_VERSION = '2.4.66';
 
 export {
   createEngine,
