@@ -141,6 +141,90 @@ export function evaluateAtmosphericFog(params: AtmosphericFogParams): Atmospheri
   return { factor: fogFactor, inScatterWeight: scatter, fogColor: fogCol, blended };
 }
 
+export interface SkyHorizonFogParams {
+  baseSky: readonly [number, number, number];
+  rayDir: readonly [number, number, number];
+  cameraY: number;
+  fogColor: readonly [number, number, number];
+  fogDensity: number;
+  fogHeightFalloff?: number;
+  fogBaseHeight?: number;
+  fogAnisotropy?: number;
+  fogMaxOpacity?: number;
+  dirLightDir?: readonly [number, number, number];
+  dirLightColor?: readonly [number, number, number];
+}
+
+/**
+ * Exact CPU mirror of WGSL `applySkyHorizonFog` in `SKY_WGSL`:
+ * integrates exponential height fog to infinity along a sky ray so distant terrain blends
+ * seamlessly into the horizon while overhead zenith sky remains clear.
+ */
+export function evaluateSkyHorizonFog(params: SkyHorizonFogParams): AtmosphericFogResult {
+  const density = Number.isFinite(params.fogDensity) ? Math.max(0, params.fogDensity) : 0;
+  const base: [number, number, number] = [params.baseSky[0], params.baseSky[1], params.baseSky[2]];
+  const baseFog: [number, number, number] = [params.fogColor[0], params.fogColor[1], params.fogColor[2]];
+  if (density <= 0.0001) {
+    return { factor: 0, inScatterWeight: 0, fogColor: baseFog, blended: base };
+  }
+  const rLen = Math.hypot(params.rayDir[0], params.rayDir[1], params.rayDir[2]);
+  const rx = rLen > 1e-6 ? params.rayDir[0] / rLen : 0;
+  const ry = rLen > 1e-6 ? params.rayDir[1] / rLen : 1;
+  const rz = rLen > 1e-6 ? params.rayDir[2] / rLen : 0;
+
+  const falloff = Number.isFinite(params.fogHeightFalloff) ? Math.max(0, params.fogHeightFalloff!) : 0;
+  const baseH = Number.isFinite(params.fogBaseHeight) ? params.fogBaseHeight! : 0;
+  const camY = Number.isFinite(params.cameraY) ? params.cameraY : 0;
+  const maxOpacity = Number.isFinite(params.fogMaxOpacity)
+    ? Math.max(0, Math.min(1, params.fogMaxOpacity!))
+    : 0.85;
+
+  let fogFactor = 0;
+  if (falloff > 1e-5) {
+    const h0 = Math.max(-40, Math.min(40, falloff * (camY - baseH)));
+    const baseExp = Math.exp(-h0);
+    const tau =
+      ry > 1e-4
+        ? Math.max(0, Math.min(12, (density * baseExp) / Math.max(falloff * ry, 1e-4)))
+        : Math.max(0, Math.min(12, density * 120 * baseExp));
+    fogFactor = 1 - Math.exp(-tau);
+  } else {
+    const horizonMask = Math.exp(-Math.max(ry, 0) * 8);
+    fogFactor = (1 - Math.exp(-10000 * density * density)) * horizonMask;
+  }
+  fogFactor = Math.max(0, Math.min(maxOpacity, fogFactor));
+
+  const g = Number.isFinite(params.fogAnisotropy)
+    ? Math.max(-0.85, Math.min(0.92, params.fogAnisotropy!))
+    : 0;
+  const fogCol: [number, number, number] = [baseFog[0], baseFog[1], baseFog[2]];
+  let scatter = 0;
+  if (Math.abs(g) > 1e-4) {
+    const ld = params.dirLightDir ?? [0, -1, 0];
+    const sLen = Math.hypot(-ld[0], -ld[1], -ld[2]);
+    const sx = sLen > 1e-6 ? -ld[0] / sLen : 0;
+    const sy = sLen > 1e-6 ? -ld[1] / sLen : 1;
+    const sz = sLen > 1e-6 ? -ld[2] / sLen : 0;
+    const cosTheta = Math.max(-1, Math.min(1, rx * sx + ry * sy + rz * sz));
+    const g2 = g * g;
+    const denom = Math.max(1 + g2 - 2 * g * cosTheta, 0.02);
+    const phase = (1 - g2) / (denom * Math.sqrt(denom));
+    const minPhase = (1 - g2) / Math.pow(1 + Math.abs(g), 3);
+    scatter = Math.max(0, Math.min(1, (phase - minPhase) * 0.12)) * Math.abs(g);
+    const lc = params.dirLightColor ?? [1, 1, 1];
+    fogCol[0] += Math.min(lc[0], 2.5) * scatter * 0.65;
+    fogCol[1] += Math.min(lc[1], 2.5) * scatter * 0.65;
+    fogCol[2] += Math.min(lc[2], 2.5) * scatter * 0.65;
+  }
+
+  const blended: [number, number, number] = [
+    base[0] + (fogCol[0] - base[0]) * fogFactor,
+    base[1] + (fogCol[1] - base[1]) * fogFactor,
+    base[2] + (fogCol[2] - base[2]) * fogFactor,
+  ];
+  return { factor: fogFactor, inScatterWeight: scatter, fogColor: fogCol, blended };
+}
+
 export type BackdropMode = 'sky' | 'studio' | 'hdri';
 
 /** Encodes a `BackdropMode` into the WGSL `scene.skyHorizon.w` mode selector. */

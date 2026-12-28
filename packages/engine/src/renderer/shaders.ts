@@ -197,6 +197,47 @@ fn vs_sky(@builtin(vertex_index) vid: u32) -> SkyOut {
   return out;
 }
 
+fn applySkyHorizonFog(baseSky: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+  let density = scene.fogParams.w;
+  if (density <= 0.0001) {
+    return baseSky;
+  }
+  let falloff = max(scene.fogHeightParams.x, 0.0);
+  let maxOpacity = clamp(scene.fogHeightParams.w, 0.0, 1.0);
+  var fogFactor = 0.0;
+  if (falloff > 1e-5) {
+    let baseH = scene.fogHeightParams.y;
+    let h0 = clamp(falloff * (scene.cameraPos.y - baseH), -40.0, 40.0);
+    let baseExp = exp(-h0);
+    var tau = 0.0;
+    if (dir.y > 1e-4) {
+      tau = clamp(density * baseExp / max(falloff * dir.y, 1e-4), 0.0, 12.0);
+    } else {
+      tau = clamp(density * 120.0 * baseExp, 0.0, 12.0);
+    }
+    fogFactor = 1.0 - exp(-tau);
+  } else {
+    let horizonMask = exp(-max(dir.y, 0.0) * 8.0);
+    fogFactor = (1.0 - exp(-10000.0 * density * density)) * horizonMask;
+  }
+  fogFactor = clamp(fogFactor, 0.0, maxOpacity);
+
+  var fogCol = scene.fogParams.rgb;
+  let g = clamp(scene.fogHeightParams.z, -0.85, 0.92);
+  if (abs(g) > 1e-4) {
+    let sunDir = normalize(-scene.dirLightDir.xyz);
+    let cosTheta = clamp(dot(dir, sunDir), -1.0, 1.0);
+    let g2 = g * g;
+    let denom = max(1.0 + g2 - 2.0 * g * cosTheta, 0.02);
+    let phase = (1.0 - g2) / (denom * sqrt(denom));
+    let minPhase = (1.0 - g2) / pow(1.0 + abs(g), 3.0);
+    let scatter = clamp((phase - minPhase) * 0.12, 0.0, 1.0) * abs(g);
+    let sunTint = min(scene.dirLightColor.rgb, vec3<f32>(2.5));
+    fogCol = fogCol + sunTint * (scatter * 0.65);
+  }
+  return mix(baseSky, fogCol, fogFactor);
+}
+
 fn evalSkyRadiance(ndc: vec2<f32>) -> vec3<f32> {
   let clipNear = scene.invViewProj * vec4<f32>(ndc, 0.0, 1.0);
   let clipFar = scene.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
@@ -215,7 +256,8 @@ fn evalSkyRadiance(ndc: vec2<f32>) -> vec3<f32> {
     ));
     let lod = clamp(scene.backgroundParams.x, 0.0, 1.0) * 5.0;
     let envCol = textureSampleLevel(envMap, envSampler, rotDir, lod).rgb;
-    return max(envCol, vec3<f32>(0.0)) * max(scene.backgroundParams.y, 0.0);
+    let hdrSky = max(envCol, vec3<f32>(0.0)) * max(scene.backgroundParams.y, 0.0);
+    return applySkyHorizonFog(hdrSky, dir);
   }
 
   let upFactor = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
@@ -238,7 +280,7 @@ fn evalSkyRadiance(ndc: vec2<f32>) -> vec3<f32> {
     let neonHorizon = vec3<f32>(0.16, 0.06, 0.24) * horizonBand * scene.weather.y;
     color = color + neonHorizon;
   }
-  return color;
+  return applySkyHorizonFog(color, dir);
 }
 
 @fragment

@@ -2,6 +2,15 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.48] - 2026-12-28
+
+### Added — Seamless Analytical Sky Horizon Height Fog & `bary/three` `FogExp2` Height-Fog Sync (Zero WASM Growth)
+- **Infinite-Distance Sky Horizon Height Fog (`packages/engine/src/renderer/{shaders,pipeline}.ts`, `index.ts`, `height-fog.test.ts`)**:
+  - Wired `applySkyHorizonFog(baseSky, dir)` into `SKY_WGSL` across both procedural sky/studio and HDRI cubemap skybox modes, integrating exponential height fog to infinity ($\tau_\infty = d \cdot e^{-k (y_0 - y_{\text{base}})} / (k y)$) with Henyey-Greenstein solar aureole scattering so foggy terrain dissolves seamlessly into the horizon while overhead zenith sky remains clear (1:1 parity with `bary 2.5.47`).
+  - Exported exact CPU mirror `evaluateSkyHorizonFog()` (`SkyHorizonFogParams`).
+- **`bary/three` `FogExp2` Aerial-Perspective Extensions (`packages/engine/src/compat/three.ts`)**:
+  - Added optional `heightFalloff`, `baseHeight`, and `anisotropy` fields on `THREE.FogExp2` with automatic renderer syncing & reset on fog clear (**0 B WASM growth**).
+
 ## [2.4.47] - 2026-12-28
 
 ### Added — Per-Camera Closest Shadow-Casting SpotLight Auto-Selection & WebGPU-Safe Canvas Snapshot API (Zero WASM Growth)

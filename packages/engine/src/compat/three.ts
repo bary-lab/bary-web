@@ -1548,14 +1548,32 @@ export class FogExp2 {
   name = '';
   color: Color;
   density: number;
+  heightFalloff: number;
+  baseHeight: number;
+  anisotropy: number;
 
-  constructor(color: number | string | Color = 0xffffff, density = 0.00025) {
+  constructor(
+    color: number | string | Color = 0xffffff,
+    density = 0.00025,
+    heightFalloff = 0,
+    baseHeight = 0,
+    anisotropy = 0,
+  ) {
     this.color = new Color(color);
     this.density = density;
+    this.heightFalloff = heightFalloff;
+    this.baseHeight = baseHeight;
+    this.anisotropy = anisotropy;
   }
 
   clone(): FogExp2 {
-    return new FogExp2(this.color.clone(), this.density);
+    return new FogExp2(
+      this.color.clone(),
+      this.density,
+      this.heightFalloff,
+      this.baseHeight,
+      this.anisotropy,
+    );
   }
 }
 
@@ -1945,12 +1963,21 @@ export class WebGPURenderer {
     if (scene.fog instanceof FogExp2) {
       eng.renderer.fogColor = scene.fog.color.toLinearTuple();
       eng.renderer.fogDensity = Math.max(0, Number.isFinite(scene.fog.density) ? scene.fog.density : 0);
+      eng.renderer.fogHeightFalloff = Math.max(0, Number.isFinite(scene.fog.heightFalloff) ? scene.fog.heightFalloff : 0);
+      eng.renderer.fogBaseHeight = Number.isFinite(scene.fog.baseHeight) ? scene.fog.baseHeight : 0;
+      eng.renderer.fogAnisotropy = Number.isFinite(scene.fog.anisotropy)
+        ? Math.max(-0.85, Math.min(0.92, scene.fog.anisotropy))
+        : 0;
     } else if (scene.fog instanceof Fog) {
       eng.renderer.fogColor = scene.fog.color.toLinearTuple();
       const span = Math.max(1e-3, (scene.fog.far || 1000) - (scene.fog.near || 0));
       eng.renderer.fogDensity = Math.max(0, 1.8 / span);
+      eng.renderer.fogHeightFalloff = 0;
+      eng.renderer.fogAnisotropy = 0;
     } else {
       eng.renderer.fogDensity = 0;
+      eng.renderer.fogHeightFalloff = 0;
+      eng.renderer.fogAnisotropy = 0;
     }
 
     // 2. Sync camera (perspective or orthographic)

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   evaluateAtmosphericFog,
+  evaluateSkyHorizonFog,
   SCENE_UNIFORM_BYTES,
   SCENE_UNIFORM_FLOATS,
 } from './index.js';
@@ -8,6 +9,7 @@ import {
   PBR_WGSL,
   PBR_UNTEXTURED_WGSL,
   PBR_SKINNED_WGSL,
+  SKY_WGSL,
 } from './renderer/shaders.js';
 
 describe('Analytical Height-Attenuated Atmospheric Fog & Henyey-Greenstein Sun Scattering (v2.4.46)', () => {
@@ -150,5 +152,54 @@ describe('Analytical Height-Attenuated Atmospheric Fog & Henyey-Greenstein Sun S
     });
     expect(Number.isFinite(safe.factor)).toBe(true);
     expect(safe.blended.every(Number.isFinite)).toBe(true);
+  });
+
+  it('blends SKY_WGSL horizon rays seamlessly into height fog while keeping overhead zenith clear (v2.4.48)', () => {
+    expect(SKY_WGSL).toContain('fn applySkyHorizonFog(');
+    expect(SKY_WGSL).toContain('return applySkyHorizonFog(hdrSky, dir);');
+    expect(SKY_WGSL).toContain('return applySkyHorizonFog(color, dir);');
+
+    const horizon = evaluateSkyHorizonFog({
+      baseSky: [0.05, 0.08, 0.14],
+      rayDir: [0, 0.01, -1],
+      cameraY: 2.0,
+      fogColor: [0.25, 0.7, 0.9],
+      fogDensity: 0.06,
+      fogHeightFalloff: 0.2,
+      fogBaseHeight: 0,
+      fogAnisotropy: 0.65,
+      fogMaxOpacity: 0.95,
+      dirLightDir: [0, -0.05, 1],
+      dirLightColor: [2.0, 1.3, 0.7],
+    });
+    const zenith = evaluateSkyHorizonFog({
+      baseSky: [0.05, 0.08, 0.14],
+      rayDir: [0, 0.95, -0.31],
+      cameraY: 2.0,
+      fogColor: [0.25, 0.7, 0.9],
+      fogDensity: 0.06,
+      fogHeightFalloff: 0.2,
+      fogBaseHeight: 0,
+      fogAnisotropy: 0.65,
+      fogMaxOpacity: 0.95,
+      dirLightDir: [0, -0.05, 1],
+      dirLightColor: [2.0, 1.3, 0.7],
+    });
+
+    expect(horizon.factor).toBeGreaterThan(0.9);
+    expect(horizon.factor).toBeGreaterThan(zenith.factor * 3);
+    expect(horizon.inScatterWeight).toBeGreaterThan(0.25);
+    expect(horizon.blended[0]).toBeGreaterThan(zenith.blended[0] + 0.35);
+
+    // Zero fog density leaves sky radiance untouched
+    const clear = evaluateSkyHorizonFog({
+      baseSky: [0.1, 0.2, 0.3],
+      rayDir: [0, 0, -1],
+      cameraY: 0,
+      fogColor: [1, 1, 1],
+      fogDensity: 0,
+    });
+    expect(clear.factor).toBe(0);
+    expect(clear.blended).toEqual([0.1, 0.2, 0.3]);
   });
 });

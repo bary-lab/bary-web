@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.47';
+export const BARY_VERSION = '2.4.48';
 
 export {
   createEngine,
@@ -133,6 +133,7 @@ export {
   computeBackgroundMipLod,
   computeScreenSpaceRefractionUV,
   evaluateAtmosphericFog,
+  evaluateSkyHorizonFog,
   SHADOW_MAP_SIZE,
   SCENE_UNIFORM_FLOATS,
   SCENE_UNIFORM_BYTES,
@@ -142,6 +143,7 @@ export {
   DRAW_BATCH_DYNAMIC_STRIDE,
   type AtmosphericFogParams,
   type AtmosphericFogResult,
+  type SkyHorizonFogParams,
   type BackdropMode,
   type ScreenSpaceRefractionProjection,
   type TransparentDrawableItem,
