@@ -93,7 +93,7 @@ const VIEWER_SCRIPT = `
 const ir=JSON.parse(document.getElementById('bary-scene-ir').textContent);
 const report=JSON.parse(document.getElementById('bary-verify-report').textContent);
 const $=id=>document.getElementById(id);
-const canvas=$('viewport'),fpsEl=$('hud-fps'),modeEl=$('hud-mode'),statsEl=$('hud-stats'),drawer=$('ir-drawer'),codePre=$('ir-code'),btnDrawer=$('btn-drawer'),btnOrbit=$('btn-orbit'),btnReset=$('btn-reset'),btnAnim=$('btn-anim'),btnCopy=$('btn-copy');
+const canvas=$('viewport'),fpsEl=$('hud-fps'),modeEl=$('hud-mode'),statsEl=$('hud-stats'),drawer=$('ir-drawer'),codePre=$('ir-code'),btnDrawer=$('btn-drawer'),btnOrbit=$('btn-orbit'),btnReset=$('btn-reset'),btnAnim=$('btn-anim'),btnProj=$('btn-proj'),btnCopy=$('btn-copy');
 codePre.textContent=JSON.stringify(ir,null,2);
 btnDrawer.onclick=()=>{drawer.classList.toggle('open');btnDrawer.classList.toggle('active');};
 btnCopy.onclick=()=>{navigator.clipboard?.writeText(codePre.textContent);btnCopy.textContent='Copied';setTimeout(()=>(btnCopy.textContent='Copy IR'),1200);};
@@ -104,6 +104,7 @@ const mul4=(a,b)=>{const o=new Float32Array(16);for(let c=0;c<4;c++){const b0=b[
 const trsMat=(p,q,s)=>{const ql=Math.hypot(q[0],q[1],q[2],q[3])||1,x=q[0]/ql,y=q[1]/ql,z=q[2]/ql,w=q[3]/ql,x2=x+x,y2=y+y,z2=z+z,xx=x*x2,xy=x*y2,xz=x*z2,yy=y*y2,yz=y*z2,zz=z*z2,wx=w*x2,wy=w*y2,wz=w*z2;return new Float32Array([(1-(yy+zz))*s[0],(xy+wz)*s[0],(xz-wy)*s[0],0,(xy-wz)*s[1],(1-(xx+zz))*s[1],(yz+wx)*s[1],0,(xz+wy)*s[2],(yz-wx)*s[2],(1-(xx+yy))*s[2],0,p[0],p[1],p[2],1]);};
 const lookAt=(eye,tgt,up)=>{const f=norm3([tgt[0]-eye[0],tgt[1]-eye[1],tgt[2]-eye[2]]),s=norm3(cross(f,up)),u=cross(s,f);return new Float32Array([s[0],u[0],-f[0],0,s[1],u[1],-f[1],0,s[2],u[2],-f[2],0,-dot(s,eye),-dot(u,eye),dot(f,eye),1]);};
 const persp=(fovDeg,aspect,near,far,sx=0,sy=0)=>{const a=Math.max(aspect,1e-4),f=1/Math.tan((fovDeg*Math.PI)/360),nf=1/(near-far),o=new Float32Array(16);o[0]=f/a;o[5]=f;o[10]=far*nf;o[11]=-1;o[14]=far*near*nf;if(Math.abs(sx)>1e-6||Math.abs(sy)>1e-6){o[8]+=a>=1?2*sx:2*sx/a;o[9]+=a>=1?2*sy*a:2*sy;}return o;};
+const ortho=(hh,aspect,near,far,sx=0,sy=0)=>{const a=Math.max(aspect,1e-4),h=Math.max(1e-3,hh),w=h*a,nf=1/(near-far),o=new Float32Array(16);o[0]=1/w;o[5]=1/h;o[10]=nf;o[14]=near*nf;o[15]=1;if(Math.abs(sx)>1e-6||Math.abs(sy)>1e-6){o[12]-=a>=1?2*sx:2*sx/a;o[13]-=a>=1?2*sy*a:2*sy;}return o;};
 const xformPt=(m,p)=>[m[0]*p[0]+m[4]*p[1]+m[8]*p[2]+m[12],m[1]*p[0]+m[5]*p[1]+m[9]*p[2]+m[13],m[2]*p[0]+m[6]*p[1]+m[10]*p[2]+m[14]];
 const xformDir=(m,d)=>norm3([m[0]*d[0]+m[4]*d[1]+m[8]*d[2],m[1]*d[0]+m[5]*d[1]+m[9]*d[2],m[2]*d[0]+m[6]*d[1]+m[10]*d[2]]);
 function buildMesh(g){
@@ -176,15 +177,18 @@ return true;
 };
 statsEl.textContent=ir.nodes.length+' nodes · '+Math.round(totalTris)+' tris'+(animClip?' · anim '+animClip.duration.toFixed(1)+'s':'')+' · verify '+report.score+'/100';
 const initCam=ir.cameras.find(c=>c.active)||ir.cameras[0]||{position:[4,3,5],target:[0,1,0],up:[0,1,0],fovDeg:45,near:.05,far:200};
-const camState={target:[...initCam.target],yaw:0,pitch:.35,dist:6,autoOrbit:false};
-function resetCamera(){camState.target=[...initCam.target];const dx=initCam.position[0]-initCam.target[0],dy=initCam.position[1]-initCam.target[1],dz=initCam.position[2]-initCam.target[2];camState.dist=Math.max(.5,Math.hypot(dx,dy,dz));camState.yaw=Math.atan2(dx,dz);camState.pitch=Math.asin(Math.max(-.98,Math.min(.98,dy/camState.dist)));}
+const camState={target:[...initCam.target],yaw:0,pitch:.35,dist:6,ortho:initCam.projection==='orthographic',orthoH:initCam.orthoHalfHeight||5,autoOrbit:false};
+const syncProjBtn=()=>{if(btnProj){btnProj.textContent=camState.ortho?'Ortho':'Persp';btnProj.classList.toggle('active',camState.ortho);}};
+function resetCamera(){camState.target=[...initCam.target];const dx=initCam.position[0]-initCam.target[0],dy=initCam.position[1]-initCam.target[1],dz=initCam.position[2]-initCam.target[2];camState.dist=Math.max(.5,Math.hypot(dx,dy,dz));camState.yaw=Math.atan2(dx,dz);camState.pitch=Math.asin(Math.max(-.98,Math.min(.98,dy/camState.dist)));camState.ortho=initCam.projection==='orthographic';camState.orthoH=initCam.orthoHalfHeight||Math.max(1,camState.dist*Math.tan((initCam.fovDeg||45)*Math.PI/360));syncProjBtn();}
 resetCamera();btnReset.onclick=resetCamera;btnOrbit.onclick=()=>{camState.autoOrbit=!camState.autoOrbit;btnOrbit.classList.toggle('active',camState.autoOrbit);};
+if(btnProj)btnProj.onclick=()=>{camState.ortho=!camState.ortho;syncProjBtn();};
+const getProj=asp=>camState.ortho?ortho(camState.orthoH,asp,initCam.near||.05,initCam.far||200,initCam.shiftX||0,initCam.shiftY||0):persp(initCam.fovDeg||45,asp,initCam.near||.05,initCam.far||200,initCam.shiftX||0,initCam.shiftY||0);
 const getEye=()=>{const cp=Math.cos(camState.pitch);return[camState.target[0]+camState.dist*cp*Math.sin(camState.yaw),camState.target[1]+camState.dist*Math.sin(camState.pitch),camState.target[2]+camState.dist*cp*Math.cos(camState.yaw)];};
 let drag=null;
 canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag={x:e.clientX,y:e.clientY,pan:e.button===2||e.shiftKey};};
-canvas.onpointermove=e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag.x=e.clientX;drag.y=e.clientY;if(drag.pan){const sc=camState.dist*.002,rx=Math.cos(camState.yaw),rz=-Math.sin(camState.yaw);camState.target[0]-=dx*rx*sc;camState.target[2]-=dx*rz*sc;camState.target[1]+=dy*sc;}else{camState.yaw-=dx*.007;camState.pitch=Math.max(-1.48,Math.min(1.48,camState.pitch+dy*.007));}};
+canvas.onpointermove=e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag.x=e.clientX;drag.y=e.clientY;if(drag.pan){const sc=(camState.ortho?camState.orthoH*2:camState.dist)*.002,rx=Math.cos(camState.yaw),rz=-Math.sin(camState.yaw);camState.target[0]-=dx*rx*sc;camState.target[2]-=dx*rz*sc;camState.target[1]+=dy*sc;}else{camState.yaw-=dx*.007;camState.pitch=Math.max(-1.48,Math.min(1.48,camState.pitch+dy*.007));}};
 canvas.onpointerup=()=>{drag=null;};canvas.oncontextmenu=e=>e.preventDefault();
-canvas.addEventListener('wheel',e=>{e.preventDefault();camState.dist=Math.max(.8,Math.min(120,camState.dist*(1+e.deltaY*.001)));},{passive:false});
+canvas.addEventListener('wheel',e=>{e.preventDefault();const f=1+e.deltaY*.001;if(camState.ortho)camState.orthoH=Math.max(.2,Math.min(120,camState.orthoH*f));else camState.dist=Math.max(.8,Math.min(120,camState.dist*f));},{passive:false});
 canvas.ondblclick=resetCamera;
 const dirLight=ir.lights.find(l=>l.kind==='directional')||{direction:[-.45,-.8,-.4],color:[1,.98,.95],intensity:2.6};
 const keyDir=norm3([-(dirLight.direction||[-.4,-.8,-.4])[0],-(dirLight.direction||[-.4,-.8,-.4])[1],-(dirLight.direction||[-.4,-.8,-.4])[2]]);
@@ -262,7 +266,7 @@ const dt=Math.min(.05,(now-lastTs)/1000);lastTs=now;
 if(camState.autoOrbit)camState.yaw+=dt*.45;
 if(stepAnim(dt)){const nv=buildVerts();if(nv.opVerts.length)device.queue.writeBuffer(opMesh.buf,0,new Float32Array(nv.opVerts));if(nv.trVerts.length)device.queue.writeBuffer(trMesh.buf,0,new Float32Array(nv.trVerts));}
 resize();ensureDepth();
-const eye=getEye(),vp=mul4(persp(initCam.fovDeg||45,canvas.width/canvas.height,initCam.near||.05,initCam.far||200,initCam.shiftX||0,initCam.shiftY||0),lookAt(eye,camState.target,initCam.up||[0,1,0]));
+const eye=getEye(),vp=mul4(getProj(canvas.width/canvas.height),lookAt(eye,camState.target,initCam.up||[0,1,0]));
 const u=new Float32Array(132);u.set(vp,0);u.set([eye[0],eye[1],eye[2],localLights.length],16);u.set([keyDir[0],keyDir[1],keyDir[2],0],20);u.set([dirLight.color[0],dirLight.color[1],dirLight.color[2],dirLight.intensity],24);u.set([amb,exp,0,0],28);u.set([bg[0],bg[1],bg[2],0],32);
 for(let li=0;li<localLights.length;li++){const lg=localLights[li],o=36+li*12;u.set([lg.pos[0],lg.pos[1],lg.pos[2],lg.range],o);u.set([lg.ci[0],lg.ci[1],lg.ci[2],lg.inCos],o+4);u.set([lg.dir[0],lg.dir[1],lg.dir[2],lg.outCos],o+8);}
 device.queue.writeBuffer(uBuf,0,u);
@@ -280,7 +284,7 @@ const bgHex='rgb('+bg.map(srgbByte).join(',')+')',tone=v=>{const x=Math.max(0,v*
 function frame(now){
 const dt=Math.min(.05,(now-lastTs)/1000);lastTs=now;if(camState.autoOrbit)camState.yaw+=dt*.45;stepAnim(dt);resize();
 const W=canvas.width,H=canvas.height;ctx.fillStyle=bgHex;ctx.fillRect(0,0,W,H);
-const eye=getEye(),vp=mul4(persp(initCam.fovDeg||45,W/H,initCam.near||.05,initCam.far||200,initCam.shiftX||0,initCam.shiftY||0),lookAt(eye,camState.target,initCam.up||[0,1,0]));
+const eye=getEye(),vp=mul4(getProj(W/H),lookAt(eye,camState.target,initCam.up||[0,1,0]));
 const proj=p=>{const w=vp[3]*p[0]+vp[7]*p[1]+vp[11]*p[2]+vp[15];if(w<=.05)return null;return[((vp[0]*p[0]+vp[4]*p[1]+vp[8]*p[2]+vp[12])/w*.5+.5)*W,(.5-(vp[1]*p[0]+vp[5]*p[1]+vp[9]*p[2]+vp[13])/w*.5)*H,(vp[2]*p[0]+vp[6]*p[1]+vp[10]*p[2]+vp[14])/w];};
 const tris=[];
 for(const d of drawables){
@@ -367,6 +371,7 @@ export function exportSceneToHTML(
   </div>
   <div class="toolbar">
     <button id="btn-anim" type="button">Pause</button>
+    <button id="btn-proj" type="button">Persp</button>
     <button id="btn-reset" type="button">Reset Cam</button>
     <button id="btn-orbit" type="button">Auto-Orbit</button>
     <button id="btn-drawer" class="${activeBtnClass.trim()}" type="button">IR Code</button>

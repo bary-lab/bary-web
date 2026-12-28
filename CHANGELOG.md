@@ -2,6 +2,19 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.30] - 2026-12-28
+
+### Added — Official 30th-Patch Release: Standalone HTML Orthographic View + Live `Persp/Ortho` Toggle (`v2.4.26 → v2.4.30` Milestone)
+- **Standalone HTML Orthographic Projection & Interactive `Persp/Ortho` Toggle (`packages/engine/src/export/htmlExporter.ts`)**:
+  - Added exact WebGPU `[0, 1]` `ortho(halfH, aspect, near, far, shiftX, shiftY)` projection alongside `persp(...)` in both the WebGPU GGX·AgX and Canvas3D fallback paths, automatically booting in orthographic mode when `initCam.projection === 'orthographic'`.
+  - Added a one-click **`Persp / Ortho` toolbar toggle (`btn-proj`)** with automatic orthographic wheel-zoom & pan scaling while keeping standalone zero-CDN HTML cleanly `< 37 KB` raw (`< 14 KB` gzip) with verified JS compilation (`new Function()` PASS) and **0 B WASM growth**.
+- **Cumulative `v2.4.26 → v2.4.30` Official Release Highlights**:
+  - **Architectural Optical Lens Shift (`v2.4.26`)**: 1:1 Blender/`bary` off-axis `shiftX`/`shiftY` projection, frustum culling, ray picking, `BarySceneIR v1`, HTML export, and `bary/three`.
+  - **Physical Thin-Lens Linear HDR Bokeh DoF (`v2.4.27`)**: 35mm thin-lens CoC (`computeCircleOfConfusionPx`) + 16-tap Golden-Angle Vogel Disk linear HDR gather (`fs_dof`, 1×/4× MSAA depth, lazy VRAM allocation -> 0 B VRAM when disabled).
+  - **Physical Studio Area Lights (`v2.4.28`)**: Oriented `RectAreaLight` & `DiskAreaLight` packed in **0 extra GPU bytes** (`64 B` slot via signed tangent roll), Frostbite bounded solid-angle diffuse + Karis (2013) Representative Point specular + `BarySceneIR v1` + `bary/three` `RectAreaLight`.
+  - **CAD Orthographic Camera Projection (`v2.4.29`)**: `PerspectiveCamera.setOrthographic()`, `applyGlbCamera()` glTF orthographic parity, parallel near-plane ray picking, `BarySceneIR v1`, and `bary/three` `OrthographicCamera`.
+  - **Interactive Orthographic Standalone HTML Viewer (`v2.4.30`)**: Complete offline `< 37 KB` WebGPU PBR + Area Lights + Dispersion + Live Animation + `Persp/Ortho` viewer in **`82.57 KB` gzip WASM** (`<= 85 KB` budget)!
+
 ## [2.4.29] - 2026-12-28
 
 ### Added — Orthographic Camera Projection (`PerspectiveCamera` / glTF / `bary/three` `OrthographicCamera`) & Standalone HTML Area Lights

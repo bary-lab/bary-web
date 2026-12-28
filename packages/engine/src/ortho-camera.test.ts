@@ -85,6 +85,13 @@ describe('Orthographic Camera Projection & HTML Area Lights (v2.4.29)', () => {
     const html = exportSceneToHTML(ir, { title: 'Area & Ortho Test' });
     expect(html.html.length).toBeLessThan(40_000);
     expect(html.html).toContain("l.kind==='rectArea'||l.kind==='diskArea'");
+    expect(html.html).toContain('id="btn-proj"');
+    expect(html.html).toContain('const ortho=');
+    // Validate exported viewer JavaScript compiles cleanly with zero syntax errors
+    const scriptMatch = html.html.match(/<script>\(\(\)=>\{[\s\S]*?<\/script>/);
+    expect(scriptMatch).toBeTruthy();
+    const jsBody = scriptMatch![0].replace(/^<script>/, '').replace(/<\/script>$/, '');
+    expect(() => new Function(jsBody)).not.toThrow();
 
     const wasm = await loadBaryWasm();
     const world = new WasmWorld(wasm, 64);
