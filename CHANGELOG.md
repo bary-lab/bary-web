@@ -2,6 +2,14 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.33] - 2026-12-28
+
+### Fixed & Added — Full glTF 2.0 `COLOR_0` Per-Vertex Color Rendering Across WebGPU PBR Pipelines, `GLBAsset` & `bary/three`
+- **Zero-Stride-Breakage `COLOR_0` Vertex Color Stream (`packages/engine/src/{geometry/primitives,renderer/pipeline,renderer/shaders,scene/gltf,compat/three}.ts`, `index.ts`)**:
+  - Fixed silent dropping of Rust-parsed glTF 2.0 `COLOR_0` vertex colors in `loadGLBAssetIntoScene`: added a compact 4-byte `unorm8x4` vertex buffer stream on WebGPU Slot 1 (`@location(5)`, defaulting to `[255, 255, 255, 255]` multiplicative identity while keeping the core 56-byte `VERTEX_STRIDE_BYTES` ABI 100% intact and **0 B WASM growth**!).
+  - Multiplied `baseColor.rgb * vertColor.rgb` and `baseColor.a * vertColor.a` per **glTF 2.0 §3.7.2.1** across all 30 HDR & Direct-SDR PBR render pipelines (`PBR_UNTEXTURED_WGSL`, `PBR_WGSL`, `PBR_SKINNED_WGSL`) — fixing vertex-colored Blender sculpts, architectural massing models, and Khronos `VertexColorTest.glb`.
+  - Added `BufferGeometry.setVertexColors()` in `bary/three`, exported `packVertexColorsUnorm8()`, and added unit coverage in `vertex-colors.test.ts`.
+
 ## [2.4.32] - 2026-12-28
 
 ### Added — 2-Cascade Directional Shadow Maps (CSM) with 4096×2048 Atlas, Texel-Snapping & IGN-Dithered Cascade Transition

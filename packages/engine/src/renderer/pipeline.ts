@@ -1,5 +1,10 @@
 import { GPUParticleSystem, type GPUParticleOptions } from '../compute/gpuParticles.js';
-import { VERTEX_FLOATS, VERTEX_STRIDE_BYTES, type GeometryData } from '../geometry/primitives.js';
+import {
+  VERTEX_FLOATS,
+  VERTEX_STRIDE_BYTES,
+  packVertexColorsUnorm8,
+  type GeometryData,
+} from '../geometry/primitives.js';
 import type { ColorRGB } from '../math/types.js';
 import type { PerspectiveCamera } from '../scene/camera.js';
 import { LightRig, MAX_POINT_LIGHTS, POINT_LIGHT_STRIDE_BYTES } from '../scene/lights.js';
@@ -296,8 +301,9 @@ export class WebGPURenderer {
 
   private readonly gpuParticles = new Set<GPUParticleSystem>();
 
-  // Unified growable mega geometry arena
+  // Unified growable mega geometry arena (Slot 0 = 56B geometry, Slot 1 = 4B unorm8x4 COLOR_0)
   private vertexBuffer: GPUBuffer;
+  private vertexColorBuffer: GPUBuffer;
   private indexBuffer: GPUBuffer;
   private skinVertexBuffer: GPUBuffer;
   private vertexCapacityFloats = 131_072 * VERTEX_FLOATS;
@@ -439,9 +445,13 @@ export class WebGPURenderer {
     this.ibl = new IBLResources(device);
     this.post = new PostProcessor(device, format, this.sampleCount);
 
-    // Mega geometry & skin buffers
+    // Mega geometry, vertex color (COLOR_0 unorm8x4) & skin buffers
     this.vertexBuffer = device.createBuffer({
       size: this.vertexCapacityFloats * 4,
+      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+    });
+    this.vertexColorBuffer = device.createBuffer({
+      size: (this.vertexCapacityFloats / VERTEX_FLOATS) * 4,
       usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
     });
     this.indexBuffer = device.createBuffer({
@@ -626,6 +636,10 @@ export class WebGPURenderer {
         { shaderLocation: 1, offset: 12, format: 'float32x3' },
       ],
     };
+    const colorVertLayout: GPUVertexBufferLayout = {
+      arrayStride: 4,
+      attributes: [{ shaderLocation: 5, offset: 0, format: 'unorm8x4' }],
+    };
     const alphaBlend: GPUBlendState = {
       color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
       alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
@@ -683,7 +697,7 @@ export class WebGPURenderer {
       const makeFast = (cullMode: GPUCullMode, frontFace: GPUFrontFace = 'ccw') =>
         device.createRenderPipeline({
           layout: fastLayout,
-          vertex: { module: pbrFastMod, entryPoint: 'vs_main', buffers: [fastVertLayout] },
+          vertex: { module: pbrFastMod, entryPoint: 'vs_main', buffers: [fastVertLayout, colorVertLayout] },
           fragment: { module: pbrFastMod, entryPoint: fragEntry, targets: [{ format: targetFormat }] },
           primitive: { topology: 'triangle-list', cullMode, frontFace },
           depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
@@ -698,7 +712,7 @@ export class WebGPURenderer {
       ) =>
         device.createRenderPipeline({
           layout,
-          vertex: { module: mod, entryPoint: 'vs_main', buffers: [fullVertLayout] },
+          vertex: { module: mod, entryPoint: 'vs_main', buffers: [fullVertLayout, colorVertLayout] },
           fragment: {
             module: mod,
             entryPoint: fragEntry,
@@ -804,13 +818,26 @@ export class WebGPURenderer {
         size: nextCap * 4,
         usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
       });
+      const nextColorBuf = this.device.createBuffer({
+        size: (nextCap / VERTEX_FLOATS) * 4,
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+      });
       if (this.vertexUsedFloats > 0) {
         const enc = this.device.createCommandEncoder();
         enc.copyBufferToBuffer(this.vertexBuffer, 0, nextBuf, 0, this.vertexUsedFloats * 4);
+        enc.copyBufferToBuffer(
+          this.vertexColorBuffer,
+          0,
+          nextColorBuf,
+          0,
+          (this.vertexUsedFloats / VERTEX_FLOATS) * 4,
+        );
         this.device.queue.submit([enc.finish()]);
       }
       this.vertexBuffer.destroy();
+      this.vertexColorBuffer.destroy();
       this.vertexBuffer = nextBuf;
+      this.vertexColorBuffer = nextColorBuf;
       this.vertexCapacityFloats = nextCap;
     }
 
@@ -841,6 +868,14 @@ export class WebGPURenderer {
       geo.vertices.buffer,
       geo.vertices.byteOffset,
       geo.vertices.byteLength,
+    );
+    const packedColors = packVertexColorsUnorm8(geo.colors, geo.vertexCount);
+    this.device.queue.writeBuffer(
+      this.vertexColorBuffer,
+      baseVertex * 4,
+      packedColors.buffer,
+      packedColors.byteOffset,
+      packedColors.byteLength,
     );
     this.device.queue.writeBuffer(
       this.indexBuffer,
@@ -1706,6 +1741,7 @@ export class WebGPURenderer {
     // Phase 1: Opaque & Alpha-Mask batches (depthWriteEnabled: true, GPU indirect)
     if (opaqueBatches.length > 0) {
       mainPass.setVertexBuffer(0, this.vertexBuffer);
+      mainPass.setVertexBuffer(1, this.vertexColorBuffer);
       mainPass.setIndexBuffer(this.indexBuffer, 'uint32');
 
       let activePipe: GPURenderPipeline | null = null;
@@ -1770,6 +1806,7 @@ export class WebGPURenderer {
     // Phase 2: Dedicated Back-to-Front Sorted Transparent Pass (depthWriteEnabled: false, alpha blend + SSR refraction)
     if (transparentRuns.length > 0) {
       transPass.setVertexBuffer(0, this.vertexBuffer);
+      transPass.setVertexBuffer(1, this.vertexColorBuffer);
       transPass.setIndexBuffer(this.indexBuffer, 'uint32');
 
       let activePipe: GPURenderPipeline | null = null;
@@ -1910,6 +1947,7 @@ export class WebGPURenderer {
     for (const ps of this.gpuParticles) ps.dispose();
     this.gpuParticles.clear();
     this.vertexBuffer.destroy();
+    this.vertexColorBuffer.destroy();
     this.indexBuffer.destroy();
     this.skinVertexBuffer.destroy();
     this.jointMatricesBuffer.destroy();

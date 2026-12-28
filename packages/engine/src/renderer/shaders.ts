@@ -1156,6 +1156,7 @@ ${PBR_SHARED_FUNCTIONS}
 struct VertexInFast {
   @location(0) position: vec3<f32>,
   @location(1) normal: vec3<f32>,
+  @location(5) color: vec4<f32>,
 };
 
 struct VertexOutFast {
@@ -1164,6 +1165,7 @@ struct VertexOutFast {
   @location(1) worldNormal: vec3<f32>,
   @location(2) detParity: f32,
   @location(3) @interpolate(flat) materialId: u32,
+  @location(4) vertColor: vec4<f32>,
 };
 
 @vertex
@@ -1183,13 +1185,14 @@ fn vs_main(in: VertexInFast, @builtin(instance_index) instIdx: u32) -> VertexOut
   out.worldNormal = worldN;
   out.detParity = detParity;
   out.materialId = instMeta.y;
+  out.vertColor = in.color;
   return out;
 }
 
 @fragment
 fn fs_main(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @location(0) vec4<f32> {
   let mat = materials[in.materialId];
-  let alpha = mat.baseColor.a;
+  let alpha = mat.baseColor.a * in.vertColor.a;
   let alphaMode = u32(mat.extra.w);
   if (alphaMode == 1u && alpha < mat.extra.x) {
     discard;
@@ -1210,7 +1213,7 @@ fn fs_main(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @location
     T,
     B,
     in.clipPos.xy,
-    mat.baseColor.rgb,
+    mat.baseColor.rgb * in.vertColor.rgb,
     clamp(mat.pbrParams.x, 0.0, 1.0),
     clamp(mat.pbrParams.y, 0.04, 1.0),
     mat.emissive.rgb * mat.extParams.y,
@@ -1235,7 +1238,7 @@ fn fs_main(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @location
 @fragment
 fn fs_main_sdr(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @location(0) vec4<f32> {
   let mat = materials[in.materialId];
-  let alpha = mat.baseColor.a;
+  let alpha = mat.baseColor.a * in.vertColor.a;
   let alphaMode = u32(mat.extra.w);
   if (alphaMode == 1u && alpha < mat.extra.x) {
     discard;
@@ -1245,7 +1248,7 @@ fn fs_main_sdr(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @loca
   let emissive = mat.emissive.rgb * mat.extParams.y;
   let isUnlit = (u32(mat.pbrParams.z) & 32u) != 0u;
   if (isUnlit) {
-    return toSdrDisplay(mat.baseColor.rgb + emissive, outAlpha);
+    return toSdrDisplay(mat.baseColor.rgb * in.vertColor.rgb + emissive, outAlpha);
   }
 
   let rawN = safeNormalize3(in.worldNormal, vec3<f32>(0.0, 1.0, 0.0));
@@ -1261,7 +1264,7 @@ fn fs_main_sdr(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @loca
 
   let V = safeNormalize3(scene.cameraPos.xyz - in.worldPos, vec3<f32>(0.0, 0.0, 1.0));
   let NdotV = max(dot(N, V), 0.001);
-  let albedo = mat.baseColor.rgb;
+  let albedo = mat.baseColor.rgb * in.vertColor.rgb;
   let metallic = clamp(mat.pbrParams.x, 0.0, 1.0);
   let roughness = clamp(mat.pbrParams.y, 0.04, 1.0);
   let specFactor = clamp(mat.specularParams.w, 0.0, 1.0);
@@ -1386,6 +1389,7 @@ struct VertexOut {
   @location(5) uv1: vec2<f32>,
   @location(6) detParity: f32,
   @location(7) @interpolate(flat) materialId: u32,
+  @location(8) vertColor: vec4<f32>,
 };
 
 fn evalTexturedHDR(in: VertexOut, isFront: bool, softShadows: bool) -> vec4<f32> {
@@ -1406,13 +1410,13 @@ fn evalTexturedHDR(in: VertexOut, isFront: bool, softShadows: bool) -> vec4<f32>
   let useEmisTex = (texFlags & 16u) != 0u;
   let isUnlit    = (texFlags & 32u) != 0u;
 
-  let alpha = mat.baseColor.a * select(1.0, bcSample.a, useBaseTex);
+  let alpha = mat.baseColor.a * in.vertColor.a * select(1.0, bcSample.a, useBaseTex);
   let alphaMode = u32(mat.extra.w);
   if (alphaMode == 1u && alpha < mat.extra.x) {
     discard;
   }
 
-  let albedo = mat.baseColor.rgb * select(vec3<f32>(1.0), bcSample.rgb, useBaseTex);
+  let albedo = mat.baseColor.rgb * in.vertColor.rgb * select(vec3<f32>(1.0), bcSample.rgb, useBaseTex);
   let metallic = clamp(mat.pbrParams.x * select(1.0, mrSample.b, useMrTex), 0.0, 1.0);
   let roughness = clamp(mat.pbrParams.y * select(1.0, mrSample.g, useMrTex), 0.04, 1.0);
   let ao = mix(1.0, select(1.0, occSample.r, useOccTex), mat.emissive.w);
@@ -1486,6 +1490,7 @@ struct VertexIn {
   @location(2) uv0: vec2<f32>,
   @location(3) uv1: vec2<f32>,
   @location(4) tangent: vec4<f32>,
+  @location(5) color: vec4<f32>,
 };
 
 @vertex
@@ -1510,6 +1515,7 @@ fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
   out.uv1 = in.uv1;
   out.detParity = detParity;
   out.materialId = instMeta.y;
+  out.vertColor = in.color;
   return out;
 }
 `;
@@ -1530,6 +1536,7 @@ struct VertexIn {
   @location(2) uv0: vec2<f32>,
   @location(3) uv1: vec2<f32>,
   @location(4) tangent: vec4<f32>,
+  @location(5) color: vec4<f32>,
 };
 
 @vertex
@@ -1566,6 +1573,7 @@ fn vs_main(
   out.uv1 = in.uv1;
   out.detParity = detParity;
   out.materialId = instMeta.y;
+  out.vertColor = in.color;
   return out;
 }
 `;

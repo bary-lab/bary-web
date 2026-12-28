@@ -842,6 +842,25 @@ export class BufferGeometry {
     return this.boundingBox;
   }
 
+  /** Attaches linear per-vertex `COLOR_0` attributes (3-component RGB or 4-component RGBA per vertex). */
+  setVertexColors(colors: Float32Array | ArrayLike<number>): this {
+    const vCount = this._baryGeo.vertexCount;
+    const stride = colors.length >= vCount * 4 ? 4 : colors.length >= vCount * 3 ? 3 : 0;
+    if (stride === 0) {
+      this._baryGeo.colors = undefined;
+      return this;
+    }
+    const rgba = new Float32Array(vCount * 4);
+    for (let i = 0; i < vCount; i++) {
+      rgba[i * 4] = colors[i * stride];
+      rgba[i * 4 + 1] = colors[i * stride + 1];
+      rgba[i * 4 + 2] = colors[i * stride + 2];
+      rgba[i * 4 + 3] = stride === 4 ? colors[i * stride + 3] : 1.0;
+    }
+    this._baryGeo.colors = rgba;
+    return this;
+  }
+
   get disposed(): boolean {
     return this._disposed;
   }

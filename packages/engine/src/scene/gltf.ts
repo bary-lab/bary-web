@@ -652,6 +652,7 @@ export async function loadGLBAssetIntoScene(
         bounds: p.bounds,
         vertexCount: p.vertices.length / VERTEX_FLOATS,
         indexCount: p.indices.length,
+        colors: p.colors.length > 0 ? p.colors : undefined,
         skinJoints: hasSkin ? p.skinJoints : undefined,
         skinWeights: hasSkin ? p.skinWeights : undefined,
       };

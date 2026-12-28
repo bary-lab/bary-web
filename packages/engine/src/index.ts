@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.32';
+export const BARY_VERSION = '2.4.33';
 
 export {
   createEngine,
@@ -20,6 +20,7 @@ export {
   VERTEX_FLOATS,
   VERTEX_STRIDE_BYTES,
   computeBoundingSphereFromVertices,
+  packVertexColorsUnorm8,
   type GeometryData,
 } from './geometry/primitives.js';
 export { GPUParticleSystem, type GPUParticleOptions } from './compute/gpuParticles.js';

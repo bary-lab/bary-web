@@ -17,10 +17,43 @@ export interface GeometryData {
   bounds: BoundingSphereTuple;
   vertexCount: number;
   indexCount: number;
+  /** Optional linear per-vertex RGBA colors (`COLOR_0`, 4 floats per vertex, or 3 floats RGB). */
+  colors?: Float32Array;
   /** Optional skeletal skinning joint indices (4 x u16 per vertex). */
   skinJoints?: Uint16Array;
   /** Optional skeletal skinning weights (4 x f32 per vertex). */
   skinWeights?: Float32Array;
+}
+
+/**
+ * Packs optional linear glTF 2.0 `COLOR_0` per-vertex colors (RGB or RGBA) into tightly aligned
+ * 4-byte `unorm8x4` GPU vertex buffer data (defaulting to `[255, 255, 255, 255]` multiplicative identity).
+ */
+export function packVertexColorsUnorm8(
+  colors: Float32Array | ArrayLike<number> | undefined,
+  vertexCount: number,
+): Uint8Array {
+  const count = Math.max(0, Math.floor(vertexCount));
+  const out = new Uint8Array(count * 4);
+  if (!colors || colors.length === 0) {
+    out.fill(255);
+    return out;
+  }
+  const stride = colors.length >= count * 4 ? 4 : colors.length >= count * 3 ? 3 : 0;
+  if (stride === 0) {
+    out.fill(255);
+    return out;
+  }
+  const toU8 = (v: number) => (Number.isFinite(v) ? Math.round(Math.max(0, Math.min(1, v)) * 255) : 255);
+  for (let i = 0; i < count; i++) {
+    const src = i * stride;
+    const dst = i * 4;
+    out[dst] = toU8(colors[src]);
+    out[dst + 1] = toU8(colors[src + 1]);
+    out[dst + 2] = toU8(colors[src + 2]);
+    out[dst + 3] = stride === 4 ? toU8(colors[src + 3]) : 255;
+  }
+  return out;
 }
 
 export function computeBoundingSphereFromVertices(vertices: Float32Array): BoundingSphereTuple {
