@@ -65,6 +65,11 @@ export interface IREnvironment {
   toneMapping?: IRToneMapping;
   fogColor?: ColorRGB;
   fogDensity?: number;
+  fogHeightFalloff?: number;
+  fogAnisotropy?: number;
+  bloomIntensity?: number;
+  bloomThreshold?: number;
+  vignette?: number;
 }
 
 export type IRCameraProjection = 'perspective' | 'orthographic';
@@ -460,6 +465,46 @@ export function validateSceneIR(input: unknown): IRParseResult {
         path: '$.environment.fogDensity',
         code: 'INVALID_FOG_DENSITY',
         message: 'environment.fogDensity must be a finite number >= 0.',
+        severity: 'error',
+      });
+    }
+    if (env.fogHeightFalloff !== undefined && (!isFiniteNumber(env.fogHeightFalloff) || env.fogHeightFalloff < 0)) {
+      errors.push({
+        path: '$.environment.fogHeightFalloff',
+        code: 'INVALID_FOG_HEIGHT_FALLOFF',
+        message: 'environment.fogHeightFalloff must be a finite number >= 0.',
+        severity: 'error',
+      });
+    }
+    if (env.fogAnisotropy !== undefined && (!isFiniteNumber(env.fogAnisotropy) || env.fogAnisotropy < -0.95 || env.fogAnisotropy > 0.95)) {
+      errors.push({
+        path: '$.environment.fogAnisotropy',
+        code: 'INVALID_FOG_ANISOTROPY',
+        message: 'environment.fogAnisotropy must be a finite number in [-0.95, 0.95].',
+        severity: 'error',
+      });
+    }
+    if (env.bloomIntensity !== undefined && (!isFiniteNumber(env.bloomIntensity) || env.bloomIntensity < 0)) {
+      errors.push({
+        path: '$.environment.bloomIntensity',
+        code: 'INVALID_BLOOM_INTENSITY',
+        message: 'environment.bloomIntensity must be a finite number >= 0.',
+        severity: 'error',
+      });
+    }
+    if (env.bloomThreshold !== undefined && (!isFiniteNumber(env.bloomThreshold) || env.bloomThreshold < 0)) {
+      errors.push({
+        path: '$.environment.bloomThreshold',
+        code: 'INVALID_BLOOM_THRESHOLD',
+        message: 'environment.bloomThreshold must be a finite number >= 0.',
+        severity: 'error',
+      });
+    }
+    if (env.vignette !== undefined && (!isFiniteNumber(env.vignette) || env.vignette < 0 || env.vignette > 1)) {
+      errors.push({
+        path: '$.environment.vignette',
+        code: 'INVALID_VIGNETTE',
+        message: 'environment.vignette must be a finite number in [0, 1].',
         severity: 'error',
       });
     }

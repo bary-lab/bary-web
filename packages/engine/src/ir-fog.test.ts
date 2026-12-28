@@ -90,4 +90,75 @@ describe('BarySceneIR v1 atmospheric fog interop (v2.4.45)', () => {
 
     world.dispose();
   });
+
+  it('validates and round-trips height-fog and post-process optics fields (v2.4.50)', async () => {
+    expect(
+      validateSceneIR(
+        makeBaseIR({
+          fogDensity: 0.03,
+          fogHeightFalloff: 0.14,
+          fogAnisotropy: 0.68,
+          bloomIntensity: 0.28,
+          bloomThreshold: 1.15,
+          vignette: 0.22,
+        }),
+      ).ok,
+    ).toBe(true);
+
+    expect(validateSceneIR(makeBaseIR({ fogHeightFalloff: -0.1 })).errors.some((e) => e.code === 'INVALID_FOG_HEIGHT_FALLOFF')).toBe(true);
+    expect(validateSceneIR(makeBaseIR({ fogAnisotropy: 1.2 })).errors.some((e) => e.code === 'INVALID_FOG_ANISOTROPY')).toBe(true);
+    expect(validateSceneIR(makeBaseIR({ bloomIntensity: -0.5 })).errors.some((e) => e.code === 'INVALID_BLOOM_INTENSITY')).toBe(true);
+    expect(validateSceneIR(makeBaseIR({ bloomThreshold: -1.0 })).errors.some((e) => e.code === 'INVALID_BLOOM_THRESHOLD')).toBe(true);
+    expect(validateSceneIR(makeBaseIR({ vignette: 1.5 })).errors.some((e) => e.code === 'INVALID_VIGNETTE')).toBe(true);
+
+    const mod = await loadBaryWasm();
+    const world = new WasmWorld(mod, 32);
+    const renderer = {
+      exposure: 1.0,
+      skyHorizon: [0.05, 0.08, 0.14] as [number, number, number],
+      toneMapping: 'agx-punchy' as const,
+      fogColor: [0, 0, 0] as [number, number, number],
+      fogDensity: 0,
+      fogHeightFalloff: 0,
+      fogAnisotropy: 0,
+      bloomIntensity: 0.32,
+      bloomThreshold: 1.08,
+      vignette: 0.18,
+    };
+    const sceneLike: IRSceneLike = {
+      world,
+      camera: new PerspectiveCamera(),
+      materials: new MaterialTable(),
+      lights: new LightRig(),
+      renderer,
+      registerMaterial: () => 0,
+      spawn: () => new EntityHandle(world, world.spawn(0, 0, 1)),
+      spawnGroup: () => new EntityHandle(world, world.spawn(0xffff_ffff, 0, 0)),
+    };
+
+    const ir = makeBaseIR({
+      fogColor: [0.22, 0.48, 0.72],
+      fogDensity: 0.032,
+      fogHeightFalloff: 0.16,
+      fogAnisotropy: 0.64,
+      bloomIntensity: 0.24,
+      bloomThreshold: 1.25,
+      vignette: 0.14,
+    });
+    const binding = importSceneIR(ir, sceneLike);
+    expect(renderer.fogHeightFalloff).toBeCloseTo(0.16, 6);
+    expect(renderer.fogAnisotropy).toBeCloseTo(0.64, 6);
+    expect(renderer.bloomIntensity).toBeCloseTo(0.24, 6);
+    expect(renderer.bloomThreshold).toBeCloseTo(1.25, 6);
+    expect(renderer.vignette).toBeCloseTo(0.14, 6);
+
+    const exported = exportSceneIR(sceneLike, { binding });
+    expect(exported.environment.fogHeightFalloff).toBeCloseTo(0.16, 6);
+    expect(exported.environment.fogAnisotropy).toBeCloseTo(0.64, 6);
+    expect(exported.environment.bloomIntensity).toBeCloseTo(0.24, 6);
+    expect(exported.environment.bloomThreshold).toBeCloseTo(1.25, 6);
+    expect(exported.environment.vignette).toBeCloseTo(0.14, 6);
+
+    world.dispose();
+  });
 });

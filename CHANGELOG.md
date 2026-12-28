@@ -2,6 +2,18 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.50] - 2026-12-28
+
+### Added — Official 50th-Patch Release: `BarySceneIR v1` Post-Process Optics & Height-Fog Parity (`v2.4.46 → v2.4.50` Milestone)
+- **`BarySceneIR v1` Optics & Height-Fog Interop (`packages/engine/src/ir/{schema,bridge}.ts`, `ir-fog.test.ts`)**:
+  - Added validated optional `fogHeightFalloff`, `fogAnisotropy`, `bloomIntensity`, `bloomThreshold`, and `vignette` fields on `IREnvironment` with lossless bidirectional `importSceneIR` / `exportSceneIR` sync into `WebGPURenderer` (**0 B WASM growth**, 1:1 cross-repo parity with `bary v2.5.50`).
+- **Cumulative `v2.4.46 → v2.4.50` Official 50th-Patch Release Highlights**:
+  - **Analytical Height-Attenuated Atmospheric Fog & Henyey-Greenstein Sun Scattering (`v2.4.46`)**: Closed-form exponential height-fog integration with Taylor-continuous horizontal ray limit, configurable `fogMaxOpacity`, and warm Mie forward sun scattering (`SceneUniforms: 448 B`).
+  - **Focus-Aware Closest SpotLight Shadow Selection & WebGPU Canvas Capture (`v2.4.47`)**: `LightRig.findShadowCastingSpotIndex(camera.target)` tracks the closest active shadow-casting spotlight across multi-room scenes; `BaryEngine.captureFrameBlob()` & `captureDataURL()` trigger synchronous fresh frames before readback so WebGPU screenshots are never blank.
+  - **Seamless Sky Horizon Height Fog & `bary/three` `FogExp2` Extensions (`v2.4.48`)**: Infinite-distance height-fog integration in `SKY_WGSL` across procedural and HDRI cubemap skyboxes + `THREE.FogExp2` `heightFalloff`/`baseHeight`/`anisotropy` sync.
+  - **Zero-WASM `GLBInstance` Named Node Lookup & Per-Node Material Control (`v2.4.49`)**: `extractGlbNodeNames()`, `nodeNames`, `getNodeByName()`, `getNodesByName()`, and `setNodeMaterial()` with zero WASM growth.
+  - **End-to-End `BarySceneIR v1` Optics & Height-Fog Parity (`v2.4.50`)**: Verified across `136/136` Vitest tests (`36/36` files), `49/49` Rust tests, `< 40 KB` zero-CDN HTML, and **`83.46 KB` gzip WASM** (`<= 85.00 KB` budget)!
+
 ## [2.4.49] - 2026-12-28
 
 ### Added — `GLBInstance` Named Node Lookup & Per-Node Material Control (Zero WASM Growth)

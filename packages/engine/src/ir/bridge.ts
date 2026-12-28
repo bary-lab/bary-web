@@ -72,6 +72,11 @@ export interface IRSceneLike {
     toneMapping?: ToneMappingMode;
     fogColor?: ColorRGB;
     fogDensity?: number;
+    fogHeightFalloff?: number;
+    fogAnisotropy?: number;
+    bloomIntensity?: number;
+    bloomThreshold?: number;
+    vignette?: number;
   };
   readonly physics?: {
     addBody(
@@ -335,6 +340,21 @@ export function importSceneIR(
     } else if ('fogDensity' in scene.renderer) {
       scene.renderer.fogDensity = 0;
     }
+    if (snapshot.environment.fogHeightFalloff !== undefined) {
+      scene.renderer.fogHeightFalloff = Math.max(0, snapshot.environment.fogHeightFalloff);
+    }
+    if (snapshot.environment.fogAnisotropy !== undefined) {
+      scene.renderer.fogAnisotropy = Math.max(-0.85, Math.min(0.92, snapshot.environment.fogAnisotropy));
+    }
+    if (snapshot.environment.bloomIntensity !== undefined) {
+      scene.renderer.bloomIntensity = Math.max(0, snapshot.environment.bloomIntensity);
+    }
+    if (snapshot.environment.bloomThreshold !== undefined) {
+      scene.renderer.bloomThreshold = Math.max(0, snapshot.environment.bloomThreshold);
+    }
+    if (snapshot.environment.vignette !== undefined) {
+      scene.renderer.vignette = Math.max(0, Math.min(1, snapshot.environment.vignette));
+    }
   }
 
   // 2. Active Camera
@@ -547,23 +567,37 @@ export function exportSceneIR(
   const liveToneMapping = scene.renderer?.toneMapping;
   const liveFogDensity = scene.renderer?.fogDensity;
   const liveFogColor = scene.renderer?.fogColor;
-  const fogPatch: Partial<Pick<IREnvironment, 'fogColor' | 'fogDensity'>> =
-    liveFogDensity !== undefined
-      ? liveFogDensity > 0
-        ? {
-            fogDensity: roundClean(liveFogDensity),
-            ...(liveFogColor
-              ? {
-                  fogColor: [
-                    roundClean(liveFogColor[0]),
-                    roundClean(liveFogColor[1]),
-                    roundClean(liveFogColor[2]),
-                  ] as ColorRGB,
-                }
-              : {}),
-          }
-        : {}
-      : {};
+  const liveFogFalloff = scene.renderer?.fogHeightFalloff;
+  const liveFogAniso = scene.renderer?.fogAnisotropy;
+  const liveBloomInt = scene.renderer?.bloomIntensity;
+  const liveBloomThresh = scene.renderer?.bloomThreshold;
+  const liveVignette = scene.renderer?.vignette;
+  const fogPatch: Partial<
+    Pick<
+      IREnvironment,
+      'fogColor' | 'fogDensity' | 'fogHeightFalloff' | 'fogAnisotropy' | 'bloomIntensity' | 'bloomThreshold' | 'vignette'
+    >
+  > = {
+    ...(liveFogDensity !== undefined && liveFogDensity > 0
+      ? {
+          fogDensity: roundClean(liveFogDensity),
+          ...(liveFogColor
+            ? {
+                fogColor: [
+                  roundClean(liveFogColor[0]),
+                  roundClean(liveFogColor[1]),
+                  roundClean(liveFogColor[2]),
+                ] as ColorRGB,
+              }
+            : {}),
+          ...(liveFogFalloff !== undefined && liveFogFalloff > 0 ? { fogHeightFalloff: roundClean(liveFogFalloff) } : {}),
+          ...(liveFogAniso !== undefined && Math.abs(liveFogAniso) > 1e-4 ? { fogAnisotropy: roundClean(liveFogAniso) } : {}),
+        }
+      : {}),
+    ...(liveBloomInt !== undefined ? { bloomIntensity: roundClean(Math.max(0, liveBloomInt)) } : {}),
+    ...(liveBloomThresh !== undefined ? { bloomThreshold: roundClean(Math.max(0, liveBloomThresh)) } : {}),
+    ...(liveVignette !== undefined ? { vignette: roundClean(Math.max(0, Math.min(1, liveVignette))) } : {}),
+  };
   const environment: IREnvironment = binding
     ? {
         ...binding.sourceIR.environment,
@@ -581,8 +615,19 @@ export function exportSceneIR(
                       roundClean(liveFogColor[2]),
                     ] as ColorRGB)
                   : undefined,
+              fogHeightFalloff:
+                liveFogDensity > 0 && liveFogFalloff !== undefined && liveFogFalloff > 0
+                  ? roundClean(liveFogFalloff)
+                  : undefined,
+              fogAnisotropy:
+                liveFogDensity > 0 && liveFogAniso !== undefined && Math.abs(liveFogAniso) > 1e-4
+                  ? roundClean(liveFogAniso)
+                  : undefined,
             }
           : {}),
+        ...(liveBloomInt !== undefined ? { bloomIntensity: roundClean(Math.max(0, liveBloomInt)) } : {}),
+        ...(liveBloomThresh !== undefined ? { bloomThreshold: roundClean(Math.max(0, liveBloomThresh)) } : {}),
+        ...(liveVignette !== undefined ? { vignette: roundClean(Math.max(0, Math.min(1, liveVignette))) } : {}),
       }
     : {
         background: scene.renderer?.skyHorizon
@@ -599,6 +644,8 @@ export function exportSceneIR(
       };
   if (environment.fogDensity === undefined) delete environment.fogDensity;
   if (environment.fogColor === undefined) delete environment.fogColor;
+  if (environment.fogHeightFalloff === undefined) delete environment.fogHeightFalloff;
+  if (environment.fogAnisotropy === undefined) delete environment.fogAnisotropy;
 
   // Cameras
   const liveCamState: Omit<IRCamera, 'id' | 'name' | 'active'> = {
