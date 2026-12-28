@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.42';
+export const BARY_VERSION = '2.4.43';
 
 export {
   createEngine,
@@ -24,7 +24,7 @@ export {
   type GeometryData,
 } from './geometry/primitives.js';
 export { GPUParticleSystem, type GPUParticleOptions } from './compute/gpuParticles.js';
-export { OrbitControls, type OrbitControlsOptions } from './controls/orbit.js';
+export { OrbitControls, type OrbitControlsOptions, type OrbitFlyToOptions } from './controls/orbit.js';
 export { PerspectiveCamera, type CameraOptions, type CameraProjection } from './scene/camera.js';
 export { applyCameraLensShift } from './math/types.js';
 export { EntityHandle } from './scene/entity.js';
@@ -157,6 +157,7 @@ export {
   GLBAsset,
   applyGlbCamera,
   type GLBInstance,
+  type WorldBounds,
   type InstantiateGLBOptions,
   type LoadedGlbCamera,
   type LoadedGLBResult,

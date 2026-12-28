@@ -103,6 +103,14 @@ export function applyGlbCamera(camera: PerspectiveCamera, glbCam: LoadedGlbCamer
   camera.updateMatrices();
 }
 
+export interface WorldBounds {
+  min: Vec3Tuple;
+  max: Vec3Tuple;
+  center: Vec3Tuple;
+  size: Vec3Tuple;
+  radius: number;
+}
+
 export interface GLBInstance {
   readonly root: EntityHandle;
   readonly entities: EntityHandle[];
@@ -115,6 +123,16 @@ export interface GLBInstance {
   setTime(timeSec: number): void;
   setSpeed(speed: number): void;
   setPlaying(playing: boolean): void;
+  /** Computes the tight live world-space AABB across all alive mesh primitives in this instance (Arvo transform). */
+  computeWorldBounds(): WorldBounds | null;
+  /** Shows or hides all mesh entities in this GLB hierarchy. */
+  setVisible(visible: boolean): void;
+  /** Enables or disables shadow casting across all mesh entities in this GLB hierarchy. */
+  setCastShadow(cast: boolean): void;
+  /** Temporarily overrides every mesh entity's material (e.g. clay look-dev or highlight); undo with `restoreMaterials()`. */
+  setMaterialOverride(materialId: number): void;
+  /** Restores each mesh entity's original glTF PBR material after `setMaterialOverride()`. */
+  restoreMaterials(): void;
   dispose(): void;
 }
 
@@ -208,6 +226,7 @@ export class GLBAsset {
     });
 
     const entities: EntityHandle[] = [root];
+    const meshBindings: { handle: EntityHandle; primIndex: number; originalMaterialId: number }[] = [];
     const loadedCameras: LoadedGlbCamera[] = [];
     const nodeHandles: EntityHandle[] = [];
     const nodeEntityIds = new Uint32Array(parsed.nodes.length);
@@ -223,6 +242,7 @@ export class GLBAsset {
           negativeScale: rootNeg,
         });
         entities.push(handle);
+        meshBindings.push({ handle, primIndex: i, originalMaterialId: this.primMatIds[i] });
       }
     } else {
       for (let i = 0; i < parsed.nodes.length; i++) {
@@ -246,6 +266,7 @@ export class GLBAsset {
           nodeHandles.push(handle);
           nodeEntityIds[i] = handle.id;
           entities.push(handle);
+          meshBindings.push({ handle, primIndex: pi, originalMaterialId: this.primMatIds[pi] });
           if (isSkinned) {
             skinnedNodeTargets.push({
               nodeIndex: i,
@@ -276,6 +297,7 @@ export class GLBAsset {
               negativeScale: nodeNegativeScale,
             });
             entities.push(child);
+            meshBindings.push({ handle: child, primIndex: pi, originalMaterialId: this.primMatIds[pi] });
             if (isSkinned) {
               skinnedChildren.push(child.id);
             }
@@ -506,6 +528,113 @@ export class GLBAsset {
         if (instanceDisposed || animInstId === null) return;
         scene.world.setAnimationPlaying(animInstId, playing);
       },
+      computeWorldBounds(): WorldBounds | null {
+        if (instanceDisposed || meshBindings.length === 0) return null;
+        scene.world.step();
+        const wm = scene.world.views().worldMatrices;
+        let minX = Infinity;
+        let minY = Infinity;
+        let minZ = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        let maxZ = -Infinity;
+        let found = false;
+
+        for (let i = 0; i < meshBindings.length; i++) {
+          const b = meshBindings[i];
+          if (!b.handle.alive) continue;
+          const prim = parsed.primitives[b.primIndex];
+          if (!prim) continue;
+          const lMin = prim.aabbMin;
+          const lMax = prim.aabbMax;
+          if (
+            !Number.isFinite(lMin[0]) ||
+            !Number.isFinite(lMax[0]) ||
+            lMin[0] > lMax[0]
+          ) {
+            continue;
+          }
+          // Exact Arvo (1990) affine-transformed AABB bounds in column-major 4x4 matrix
+          const o = b.handle.slot * 16;
+          const tx = wm[o + 12];
+          const ty = wm[o + 13];
+          const tz = wm[o + 14];
+          let bMinX = tx;
+          let bMaxX = tx;
+          let bMinY = ty;
+          let bMaxY = ty;
+          let bMinZ = tz;
+          let bMaxZ = tz;
+
+          for (let col = 0; col < 3; col++) {
+            const lo = lMin[col];
+            const hi = lMax[col];
+            const mx = wm[o + col * 4];
+            const my = wm[o + col * 4 + 1];
+            const mz = wm[o + col * 4 + 2];
+            const ax = mx * lo;
+            const bx = mx * hi;
+            bMinX += ax < bx ? ax : bx;
+            bMaxX += ax < bx ? bx : ax;
+            const ay = my * lo;
+            const by = my * hi;
+            bMinY += ay < by ? ay : by;
+            bMaxY += ay < by ? by : ay;
+            const az = mz * lo;
+            const bz = mz * hi;
+            bMinZ += az < bz ? az : bz;
+            bMaxZ += az < bz ? bz : az;
+          }
+
+          if (bMinX < minX) minX = bMinX;
+          if (bMinY < minY) minY = bMinY;
+          if (bMinZ < minZ) minZ = bMinZ;
+          if (bMaxX > maxX) maxX = bMaxX;
+          if (bMaxY > maxY) maxY = bMaxY;
+          if (bMaxZ > maxZ) maxZ = bMaxZ;
+          found = true;
+        }
+
+        if (!found) return null;
+        const sx = maxX - minX;
+        const sy = maxY - minY;
+        const sz = maxZ - minZ;
+        return {
+          min: [minX, minY, minZ],
+          max: [maxX, maxY, maxZ],
+          center: [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5],
+          size: [sx, sy, sz],
+          radius: Math.hypot(sx, sy, sz) * 0.5,
+        };
+      },
+      setVisible(visible: boolean) {
+        if (instanceDisposed) return;
+        for (let i = 0; i < meshBindings.length; i++) {
+          const h = meshBindings[i].handle;
+          if (h.alive) h.setVisible(visible);
+        }
+      },
+      setCastShadow(cast: boolean) {
+        if (instanceDisposed) return;
+        for (let i = 0; i < meshBindings.length; i++) {
+          const h = meshBindings[i].handle;
+          if (h.alive) h.setCastShadow(cast);
+        }
+      },
+      setMaterialOverride(materialId: number) {
+        if (instanceDisposed) return;
+        for (let i = 0; i < meshBindings.length; i++) {
+          const h = meshBindings[i].handle;
+          if (h.alive) h.setMaterial(materialId);
+        }
+      },
+      restoreMaterials() {
+        if (instanceDisposed) return;
+        for (let i = 0; i < meshBindings.length; i++) {
+          const b = meshBindings[i];
+          if (b.handle.alive) b.handle.setMaterial(b.originalMaterialId);
+        }
+      },
       dispose() {
         if (instanceDisposed) return;
         instanceDisposed = true;
@@ -711,6 +840,11 @@ export async function loadGLBIntoScene(
     setTime: inst.setTime,
     setSpeed: inst.setSpeed,
     setPlaying: inst.setPlaying,
+    computeWorldBounds: inst.computeWorldBounds,
+    setVisible: inst.setVisible,
+    setCastShadow: inst.setCastShadow,
+    setMaterialOverride: inst.setMaterialOverride,
+    restoreMaterials: inst.restoreMaterials,
     dispose: inst.dispose,
     asset,
     meshCount: asset.meshCount,

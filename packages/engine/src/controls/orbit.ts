@@ -14,6 +14,52 @@ export interface OrbitControlsOptions {
   autoRotateSpeed?: number;
 }
 
+export interface OrbitFlyToOptions {
+  /** Destination camera eye position (derives `radius`, `theta`, `phi` relative to `target`). */
+  position?: Vec3Tuple;
+  /** Destination orbit target point. */
+  target?: Vec3Tuple;
+  /** Explicit spherical distance from `target` (used when `position` is omitted). */
+  radius?: number;
+  /** Explicit azimuth angle in radians (used when `position` is omitted). */
+  theta?: number;
+  /** Explicit polar angle in radians from `+Y` (used when `position` is omitted). */
+  phi?: number;
+  /** Optional orthographic half-height transition target. */
+  orthoHalfHeight?: number;
+  /** Flight duration in seconds (`<= 0` snaps immediately; default `0.75`). */
+  durationSec?: number;
+  /** Invoked once when the camera arrives at the destination. */
+  onComplete?: () => void;
+}
+
+interface ActiveFlyTo {
+  elapsed: number;
+  duration: number;
+  startTarget: Vec3Tuple;
+  endTarget: Vec3Tuple;
+  startRadius: number;
+  endRadius: number;
+  startTheta: number;
+  deltaTheta: number;
+  startPhi: number;
+  endPhi: number;
+  startOrtho: number;
+  endOrtho: number;
+  onComplete?: () => void;
+}
+
+function shortestAngleDelta(from: number, to: number): number {
+  let d = (to - from) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+function easeInOutCubic(t: number): number {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) * 0.5;
+}
+
 /**
  * Smooth damped spherical orbit controller with mouse drag, true camera-basis pan,
  * perspective & orthographic wheel zoom, 2-finger touch pinch/pan, and AABB `focusBounds()`.
@@ -50,6 +96,7 @@ export class OrbitControls {
   private lastPinchDist = 0;
   private lastPinchMidX = 0;
   private lastPinchMidY = 0;
+  private activeFly: ActiveFlyTo | null = null;
   private disposed = false;
 
   constructor(
@@ -97,6 +144,7 @@ export class OrbitControls {
   }
 
   setOrbit(radius: number, theta: number, phi: number, target?: Vec3Tuple): void {
+    this.activeFly = null;
     this.targetRadius = Math.max(this.minDistance, Math.min(this.maxDistance, radius));
     this.targetTheta = theta;
     this.targetPhi = Math.max(0.08, Math.min(Math.PI - 0.08, phi));
@@ -175,8 +223,133 @@ export class OrbitControls {
     this.targetOrthoHalfHeight = this.orthoHalfHeight;
   }
 
+  get isFlying(): boolean {
+    return this.activeFly !== null;
+  }
+
+  /** Cancels any active `flyTo()` transition cleanly without elastic snapback. */
+  cancelFlyTo(): void {
+    if (!this.activeFly) return;
+    this.activeFly = null;
+    this.targetGoal[0] = this.target[0];
+    this.targetGoal[1] = this.target[1];
+    this.targetGoal[2] = this.target[2];
+    this.targetRadius = this.radius;
+    this.targetTheta = this.theta;
+    this.targetPhi = this.phi;
+    this.targetOrthoHalfHeight = this.orthoHalfHeight;
+  }
+
+  /**
+   * Smoothly animates the camera to a target viewpoint over `durationSec` using cubic ease-in-out
+   * along the shortest azimuth arc (`[-pi, pi]`). Cancelled immediately on manual pointer or wheel input.
+   */
+  flyTo(options: OrbitFlyToOptions): void {
+    if (this.disposed) return;
+    const endTarget: Vec3Tuple = options.target
+      ? [options.target[0], options.target[1], options.target[2]]
+      : [this.target[0], this.target[1], this.target[2]];
+
+    let endRadius = this.radius;
+    let endTheta = this.theta;
+    let endPhi = this.phi;
+    if (options.position) {
+      const dx = options.position[0] - endTarget[0];
+      const dy = options.position[1] - endTarget[1];
+      const dz = options.position[2] - endTarget[2];
+      const dist = Math.hypot(dx, dy, dz);
+      endRadius = Math.max(this.minDistance, Math.min(this.maxDistance, dist));
+      endTheta = Math.atan2(dx, dz);
+      endPhi = Math.acos(Math.max(-0.999, Math.min(0.999, dy / Math.max(dist, 1e-5))));
+    } else {
+      if (options.radius !== undefined && Number.isFinite(options.radius)) {
+        endRadius = Math.max(this.minDistance, Math.min(this.maxDistance, options.radius));
+      }
+      if (options.theta !== undefined && Number.isFinite(options.theta)) {
+        endTheta = options.theta;
+      }
+      if (options.phi !== undefined && Number.isFinite(options.phi)) {
+        endPhi = options.phi;
+      }
+    }
+    endPhi = Math.max(0.08, Math.min(Math.PI - 0.08, endPhi));
+
+    const endOrtho =
+      options.orthoHalfHeight !== undefined && Number.isFinite(options.orthoHalfHeight)
+        ? Math.max(this.minOrthoHalfHeight, Math.min(this.maxOrthoHalfHeight, options.orthoHalfHeight))
+        : this.orthoHalfHeight;
+
+    const duration =
+      options.durationSec !== undefined && Number.isFinite(options.durationSec)
+        ? Math.max(0, options.durationSec)
+        : 0.75;
+
+    if (duration <= 0) {
+      this.activeFly = null;
+      this.target[0] = endTarget[0];
+      this.target[1] = endTarget[1];
+      this.target[2] = endTarget[2];
+      this.targetGoal[0] = endTarget[0];
+      this.targetGoal[1] = endTarget[1];
+      this.targetGoal[2] = endTarget[2];
+      this.radius = endRadius;
+      this.targetRadius = endRadius;
+      this.theta = endTheta;
+      this.targetTheta = endTheta;
+      this.phi = endPhi;
+      this.targetPhi = endPhi;
+      this.orthoHalfHeight = endOrtho;
+      this.targetOrthoHalfHeight = endOrtho;
+      this.applyToCamera();
+      options.onComplete?.();
+      return;
+    }
+
+    this.activeFly = {
+      elapsed: 0,
+      duration,
+      startTarget: [this.target[0], this.target[1], this.target[2]],
+      endTarget,
+      startRadius: this.radius,
+      endRadius,
+      startTheta: this.theta,
+      deltaTheta: shortestAngleDelta(this.theta, endTheta),
+      startPhi: this.phi,
+      endPhi,
+      startOrtho: this.orthoHalfHeight,
+      endOrtho,
+      onComplete: options.onComplete,
+    };
+  }
+
   update(dt: number): void {
     if (this.disposed) return;
+    if (this.activeFly) {
+      const fly = this.activeFly;
+      fly.elapsed += Math.max(0, dt);
+      const t = Math.min(1, fly.elapsed / fly.duration);
+      const e = easeInOutCubic(t);
+      this.target[0] = fly.startTarget[0] + (fly.endTarget[0] - fly.startTarget[0]) * e;
+      this.target[1] = fly.startTarget[1] + (fly.endTarget[1] - fly.startTarget[1]) * e;
+      this.target[2] = fly.startTarget[2] + (fly.endTarget[2] - fly.startTarget[2]) * e;
+      this.targetGoal[0] = this.target[0];
+      this.targetGoal[1] = this.target[1];
+      this.targetGoal[2] = this.target[2];
+      this.radius = fly.startRadius + (fly.endRadius - fly.startRadius) * e;
+      this.targetRadius = this.radius;
+      this.theta = fly.startTheta + fly.deltaTheta * e;
+      this.targetTheta = this.theta;
+      this.phi = fly.startPhi + (fly.endPhi - fly.startPhi) * e;
+      this.targetPhi = this.phi;
+      this.orthoHalfHeight = fly.startOrtho + (fly.endOrtho - fly.startOrtho) * e;
+      this.targetOrthoHalfHeight = this.orthoHalfHeight;
+      this.applyToCamera();
+      if (t >= 1) {
+        this.activeFly = null;
+        fly.onComplete?.();
+      }
+      return;
+    }
     if (this.autoRotate && !this.dragging && this.activePointers.size === 0) {
       this.targetTheta += this.autoRotateSpeed * dt;
     }
@@ -263,6 +436,7 @@ export class OrbitControls {
   };
 
   private readonly onPointerDown = (e: PointerEvent) => {
+    this.cancelFlyTo();
     const pid = e.pointerId ?? 0;
     this.activePointers.set(pid, { x: e.clientX, y: e.clientY });
     if (this.activePointers.size >= 2) {
@@ -328,6 +502,7 @@ export class OrbitControls {
 
   private readonly onWheel = (e: WheelEvent) => {
     e.preventDefault();
+    this.cancelFlyTo();
     const factor = Math.exp(e.deltaY * this.zoomSpeed);
     this.applyZoomFactor(factor);
   };

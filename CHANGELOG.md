@@ -2,6 +2,16 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.43] - 2026-12-28
+
+### Added — `GLBInstance` World-Bounds & Material/Visibility Ergonomics + `OrbitControls.flyTo()` Smooth Camera Transitions (Zero WASM Growth)
+- **`GLBInstance` Hierarchy Ergonomics (`packages/engine/src/scene/gltf.ts`, `index.ts`, `glb-ergonomics.test.ts`)**:
+  - Added `computeWorldBounds(): WorldBounds | null` using exact Arvo (1990) affine-transformed AABBs across every alive primitive in the GLB hierarchy so callers can immediately frame any imported model (`controls.focusBounds(b.min, b.max)`).
+  - Added `setVisible(visible)`, `setCastShadow(cast)`, `setMaterialOverride(materialId)`, and `restoreMaterials()` (restoring each mesh primitive's exact original PBR material ID).
+- **Smooth Animated `OrbitControls.flyTo()` (`packages/engine/src/controls/orbit.ts`, `index.ts`, `glb-ergonomics.test.ts`)**:
+  - Added `flyTo(options: OrbitFlyToOptions)`, `cancelFlyTo()`, and `readonly isFlying` with cubic ease-in-out interpolation across target, distance, spherical orbit, and orthographic `orthoHalfHeight`.
+  - Takes the exact shortest azimuth arc across the `±π` seam (`shortestAngleDelta`) and cancels immediately without snapback on manual `pointerdown` or `wheel` interaction (**0 B WASM growth**).
+
 ## [2.4.42] - 2026-12-28
 
 ### Added & Fixed — Projection-Agnostic Binary-Refined Screen-Space Reflections (`ssrSurfaceMode`, True Normal Orientation & 4-Step Binary Search)
