@@ -2,6 +2,13 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.23] - 2026-12-28
+
+### Added — FXAA 3.11 Post-Tonemap Sub-Pixel & Specular Edge Anti-Aliasing
+- **Timothy Lottes FXAA 3.11 Pipeline (`packages/engine/src/renderer/{postprocess,pipeline}.ts`, `index.ts`)**:
+  - Added post-tonemap **FXAA 3.11** (`fs_composite_luma` packing Rec.601 sRGB perceptual luminance into alpha + `fs_fxaa` uniform-safe `textureSampleLevel` 3×3 gradient orientation, quadratic sub-pixel blend `0.75`, and 4-step `1.5..8.0`-texel dual-direction end-of-edge search).
+  - Lazily allocates the intermediate `rgba8unorm` LDR target ONLY when `fxaaEnabled` is `true` (0 extra VRAM when disabled; automatically enabled by default when `antialias: false` / `sampleCount === 1`, and optionally combinable with 4× MSAA to smooth specular/bloom/alpha-mask aliasing), exported `computePerceptualLuma`, with **0 B WASM growth** (`82.66 KB` gzip).
+
 ## [2.4.22] - 2026-12-28
 
 ### Added — glTF 2.0 `EXT_mesh_gpu_instancing` Rust WASM Parser & Single-Draw-Call GPU Instancing

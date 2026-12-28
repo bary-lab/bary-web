@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.22';
+export const BARY_VERSION = '2.4.23';
 
 export {
   createEngine,
@@ -97,6 +97,7 @@ export {
   PostProcessor,
   computeBloomMipLevels,
   computeBilateralDepthWeight,
+  computePerceptualLuma,
   MIN_BLOOM_MIPS,
   MAX_BLOOM_MIPS,
   getPostProcessShaderSources,

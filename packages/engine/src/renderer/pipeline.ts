@@ -142,6 +142,7 @@ export interface RendererOptions {
   backgroundIntensity?: number;
   backgroundRotation?: number;
   toneMapping?: ToneMappingMode;
+  fxaaEnabled?: boolean;
 }
 
 interface PipelineSet {
@@ -180,6 +181,7 @@ export class WebGPURenderer {
   bloomIntensity: number;
   ssaoEnabled: boolean;
   ssaoIntensity: number;
+  fxaaEnabled: boolean;
   ssrEnabled: boolean;
   ssrIntensity: number;
   godRaysEnabled: boolean;
@@ -327,6 +329,7 @@ export class WebGPURenderer {
     this.backgroundIntensity = options.backgroundIntensity ?? 1.0;
     this.backgroundRotation = options.backgroundRotation ?? 0.0;
     this.toneMapping = options.toneMapping ?? 'agx-punchy';
+    this.fxaaEnabled = options.fxaaEnabled ?? (this.sampleCount === 1);
 
     this.ibl = new IBLResources(device);
     this.post = new PostProcessor(device, format, this.sampleCount);
@@ -655,6 +658,7 @@ export class WebGPURenderer {
       backgroundIntensity: this.backgroundIntensity,
       backgroundRotation: this.backgroundRotation,
       toneMapping: this.toneMapping,
+      fxaaEnabled: this.fxaaEnabled,
     };
   }
 
@@ -1151,7 +1155,8 @@ export class WebGPURenderer {
     camera.updateMatrices();
     const shadowVP = lights.computeShadowMatrix(camera.target, lights.directional.shadowExtent, SHADOW_MAP_SIZE);
     const useShadows = this.shadowsEnabled && lights.directional.castShadow;
-    const useHdrPost = this.bloomEnabled || this.ssaoEnabled || this.ssrEnabled || this.godRaysEnabled;
+    const useHdrPost =
+      this.bloomEnabled || this.ssaoEnabled || this.ssrEnabled || this.godRaysEnabled || this.fxaaEnabled;
 
     const su = this.sceneUniformData;
     su.set(camera.viewProjMatrix, 0);
@@ -1606,6 +1611,7 @@ export class WebGPURenderer {
         vignette: this.vignette,
         saturation: this.saturation,
         toneMapping: this.toneMapping,
+        fxaaEnabled: this.fxaaEnabled,
       });
     }
 

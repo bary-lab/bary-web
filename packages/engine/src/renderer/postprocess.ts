@@ -15,6 +15,17 @@ export const MIN_BLOOM_MIPS = 4;
 export const MAX_BLOOM_MIPS = 7;
 
 /**
+ * Computes Rec.601 sRGB perceptual luminance (`0.299 R + 0.587 G + 0.114 B`, clamped `[0, 1]`)
+ * packed into the LDR alpha channel for Timothy Lottes FXAA 3.11 edge detection.
+ */
+export function computePerceptualLuma(r: number, g: number, b: number): number {
+  const cr = Number.isFinite(r) ? Math.min(1, Math.max(0, r)) : 0;
+  const cg = Number.isFinite(g) ? Math.min(1, Math.max(0, g)) : 0;
+  const cb = Number.isFinite(b) ? Math.min(1, Math.max(0, b)) : 0;
+  return 0.299 * cr + 0.587 * cg + 0.114 * cb;
+}
+
+/**
  * Edge-stopping depth weight for the 3x3 Joint Bilateral SSAO filter:
  * `exp(-|zSample - zCenter| / max(zCenter * 0.045, 0.08))`.
  * Preserves crisp silhouette edges between foreground objects and background/sky.
@@ -379,16 +390,15 @@ struct CompositeParams {
 @group(0) @binding(4) var atmosTex: texture_2d<f32>;
 @group(0) @binding(5) var linSamp: sampler;
 
-@fragment
-fn fs_composite(in: VSOut) -> @location(0) vec4<f32> {
-  let hdr = textureSample(hdrTex, linSamp, in.uv).rgb;
-  let bloom = textureSample(bloomTex, linSamp, in.uv).rgb;
-  let ao = textureSample(aoTex, linSamp, in.uv).r;
-  let atmos = textureSample(atmosTex, linSamp, in.uv).rgb;
+fn evalCompositeSrgb(uv: vec2<f32>) -> vec3<f32> {
+  let hdr = textureSample(hdrTex, linSamp, uv).rgb;
+  let bloom = textureSample(bloomTex, linSamp, uv).rgb;
+  let ao = textureSample(aoTex, linSamp, uv).r;
+  let atmos = textureSample(atmosTex, linSamp, uv).rgb;
 
   var col = hdr * mix(1.0, ao, u.settings.z) + atmos * u.extras.x + bloom * u.settings.y;
 
-  let d = in.uv - vec2<f32>(0.5);
+  let d = uv - vec2<f32>(0.5);
   let vig = 1.0 - dot(d, d) * u.settings.w;
   col = col * max(vig, 0.70);
 
@@ -396,7 +406,130 @@ fn fs_composite(in: VSOut) -> @location(0) vec4<f32> {
   // Subtle cinematic saturation lift
   let luma = dot(mapped, vec3<f32>(0.2126, 0.7152, 0.0722));
   let graded = clamp(mix(vec3<f32>(luma), mapped, u.extras.z), vec3<f32>(0.0), vec3<f32>(1.0));
-  return vec4<f32>(linearToSrgb(graded), 1.0);
+  return linearToSrgb(graded);
+}
+
+@fragment
+fn fs_composite(in: VSOut) -> @location(0) vec4<f32> {
+  return vec4<f32>(evalCompositeSrgb(in.uv), 1.0);
+}
+
+@fragment
+fn fs_composite_luma(in: VSOut) -> @location(0) vec4<f32> {
+  let srgb = evalCompositeSrgb(in.uv);
+  let luma = dot(srgb, vec3<f32>(0.299, 0.587, 0.114));
+  return vec4<f32>(srgb, luma);
+}
+`;
+
+const FXAA_WGSL = /* wgsl */ `
+${FULLSCREEN_VS}
+
+struct FxaaParams {
+  invSize: vec4<f32>, // x: 1/w, y: 1/h, z: subpixQuality (0.75), w: edgeThreshold (0.125)
+};
+
+@group(0) @binding(0) var<uniform> u: FxaaParams;
+@group(0) @binding(1) var ldrTex: texture_2d<f32>;
+@group(0) @binding(2) var linSamp: sampler;
+
+@fragment
+fn fs_fxaa(in: VSOut) -> @location(0) vec4<f32> {
+  let px = u.invSize.xy;
+  let rgbaM = textureSampleLevel(ldrTex, linSamp, in.uv, 0.0);
+  let lumaM = rgbaM.a;
+  let lumaN = textureSampleLevel(ldrTex, linSamp, in.uv + vec2<f32>( 0.0, -px.y), 0.0).a;
+  let lumaS = textureSampleLevel(ldrTex, linSamp, in.uv + vec2<f32>( 0.0,  px.y), 0.0).a;
+  let lumaW = textureSampleLevel(ldrTex, linSamp, in.uv + vec2<f32>(-px.x,  0.0), 0.0).a;
+  let lumaE = textureSampleLevel(ldrTex, linSamp, in.uv + vec2<f32>( px.x,  0.0), 0.0).a;
+
+  let lumaMin = min(lumaM, min(min(lumaN, lumaS), min(lumaW, lumaE)));
+  let lumaMax = max(lumaM, max(max(lumaN, lumaS), max(lumaW, lumaE)));
+  let lumaRange = lumaMax - lumaMin;
+
+  if (lumaRange < max(0.0312, lumaMax * u.invSize.w)) {
+    return vec4<f32>(rgbaM.rgb, 1.0);
+  }
+
+  let lumaNW = textureSampleLevel(ldrTex, linSamp, in.uv + vec2<f32>(-px.x, -px.y), 0.0).a;
+  let lumaNE = textureSampleLevel(ldrTex, linSamp, in.uv + vec2<f32>( px.x, -px.y), 0.0).a;
+  let lumaSW = textureSampleLevel(ldrTex, linSamp, in.uv + vec2<f32>(-px.x,  px.y), 0.0).a;
+  let lumaSE = textureSampleLevel(ldrTex, linSamp, in.uv + vec2<f32>( px.x,  px.y), 0.0).a;
+
+  let lumaNS = lumaN + lumaS;
+  let lumaWE = lumaW + lumaE;
+  let edgeH = abs(lumaNW + lumaNE - 2.0 * lumaN) + 2.0 * abs(lumaW + lumaE - 2.0 * lumaM) + abs(lumaSW + lumaSE - 2.0 * lumaS);
+  let edgeV = abs(lumaNW + lumaSW - 2.0 * lumaW) + 2.0 * abs(lumaN + lumaS - 2.0 * lumaM) + abs(lumaNE + lumaSE - 2.0 * lumaE);
+  let isHorz = edgeH >= edgeV;
+
+  let luma1 = select(lumaW, lumaN, isHorz);
+  let luma2 = select(lumaE, lumaS, isHorz);
+  let grad1 = abs(luma1 - lumaM);
+  let grad2 = abs(luma2 - lumaM);
+  let is1Steep = grad1 >= grad2;
+  let gradScaled = 0.25 * max(grad1, grad2);
+
+  var stepLen = select(px.x, px.y, isHorz);
+  var lumaLocalAvg = 0.5 * (luma2 + lumaM);
+  if (is1Steep) {
+    stepLen = -stepLen;
+    lumaLocalAvg = 0.5 * (luma1 + lumaM);
+  }
+
+  var curUv = in.uv;
+  if (isHorz) {
+    curUv.y = curUv.y + stepLen * 0.5;
+  } else {
+    curUv.x = curUv.x + stepLen * 0.5;
+  }
+  let off = select(vec2<f32>(0.0, px.y), vec2<f32>(px.x, 0.0), isHorz);
+
+  var uv1 = curUv - off;
+  var uv2 = curUv + off;
+  var end1 = textureSampleLevel(ldrTex, linSamp, uv1, 0.0).a - lumaLocalAvg;
+  var end2 = textureSampleLevel(ldrTex, linSamp, uv2, 0.0).a - lumaLocalAvg;
+  var reached1 = abs(end1) >= gradScaled;
+  var reached2 = abs(end2) >= gradScaled;
+
+  var steps = array<f32, 4>(1.5, 2.0, 4.0, 8.0);
+  for (var s = 0; s < 4; s = s + 1) {
+    if (reached1 && reached2) { break; }
+    let mul = steps[s];
+    if (!reached1) {
+      uv1 = uv1 - off * mul;
+      end1 = textureSampleLevel(ldrTex, linSamp, uv1, 0.0).a - lumaLocalAvg;
+      reached1 = abs(end1) >= gradScaled;
+    }
+    if (!reached2) {
+      uv2 = uv2 + off * mul;
+      end2 = textureSampleLevel(ldrTex, linSamp, uv2, 0.0).a - lumaLocalAvg;
+      reached2 = abs(end2) >= gradScaled;
+    }
+  }
+
+  let dist1 = select(in.uv.y - uv1.y, in.uv.x - uv1.x, isHorz);
+  let dist2 = select(uv2.y - in.uv.y, uv2.x - in.uv.x, isHorz);
+  let isDir1 = dist1 < dist2;
+  let distFinal = min(dist1, dist2);
+  let edgeThick = max(dist1 + dist2, 1e-4);
+  let isCenterSmall = lumaM < lumaLocalAvg;
+  let correctVar = (select(end2, end1, isDir1) < 0.0) != isCenterSmall;
+  let pixelOffset = select(0.0, 0.5 - distFinal / edgeThick, correctVar);
+
+  // Sub-pixel aliasing factor (smoothstep^2 * subpixQuality)
+  let lumaAvg = (2.0 * (lumaNS + lumaWE) + lumaNW + lumaNE + lumaSW + lumaSE) / 12.0;
+  let sub1 = clamp(abs(lumaAvg - lumaM) / max(lumaRange, 1e-4), 0.0, 1.0);
+  let sub2 = (-2.0 * sub1 + 3.0) * sub1 * sub1;
+  let subOffset = sub2 * sub2 * u.invSize.z;
+
+  let finalOffset = max(pixelOffset, subOffset);
+  var finalUv = in.uv;
+  if (isHorz) {
+    finalUv.y = finalUv.y + finalOffset * stepLen;
+  } else {
+    finalUv.x = finalUv.x + finalOffset * stepLen;
+  }
+  return vec4<f32>(textureSampleLevel(ldrTex, linSamp, finalUv, 0.0).rgb, 1.0);
 }
 `;
 
@@ -435,6 +568,7 @@ export function getPostProcessShaderSources(): Record<string, string> {
     atmosSsrMsaa: makeAtmosSsrWGSL(true),
     blur: BLUR_WGSL,
     composite: COMPOSITE_WGSL,
+    fxaa: FXAA_WGSL,
   };
 }
 
@@ -457,6 +591,7 @@ export interface PostProcessConfig {
   vignette: number;
   saturation: number;
   toneMapping?: ToneMappingMode;
+  fxaaEnabled?: boolean;
 }
 
 export class PostProcessor {
@@ -468,6 +603,7 @@ export class PostProcessor {
   private ssaoTex: GPUTexture | null = null;
   private ssaoBlurTex: GPUTexture | null = null;
   private atmosTex: GPUTexture | null = null;
+  private ldrFxaaTex: GPUTexture | null = null;
   private bloomMips: GPUTexture[] = [];
   private bloomMipDims: Array<[number, number]> = [];
   private width = 0;
@@ -479,15 +615,18 @@ export class PostProcessor {
   private readonly atmosUniformBuf: GPUBuffer;
   private readonly blurUniformBuf: GPUBuffer;
   private readonly compositeUniformBuf: GPUBuffer;
+  private readonly fxaaUniformBuf: GPUBuffer;
   private readonly ssaoData = new Float32Array(8);
   private readonly atmosData = new Float32Array(44); // 2x mat4 + 3x vec4 = 176 bytes
   private readonly blurData = new Float32Array(16 * 64); // 16 x 256B dynamic slots (up to 7 bloom mips)
   private readonly compositeData = new Float32Array(8);
+  private readonly fxaaData = new Float32Array(4);
 
   private readonly ssaoLayout: GPUBindGroupLayout;
   private readonly atmosLayout: GPUBindGroupLayout;
   private readonly blurLayout: GPUBindGroupLayout;
   private readonly compositeLayout: GPUBindGroupLayout;
+  private readonly fxaaLayout: GPUBindGroupLayout;
 
   private readonly ssaoPipe: GPURenderPipeline;
   private readonly atmosPipe: GPURenderPipeline;
@@ -496,6 +635,8 @@ export class PostProcessor {
   private readonly bloomDownPipe: GPURenderPipeline;
   private readonly bloomUpPipe: GPURenderPipeline;
   private readonly compositePipe: GPURenderPipeline;
+  private readonly compositeLdrPipe: GPURenderPipeline;
+  private readonly fxaaPipe: GPURenderPipeline;
 
   private ssaoBG!: GPUBindGroup;
   private atmosBG!: GPUBindGroup;
@@ -504,6 +645,7 @@ export class PostProcessor {
   private bloomDownBGs: GPUBindGroup[] = [];
   private bloomUpBGs: GPUBindGroup[] = [];
   private compositeBG!: GPUBindGroup;
+  private fxaaBG: GPUBindGroup | null = null;
 
   constructor(
     private readonly device: GPUDevice,
@@ -531,6 +673,10 @@ export class PostProcessor {
     });
     this.compositeUniformBuf = device.createBuffer({
       size: 32,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.fxaaUniformBuf = device.createBuffer({
+      size: 16,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
@@ -567,6 +713,13 @@ export class PostProcessor {
         { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
         { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
         { binding: 5, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+      ],
+    });
+    this.fxaaLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       ],
     });
 
@@ -630,10 +783,24 @@ export class PostProcessor {
     });
 
     const compMod = device.createShaderModule({ code: COMPOSITE_WGSL });
+    const compPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [this.compositeLayout] });
     this.compositePipe = device.createRenderPipeline({
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.compositeLayout] }),
+      layout: compPipeLayout,
       vertex: { module: compMod, entryPoint: 'vs_fs' },
       fragment: { module: compMod, entryPoint: 'fs_composite', targets: [{ format: this.swapFormat }] },
+      primitive: { topology: 'triangle-list' },
+    });
+    this.compositeLdrPipe = device.createRenderPipeline({
+      layout: compPipeLayout,
+      vertex: { module: compMod, entryPoint: 'vs_fs' },
+      fragment: { module: compMod, entryPoint: 'fs_composite_luma', targets: [{ format: 'rgba8unorm' }] },
+      primitive: { topology: 'triangle-list' },
+    });
+    const fxaaMod = device.createShaderModule({ code: FXAA_WGSL });
+    this.fxaaPipe = device.createRenderPipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.fxaaLayout] }),
+      vertex: { module: fxaaMod, entryPoint: 'vs_fs' },
+      fragment: { module: fxaaMod, entryPoint: 'fs_fxaa', targets: [{ format: this.swapFormat }] },
       primitive: { topology: 'triangle-list' },
     });
   }
@@ -931,13 +1098,52 @@ export class PostProcessor {
     this.compositeData[7] = toneMapModeToId(cfg.toneMapping);
     this.device.queue.writeBuffer(this.compositeUniformBuf, 0, this.compositeData);
 
-    const pComp = encoder.beginRenderPass({
-      colorAttachments: [{ view: swapView, loadOp: 'clear', storeOp: 'store' }],
-    });
-    pComp.setPipeline(this.compositePipe);
-    pComp.setBindGroup(0, this.compositeBG);
-    pComp.draw(3);
-    pComp.end();
+    if (cfg.fxaaEnabled) {
+      if (!this.ldrFxaaTex || !this.fxaaBG) {
+        this.ldrFxaaTex = this.device.createTexture({
+          size: [this.width, this.height, 1],
+          format: 'rgba8unorm',
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        });
+        this.fxaaBG = this.device.createBindGroup({
+          layout: this.fxaaLayout,
+          entries: [
+            { binding: 0, resource: { buffer: this.fxaaUniformBuf } },
+            { binding: 1, resource: this.ldrFxaaTex.createView() },
+            { binding: 2, resource: this.sampler },
+          ],
+        });
+      }
+      const pComp = encoder.beginRenderPass({
+        colorAttachments: [{ view: this.ldrFxaaTex.createView(), loadOp: 'clear', storeOp: 'store' }],
+      });
+      pComp.setPipeline(this.compositeLdrPipe);
+      pComp.setBindGroup(0, this.compositeBG);
+      pComp.draw(3);
+      pComp.end();
+
+      this.fxaaData[0] = 1 / this.width;
+      this.fxaaData[1] = 1 / this.height;
+      this.fxaaData[2] = 0.75;
+      this.fxaaData[3] = 0.125;
+      this.device.queue.writeBuffer(this.fxaaUniformBuf, 0, this.fxaaData);
+
+      const pFxaa = encoder.beginRenderPass({
+        colorAttachments: [{ view: swapView, loadOp: 'clear', storeOp: 'store' }],
+      });
+      pFxaa.setPipeline(this.fxaaPipe);
+      pFxaa.setBindGroup(0, this.fxaaBG);
+      pFxaa.draw(3);
+      pFxaa.end();
+    } else {
+      const pComp = encoder.beginRenderPass({
+        colorAttachments: [{ view: swapView, loadOp: 'clear', storeOp: 'store' }],
+      });
+      pComp.setPipeline(this.compositePipe);
+      pComp.setBindGroup(0, this.compositeBG);
+      pComp.draw(3);
+      pComp.end();
+    }
   }
 
   private destroyTargets(): void {
@@ -955,6 +1161,9 @@ export class PostProcessor {
     this.ssaoBlurTex = null;
     this.atmosTex?.destroy();
     this.atmosTex = null;
+    this.ldrFxaaTex?.destroy();
+    this.ldrFxaaTex = null;
+    this.fxaaBG = null;
     for (const m of this.bloomMips) m.destroy();
     this.bloomMips = [];
     this.bloomMipDims = [];
@@ -973,5 +1182,6 @@ export class PostProcessor {
     this.atmosUniformBuf.destroy();
     this.blurUniformBuf.destroy();
     this.compositeUniformBuf.destroy();
+    this.fxaaUniformBuf.destroy();
   }
 }
