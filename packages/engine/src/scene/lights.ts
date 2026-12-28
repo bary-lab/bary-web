@@ -10,6 +10,8 @@ import {
 
 export const MAX_POINT_LIGHTS = 32;
 export const POINT_LIGHT_STRIDE_BYTES = 64; // 4 x vec4f (packs Point, Spot, RectArea & DiskArea in zero extra bytes)
+/** Near-cascade frustum extent ratio relative to the far directional shadow extent (`3.57×` sharper hero shadows). */
+export const SHADOW_NEAR_CASCADE_RATIO = 0.28;
 
 /** CIE 1979 luminous efficacy (683 lm/W), matching Khronos `KHR_lights_punctual`, Blender 5.x Cycles, and `bary` v2.5.4+. */
 export const KHR_LUMENS_PER_WATT = 683.0;
@@ -395,6 +397,62 @@ export function computePcssPenumbraTexels(
   return Math.max(0.85, Math.min(maxTexels, 0.85 + receiverDelta * 135.0 * s));
 }
 
+export interface ShadowCascadeMatrices {
+  nearViewProj: Float32Array;
+  farViewProj: Float32Array;
+  nearTexelWorldSize: number;
+  farTexelWorldSize: number;
+}
+
+/**
+ * Pure CPU mirror of the 2-cascade side-by-side `4096×2048` shadow atlas selection in WGSL.
+ * Maps Cascade 0 (near hero) strictly into `u ∈ [0.0005, 0.4995]` and Cascade 1 (far world)
+ * strictly into `u ∈ [0.5005, 0.9995]` with zero mid-atlas seam bleed.
+ */
+export function selectShadowCascadeAtlasUV(
+  worldPos: Vec3Tuple,
+  nearViewProj: Float32Array,
+  farViewProj: Float32Array,
+  ditherNoise = 0.5,
+): { cascade: 0 | 1 | -1; u: number; v: number; depth: number } {
+  const project = (m: Float32Array) => {
+    const cx = m[0] * worldPos[0] + m[4] * worldPos[1] + m[8] * worldPos[2] + m[12];
+    const cy = m[1] * worldPos[0] + m[5] * worldPos[1] + m[9] * worldPos[2] + m[13];
+    const cz = m[2] * worldPos[0] + m[6] * worldPos[1] + m[10] * worldPos[2] + m[14];
+    const cw = m[3] * worldPos[0] + m[7] * worldPos[1] + m[11] * worldPos[2] + m[15];
+    const invW = 1.0 / Math.max(Math.abs(cw), 1e-5);
+    const px = cx * invW;
+    const py = cy * invW;
+    const pz = cz * invW;
+    return { u: px * 0.5 + 0.5, v: 0.5 - py * 0.5, z: pz };
+  };
+
+  const p0 = project(nearViewProj);
+  const nearEdge = Math.min(Math.min(p0.u, 1.0 - p0.u), Math.min(p0.v, 1.0 - p0.v));
+  const thresh = 0.03 + Math.max(0.0, Math.min(1.0, ditherNoise)) * 0.10;
+  if (nearEdge > thresh && p0.z >= 0.0 && p0.z <= 1.0) {
+    return {
+      cascade: 0,
+      u: Math.max(0.0005, Math.min(0.4995, p0.u * 0.5)),
+      v: Math.max(0.001, Math.min(0.999, p0.v)),
+      depth: p0.z,
+    };
+  }
+
+  const p1 = project(farViewProj);
+  const farIn =
+    p1.u >= 0.002 && p1.u <= 0.998 && p1.v >= 0.002 && p1.v <= 0.998 && p1.z >= 0.0 && p1.z <= 1.0;
+  if (farIn) {
+    return {
+      cascade: 1,
+      u: Math.max(0.5005, Math.min(0.9995, 0.5 + p1.u * 0.5)),
+      v: Math.max(0.001, Math.min(0.999, p1.v)),
+      depth: p1.z,
+    };
+  }
+  return { cascade: -1, u: 0.5, v: 0.5, depth: 1.0 };
+}
+
 export class LightRig {
   directional: DirectionalLightConfig = {
     direction: normalize3(-0.55, -0.85, -0.45),
@@ -419,9 +477,14 @@ export class LightRig {
   readonly shadowProjMatrix = new Float32Array(16);
   readonly shadowViewProjMatrix = new Float32Array(16);
   readonly shadowFrustumPlanes = new Float32Array(24);
+  readonly shadowNearViewMatrix = new Float32Array(16);
+  readonly shadowNearProjMatrix = new Float32Array(16);
+  readonly shadowNearViewProjMatrix = new Float32Array(16);
 
   /** Latest world-space shadow-map texel width (updated by `computeShadowMatrix` / `fitShadowFrustumToAABB`). */
   shadowTexelWorldSize = (58 * 2) / 2048;
+  /** Latest world-space near-cascade texel width (updated by `computeShadowCascades`). */
+  shadowNearTexelWorldSize = (58 * 2 * SHADOW_NEAR_CASCADE_RATIO) / 2048;
 
   private tightBounds: { min: Vec3Tuple; max: Vec3Tuple; padding: number } | null = null;
 
@@ -632,5 +695,63 @@ export class LightRig {
     extractFrustumPlanesWebGPU(this.shadowFrustumPlanes, this.shadowViewProjMatrix);
     this.shadowTexelWorldSize = (extent * 2) / Math.max(64, shadowMapSize);
     return this.shadowViewProjMatrix;
+  }
+
+  /**
+   * Computes both directional CSM cascades:
+   * - Cascade 0 (`nearViewProj`): texel-snapped `0.28×` tight hero frustum (`3.57×` sharper shadows)
+   * - Cascade 1 (`farViewProj`): full-scene far frustum (preserving `fitShadowFrustumToAABB` if set)
+   */
+  computeShadowCascades(
+    focus: Vec3Tuple = [0, 0, 0],
+    extent = this.directional.shadowExtent,
+    shadowMapSize = 2048,
+    nearRatio = SHADOW_NEAR_CASCADE_RATIO,
+  ): ShadowCascadeMatrices {
+    const farViewProj = this.computeShadowMatrix(focus, extent, shadowMapSize);
+    const clampedRatio = Number.isFinite(nearRatio) ? Math.max(0.1, Math.min(0.6, nearRatio)) : SHADOW_NEAR_CASCADE_RATIO;
+    const farHalfSpan = (this.shadowTexelWorldSize * Math.max(64, shadowMapSize)) * 0.5;
+    const nearExtent = Math.max(1.5, farHalfSpan * clampedRatio);
+
+    const d = normalize3(
+      this.directional.direction[0],
+      this.directional.direction[1],
+      this.directional.direction[2],
+    );
+    const dist = Math.max(farHalfSpan, extent) * 1.6;
+    const up: Vec3Tuple = Math.abs(d[1]) > 0.95 ? [0, 0, 1] : [0, 1, 0];
+
+    // Texel-snap focus in light-view space to eliminate shadow swimming when panning/orbiting
+    const eyeRaw: Vec3Tuple = [
+      focus[0] - d[0] * dist,
+      focus[1] - d[1] * dist,
+      focus[2] - d[2] * dist,
+    ];
+    mat4LookAtRH(this.shadowNearViewMatrix, eyeRaw, focus, up);
+    const texelWorld = (nearExtent * 2) / Math.max(64, shadowMapSize);
+    const v = this.shadowNearViewMatrix;
+    const lx = v[0] * focus[0] + v[4] * focus[1] + v[8] * focus[2] + v[12];
+    const ly = v[1] * focus[0] + v[5] * focus[1] + v[9] * focus[2] + v[13];
+    const snapX = Math.floor(lx / texelWorld) * texelWorld;
+    const snapY = Math.floor(ly / texelWorld) * texelWorld;
+    const ox = lx - snapX;
+    const oy = ly - snapY;
+    mat4OrthoWebGPU(
+      this.shadowNearProjMatrix,
+      -nearExtent + ox,
+      nearExtent + ox,
+      -nearExtent + oy,
+      nearExtent + oy,
+      1.0,
+      dist * 2.8,
+    );
+    mat4Multiply(this.shadowNearViewProjMatrix, this.shadowNearProjMatrix, this.shadowNearViewMatrix);
+    this.shadowNearTexelWorldSize = texelWorld;
+    return {
+      nearViewProj: this.shadowNearViewProjMatrix,
+      farViewProj,
+      nearTexelWorldSize: this.shadowNearTexelWorldSize,
+      farTexelWorldSize: this.shadowTexelWorldSize,
+    };
   }
 }

@@ -26,7 +26,7 @@ import {
 import { TextureManager } from './textures.js';
 
 export const SHADOW_MAP_SIZE = 2048;
-export const SCENE_UNIFORM_FLOATS = 92; // 368 bytes = 23 x vec4f (16-byte WGSL aligned)
+export const SCENE_UNIFORM_FLOATS = 108; // 432 bytes = 27 x vec4f (16-byte WGSL aligned, includes 2-cascade CSM)
 export const SCENE_UNIFORM_BYTES = SCENE_UNIFORM_FLOATS * 4;
 
 export type BackdropMode = 'sky' | 'studio' | 'hdri';
@@ -343,6 +343,8 @@ export class WebGPURenderer {
   // Uniforms & lighting/materials
   private readonly sceneUniformData = new Float32Array(SCENE_UNIFORM_FLOATS);
   private readonly sceneUniformBuffer: GPUBuffer;
+  private readonly shadowNearCamBuffer: GPUBuffer;
+  private readonly shadowFarCamBuffer: GPUBuffer;
   private readonly cameraCullUniformBuffer: GPUBuffer;
   private readonly shadowCullUniformBuffer: GPUBuffer;
   private readonly cullUniformScratch = new ArrayBuffer(CULL_UNIFORM_BYTES);
@@ -371,8 +373,10 @@ export class WebGPURenderer {
   // Cached bind groups
   private cameraCullBG!: GPUBindGroup;
   private shadowCullBG!: GPUBindGroup;
-  private shadowStaticBG!: GPUBindGroup;
-  private shadowSkinnedBG!: GPUBindGroup;
+  private shadowStaticNearBG!: GPUBindGroup;
+  private shadowSkinnedNearBG!: GPUBindGroup;
+  private shadowStaticFarBG!: GPUBindGroup;
+  private shadowSkinnedFarBG!: GPUBindGroup;
   private skyBG: GPUBindGroup;
   private pbrGlobalBG!: GPUBindGroup;
   private pbrSkinnedGlobalBG!: GPUBindGroup;
@@ -458,6 +462,14 @@ export class WebGPURenderer {
       size: SCENE_UNIFORM_BYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
+    this.shadowNearCamBuffer = device.createBuffer({
+      size: 64,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.shadowFarCamBuffer = device.createBuffer({
+      size: 64,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
     this.cameraCullUniformBuffer = device.createBuffer({
       size: CULL_UNIFORM_BYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -495,9 +507,9 @@ export class WebGPURenderer {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
-    // Shadow depth texture + comparison sampler
+    // 2-Cascade side-by-side shadow depth atlas (4096x2048: left = Near 0.28x hero, right = Far 1.0x world) + comparison sampler
     this.shadowMapTexture = device.createTexture({
-      size: [SHADOW_MAP_SIZE, SHADOW_MAP_SIZE, 1],
+      size: [SHADOW_MAP_SIZE * 2, SHADOW_MAP_SIZE, 1],
       format: 'depth32float',
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     });
@@ -1058,27 +1070,33 @@ export class WebGPURenderer {
         { binding: 5, resource: { buffer: this.batchOffsetsBuffer } },
       ],
     });
-    this.shadowStaticBG = this.device.createBindGroup({
-      layout: this.shadowStaticLayout,
-      entries: [
-        { binding: 0, resource: { buffer: this.sceneUniformBuffer } },
-        { binding: 1, resource: { buffer: this.worldMatricesBuffer } },
-        { binding: 2, resource: { buffer: this.shadowVisibleBuffer } },
-        { binding: 3, resource: { buffer: this.drawBatchUniformBuffer, offset: 0, size: 16 } },
-      ],
-    });
-    this.shadowSkinnedBG = this.device.createBindGroup({
-      layout: this.shadowSkinnedLayout,
-      entries: [
-        { binding: 0, resource: { buffer: this.sceneUniformBuffer } },
-        { binding: 1, resource: { buffer: this.worldMatricesBuffer } },
-        { binding: 2, resource: { buffer: this.shadowVisibleBuffer } },
-        { binding: 3, resource: { buffer: this.drawBatchUniformBuffer, offset: 0, size: 16 } },
-        { binding: 4, resource: { buffer: this.instanceMetaBuffer } },
-        { binding: 5, resource: { buffer: this.skinVertexBuffer } },
-        { binding: 6, resource: { buffer: this.jointMatricesBuffer } },
-      ],
-    });
+    const makeShadowStaticBG = (camBuf: GPUBuffer) =>
+      this.device.createBindGroup({
+        layout: this.shadowStaticLayout,
+        entries: [
+          { binding: 0, resource: { buffer: camBuf } },
+          { binding: 1, resource: { buffer: this.worldMatricesBuffer } },
+          { binding: 2, resource: { buffer: this.shadowVisibleBuffer } },
+          { binding: 3, resource: { buffer: this.drawBatchUniformBuffer, offset: 0, size: 16 } },
+        ],
+      });
+    const makeShadowSkinnedBG = (camBuf: GPUBuffer) =>
+      this.device.createBindGroup({
+        layout: this.shadowSkinnedLayout,
+        entries: [
+          { binding: 0, resource: { buffer: camBuf } },
+          { binding: 1, resource: { buffer: this.worldMatricesBuffer } },
+          { binding: 2, resource: { buffer: this.shadowVisibleBuffer } },
+          { binding: 3, resource: { buffer: this.drawBatchUniformBuffer, offset: 0, size: 16 } },
+          { binding: 4, resource: { buffer: this.instanceMetaBuffer } },
+          { binding: 5, resource: { buffer: this.skinVertexBuffer } },
+          { binding: 6, resource: { buffer: this.jointMatricesBuffer } },
+        ],
+      });
+    this.shadowStaticNearBG = makeShadowStaticBG(this.shadowNearCamBuffer);
+    this.shadowSkinnedNearBG = makeShadowSkinnedBG(this.shadowNearCamBuffer);
+    this.shadowStaticFarBG = makeShadowStaticBG(this.shadowFarCamBuffer);
+    this.shadowSkinnedFarBG = makeShadowSkinnedBG(this.shadowFarCamBuffer);
 
     const makePbrEntries = (
       visibleBuf: GPUBuffer,
@@ -1290,16 +1308,20 @@ export class WebGPURenderer {
       uploadedBytes += plBytes;
     }
 
-    // 4. Upload SceneUniforms (352 bytes = 22 x vec4f)
+    // 4. Upload SceneUniforms (432 bytes = 27 x vec4f, including 2-Cascade CSM matrices)
     camera.updateMatrices();
-    const shadowVP = lights.computeShadowMatrix(camera.target, lights.directional.shadowExtent, SHADOW_MAP_SIZE);
+    const { nearViewProj, farViewProj } = lights.computeShadowCascades(
+      camera.target,
+      lights.directional.shadowExtent,
+      SHADOW_MAP_SIZE,
+    );
     const useShadows = this.shadowsEnabled && lights.directional.castShadow;
     const useHdrPost =
       this.bloomEnabled || this.ssaoEnabled || this.ssrEnabled || this.godRaysEnabled || this.fxaaEnabled || this.dofEnabled;
 
     const su = this.sceneUniformData;
     su.set(camera.viewProjMatrix, 0);
-    su.set(shadowVP, 16);
+    su.set(farViewProj, 16);
     su[32] = camera.position[0];
     su[33] = camera.position[1];
     su[34] = camera.position[2];
@@ -1367,9 +1389,27 @@ export class WebGPURenderer {
     su[89] = bgIntensity;
     su[90] = Math.cos(bgRot);
     su[91] = Math.sin(bgRot);
+    su.set(nearViewProj, 92);
 
     this.device.queue.writeBuffer(this.sceneUniformBuffer, 0, su.buffer, su.byteOffset, su.byteLength);
     uploadedBytes += su.byteLength;
+    if (useShadows) {
+      this.device.queue.writeBuffer(
+        this.shadowNearCamBuffer,
+        0,
+        nearViewProj.buffer,
+        nearViewProj.byteOffset,
+        64,
+      );
+      this.device.queue.writeBuffer(
+        this.shadowFarCamBuffer,
+        0,
+        farViewProj.buffer,
+        farViewProj.byteOffset,
+        64,
+      );
+      uploadedBytes += 128;
+    }
 
     // 5. Partition active batches & build back-to-front sorted transparent draw runs
     const numBatches = this.batches.length;
@@ -1552,7 +1592,7 @@ export class WebGPURenderer {
 
     let drawCalls = 0;
 
-    // 6c. Directional Shadow Pass
+    // 6c. 2-Cascade Directional Shadow Atlas Pass (left 2048x2048 = Near hero, right 2048x2048 = Far world)
     if (useShadows) {
       const shadowPass = encoder.beginRenderPass({
         colorAttachments: [],
@@ -1566,26 +1606,34 @@ export class WebGPURenderer {
       if (opaqueBatches.length > 0) {
         shadowPass.setVertexBuffer(0, this.vertexBuffer);
         shadowPass.setIndexBuffer(this.indexBuffer, 'uint32');
-        let lastPipe: GPURenderPipeline | null = null;
-        for (const b of opaqueBatches) {
-          const pipe = b.skinned
-            ? this.shadowSkinnedPipeline
-            : b.doubleSided
-              ? this.shadowStaticDoublePipeline
-              : b.negativeScale
-                ? this.shadowStaticBackCWPipeline
-                : this.shadowStaticBackPipeline;
-          if (pipe !== lastPipe) {
-            shadowPass.setPipeline(pipe);
-            lastPipe = pipe;
+        const cascades: Array<[number, GPUBindGroup, GPUBindGroup]> = [
+          [0, this.shadowStaticNearBG, this.shadowSkinnedNearBG],
+          [SHADOW_MAP_SIZE, this.shadowStaticFarBG, this.shadowSkinnedFarBG],
+        ];
+        for (const [vx, staticBG, skinnedBG] of cascades) {
+          shadowPass.setViewport(vx, 0, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE, 0, 1);
+          shadowPass.setScissorRect(vx, 0, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+          let lastPipe: GPURenderPipeline | null = null;
+          for (const b of opaqueBatches) {
+            const pipe = b.skinned
+              ? this.shadowSkinnedPipeline
+              : b.doubleSided
+                ? this.shadowStaticDoublePipeline
+                : b.negativeScale
+                  ? this.shadowStaticBackCWPipeline
+                  : this.shadowStaticBackPipeline;
+            if (pipe !== lastPipe) {
+              shadowPass.setPipeline(pipe);
+              lastPipe = pipe;
+            }
+            shadowPass.setBindGroup(
+              0,
+              b.skinned ? skinnedBG : staticBG,
+              [b.batchId * DRAW_BATCH_DYNAMIC_STRIDE],
+            );
+            shadowPass.drawIndexedIndirect(this.shadowIndirectBuffer, b.batchId * INDIRECT_STRIDE_BYTES);
+            drawCalls++;
           }
-          shadowPass.setBindGroup(
-            0,
-            b.skinned ? this.shadowSkinnedBG : this.shadowStaticBG,
-            [b.batchId * DRAW_BATCH_DYNAMIC_STRIDE],
-          );
-          shadowPass.drawIndexedIndirect(this.shadowIndirectBuffer, b.batchId * INDIRECT_STRIDE_BYTES);
-          drawCalls++;
         }
       }
       shadowPass.end();
@@ -1866,6 +1914,8 @@ export class WebGPURenderer {
     this.skinVertexBuffer.destroy();
     this.jointMatricesBuffer.destroy();
     this.sceneUniformBuffer.destroy();
+    this.shadowNearCamBuffer.destroy();
+    this.shadowFarCamBuffer.destroy();
     this.cameraCullUniformBuffer.destroy();
     this.shadowCullUniformBuffer.destroy();
     this.materialsBuffer.destroy();

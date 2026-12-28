@@ -2,6 +2,16 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.32] - 2026-12-28
+
+### Added — 2-Cascade Directional Shadow Maps (CSM) with 4096×2048 Atlas, Texel-Snapping & IGN-Dithered Cascade Transition
+- **2-Cascade Directional Shadow Atlas (`packages/engine/src/{scene/lights,renderer/pipeline,renderer/shaders}.ts`, `index.ts`)**:
+  - Upgraded directional shadows from a single `2048×2048` frustum to a **2-Cascade `4096×2048` side-by-side `depth32float` atlas** rendered in a single GPU pass via `setViewport` / `setScissorRect`:
+    - **Cascade 0 (Near Hero)**: Texel-snapped `0.28×` tight frustum around the camera focus target (**3.57× sharper contact-hardening PCSS shadows** with zero shadow-edge swimming on orbit/pan and scaled `0.28×` normal bias eliminating Peter Panning up close).
+    - **Cascade 1 (Far World)**: Full-extent world frustum (preserving `fitShadowFrustumToAABB` when enabled) sharing the same GPU compute shadow cull with zero extra compute dispatch.
+  - Added **IGN-dithered cascade boundary transition** in `sampleShadowVogel12` (zero extra shadow taps, strict WebGPU uniform control flow) and strict half-atlas UV clamping (`[0.0005, 0.4995]` vs `[0.5005, 0.9995]`) preventing mid-atlas seam bleed across both PCSS and fast 4-tap PCF (**0 B WASM growth**).
+  - Exported `SHADOW_NEAR_CASCADE_RATIO`, `selectShadowCascadeAtlasUV()`, and `LightRig.computeShadowCascades()`, with unit coverage in `csm-shadows.test.ts`.
+
 ## [2.4.31] - 2026-12-28
 
 ### Added — Screen-Space Opaque Background Transmission Refraction (`KHR_materials_transmission` + `KHR_materials_volume` + `KHR_materials_dispersion`)

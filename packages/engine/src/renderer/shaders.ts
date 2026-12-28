@@ -90,6 +90,7 @@ struct SceneUniforms {
   fogParams: vec4<f32>,      // rgb: fogColor, w: fogDensity
   shadowParams: vec4<f32>,   // x: normalBias, y: texelScale, z: slopeBiasScale, w: toneMapMode (0=AgxPunchy,1=Agx,2=Aces,3=Neutral)
   backgroundParams: vec4<f32>, // x: blurriness (0..1), y: intensity, z: cos(rotY), w: sin(rotY)
+  shadowViewProjNear: mat4x4<f32>, // Cascade 0 (near hero 0.28x tight shadow frustum, left half of 4096x2048 atlas)
 };
 `;
 
@@ -102,10 +103,16 @@ fn toSdrDisplay(hdr: vec3<f32>, alpha: f32) -> vec4<f32> {
 }
 `;
 
-export const SHADOW_STATIC_WGSL = /* wgsl */ `
-${SCENE_UNIFORMS_WGSL}
+const SHADOW_CAMERA_UNIFORM_WGSL = /* wgsl */ `
+struct ShadowCameraUniform {
+  viewProj: mat4x4<f32>,
+};
+`;
 
-@group(0) @binding(0) var<uniform> scene: SceneUniforms;
+export const SHADOW_STATIC_WGSL = /* wgsl */ `
+${SHADOW_CAMERA_UNIFORM_WGSL}
+
+@group(0) @binding(0) var<uniform> shadowCam: ShadowCameraUniform;
 @group(0) @binding(1) var<storage, read> worldMatrices: array<mat4x4<f32>>;
 @group(0) @binding(2) var<storage, read> visibleInstances: array<u32>;
 @group(0) @binding(3) var<uniform> drawBatch: vec4<u32>; // x: visibleOffset, y: skinDataOffset, z: baseVertex, w: windingFlipped
@@ -119,15 +126,15 @@ fn vs_shadow(in: ShadowVertexIn, @builtin(instance_index) instIdx: u32) -> @buil
   let slot = visibleInstances[drawBatch.x + instIdx];
   let model = worldMatrices[slot];
   let worldPos = model * vec4<f32>(in.position, 1.0);
-  return scene.shadowViewProj * worldPos;
+  return shadowCam.viewProj * worldPos;
 }
 `;
 
 export const SHADOW_SKINNED_WGSL = /* wgsl */ `
-${SCENE_UNIFORMS_WGSL}
+${SHADOW_CAMERA_UNIFORM_WGSL}
 ${SKIN_TYPES_WGSL}
 
-@group(0) @binding(0) var<uniform> scene: SceneUniforms;
+@group(0) @binding(0) var<uniform> shadowCam: ShadowCameraUniform;
 @group(0) @binding(1) var<storage, read> worldMatrices: array<mat4x4<f32>>;
 @group(0) @binding(2) var<storage, read> visibleInstances: array<u32>;
 @group(0) @binding(3) var<uniform> drawBatch: vec4<u32>;
@@ -158,7 +165,7 @@ fn vs_shadow(
 
   // World-space joint matrices directly per glTF 2.0 §3.7.3.1
   let worldPos = skinMat * vec4<f32>(in.position, 1.0);
-  return scene.shadowViewProj * worldPos;
+  return shadowCam.viewProj * worldPos;
 }
 `;
 
@@ -342,13 +349,27 @@ fn computeNormalFrame(m: mat4x4<f32>) -> NormalFrame3x3 {
   return res;
 }
 
-// Normal-offset shadow projection scaled by surface slope and shadow-map texel size (eliminates acne without Peter Panning).
-fn computeNormalBiasedShadowCoord(worldPos: vec3<f32>, N: vec3<f32>, Ldir: vec3<f32>) -> vec4<f32> {
+// Normal-offset shadow projection scaled by surface slope and cascade texel size (eliminates acne without Peter Panning).
+fn computeNormalBiasedShadowCoordFor(
+  vp: mat4x4<f32>,
+  worldPos: vec3<f32>,
+  N: vec3<f32>,
+  Ldir: vec3<f32>,
+  cascadeScale: f32
+) -> vec4<f32> {
   let cosTheta = clamp(dot(N, Ldir), 0.0, 1.0);
   let slopeFactor = sqrt(max(1.0 - cosTheta * cosTheta, 0.0));
-  let texelScale = max(scene.shadowParams.y, 0.25);
+  let texelScale = max(scene.shadowParams.y * cascadeScale, 0.08);
   let normalOffset = scene.shadowParams.x * (0.35 + slopeFactor * 0.65) * texelScale;
-  return scene.shadowViewProj * vec4<f32>(worldPos + N * normalOffset, 1.0);
+  return vp * vec4<f32>(worldPos + N * normalOffset, 1.0);
+}
+
+fn computeNormalBiasedShadowCoord(worldPos: vec3<f32>, N: vec3<f32>, Ldir: vec3<f32>) -> vec4<f32> {
+  return computeNormalBiasedShadowCoordFor(scene.shadowViewProj, worldPos, N, Ldir, 1.0);
+}
+
+fn computeNormalBiasedNearShadowCoord(worldPos: vec3<f32>, N: vec3<f32>, Ldir: vec3<f32>) -> vec4<f32> {
+  return computeNormalBiasedShadowCoordFor(scene.shadowViewProjNear, worldPos, N, Ldir, 0.28);
 }
 
 fn distributionGGX(N: vec3<f32>, H: vec3<f32>, roughness: f32) -> f32 {
@@ -574,49 +595,79 @@ fn evaluateBRDF(
   return (kD * albedo / PI + specTerm) * radiance * NdotL;
 }
 
-// Fast 4-tap PCF for high-count swarms
-fn sampleShadowPCF4(shadowCoord: vec4<f32>, NdotL: f32) -> f32 {
-  let proj = shadowCoord.xyz / max(shadowCoord.w, 1e-5);
-  let uv = vec2<f32>(proj.x * 0.5 + 0.5, 0.5 - proj.y * 0.5);
-  let inBounds =
-      step(0.002, uv.x) * step(uv.x, 0.998)
-    * step(0.002, uv.y) * step(uv.y, 0.998)
-    * step(0.0, proj.z) * step(proj.z, 1.0);
+// Fast 2-Cascade 4-tap PCF over 4096x2048 side-by-side shadow atlas (left = Near 0.28x hero, right = Far 1.0x world)
+fn sampleShadowPCF4(nearCoord: vec4<f32>, farCoord: vec4<f32>, NdotL: f32) -> f32 {
+  let p0 = nearCoord.xyz / max(abs(nearCoord.w), 1e-5);
+  let uv0 = vec2<f32>(p0.x * 0.5 + 0.5, 0.5 - p0.y * 0.5);
+  let nearEdge = min(min(uv0.x, 1.0 - uv0.x), min(uv0.y, 1.0 - uv0.y));
+  let useNear = nearEdge > 0.03 && p0.z >= 0.0 && p0.z <= 1.0;
 
-  let clampedUV = clamp(uv, vec2<f32>(0.002), vec2<f32>(0.998));
-  let bias = scene.dirLightColor.w * (0.55 + (1.0 - NdotL) * scene.shadowParams.z);
-  let depth = clamp(proj.z - bias, 0.0, 1.0);
-  let t = scene.skyZenith.w * 1.1;
+  let p1 = farCoord.xyz / max(abs(farCoord.w), 1e-5);
+  let uv1 = vec2<f32>(p1.x * 0.5 + 0.5, 0.5 - p1.y * 0.5);
+  let farInBounds =
+      step(0.002, uv1.x) * step(uv1.x, 0.998)
+    * step(0.002, uv1.y) * step(uv1.y, 0.998)
+    * step(0.0, p1.z) * step(p1.z, 1.0);
+
+  let inBounds = select(farInBounds, 1.0, useNear);
+  let uMin = select(0.5005, 0.0005, useNear);
+  let uMax = select(0.9995, 0.4995, useNear);
+  let activeU = select(0.5 + uv1.x * 0.5, uv0.x * 0.5, useNear);
+  let activeV = select(uv1.y, uv0.y, useNear);
+  let activeZ = select(p1.z, p0.z, useNear);
+  let clampedUV = vec2<f32>(clamp(activeU, uMin, uMax), clamp(activeV, 0.001, 0.999));
+
+  let biasScale = select(1.0, 0.55, useNear);
+  let bias = scene.dirLightColor.w * biasScale * (0.55 + (1.0 - NdotL) * scene.shadowParams.z);
+  let depth = clamp(activeZ - bias, 0.0, 1.0);
+  let tx = scene.skyZenith.w * 0.55;
+  let ty = scene.skyZenith.w * 1.1;
 
   let shadowEnabled = step(0.001, scene.dirLightDir.w);
-  let s0 = textureSampleCompare(shadowMap, shadowSampler, clampedUV + vec2<f32>(-t, -t * 0.5), depth);
-  let s1 = textureSampleCompare(shadowMap, shadowSampler, clampedUV + vec2<f32>( t,  t * 0.5), depth);
-  let s2 = textureSampleCompare(shadowMap, shadowSampler, clampedUV + vec2<f32>(-t * 0.5,  t), depth);
-  let s3 = textureSampleCompare(shadowMap, shadowSampler, clampedUV + vec2<f32>( t * 0.5, -t), depth);
+  let s0 = textureSampleCompare(shadowMap, shadowSampler, vec2<f32>(clamp(clampedUV.x - tx, uMin, uMax), clamp(clampedUV.y - ty * 0.5, 0.001, 0.999)), depth);
+  let s1 = textureSampleCompare(shadowMap, shadowSampler, vec2<f32>(clamp(clampedUV.x + tx, uMin, uMax), clamp(clampedUV.y + ty * 0.5, 0.001, 0.999)), depth);
+  let s2 = textureSampleCompare(shadowMap, shadowSampler, vec2<f32>(clamp(clampedUV.x - tx * 0.5, uMin, uMax), clamp(clampedUV.y + ty, 0.001, 0.999)), depth);
+  let s3 = textureSampleCompare(shadowMap, shadowSampler, vec2<f32>(clamp(clampedUV.x + tx * 0.5, uMin, uMax), clamp(clampedUV.y - ty, 0.001, 0.999)), depth);
   return mix(1.0, (s0 + s1 + s2 + s3) * 0.25, inBounds * shadowEnabled);
 }
 
-// Film-grade Contact-Hardening PCSS (Fernando 2005):
-// 8-tap IGN-rotated Vogel blocker search + orthographic variable penumbra + 12-tap Vogel Disk PCF.
+// Film-grade 2-Cascade Contact-Hardening PCSS (Fernando 2005) over 4096x2048 side-by-side shadow atlas:
+// IGN-dithered Cascade 0/1 border transition + 8-tap Vogel blocker search + variable penumbra + 12-tap Vogel Disk PCF.
 // Keeps all textureSampleCompare calls in strict WebGPU uniform control flow.
-fn sampleShadowVogel12(shadowCoord: vec4<f32>, NdotL: f32, fragXY: vec2<f32>) -> f32 {
-  let proj = shadowCoord.xyz / max(shadowCoord.w, 1e-5);
-  let uv = vec2<f32>(proj.x * 0.5 + 0.5, 0.5 - proj.y * 0.5);
+fn sampleShadowVogel12(nearCoord: vec4<f32>, farCoord: vec4<f32>, NdotL: f32, fragXY: vec2<f32>) -> f32 {
   let shadowEnabled = step(0.001, scene.dirLightDir.w);
-  let inBounds =
-      step(0.002, uv.x) * step(uv.x, 0.998)
-    * step(0.002, uv.y) * step(uv.y, 0.998)
-    * step(0.0, proj.z) * step(proj.z, 1.0);
-
-  let clampedUV = clamp(uv, vec2<f32>(0.002), vec2<f32>(0.998));
-  let bias = scene.dirLightColor.w * (0.50 + (1.0 - NdotL) * scene.shadowParams.z);
-  let depth = clamp(proj.z - bias, 0.0, 1.0);
-  let texel = scene.skyZenith.w;
-  let softness = clamp(scene.dirLightDir.w, 0.05, 4.0);
   let noise = fract(52.9829189 * fract(dot(fragXY, vec2<f32>(0.06711056, 0.00583715))));
   let baseAngle = noise * 6.2831853;
 
-  // Stage 1: 8-tap IGN-rotated Vogel blocker search on depth texture
+  let p0 = nearCoord.xyz / max(abs(nearCoord.w), 1e-5);
+  let uv0 = vec2<f32>(p0.x * 0.5 + 0.5, 0.5 - p0.y * 0.5);
+  let nearEdge = min(min(uv0.x, 1.0 - uv0.x), min(uv0.y, 1.0 - uv0.y));
+  let cascadeThresh = 0.03 + noise * 0.10;
+  let useNear = nearEdge > cascadeThresh && p0.z >= 0.0 && p0.z <= 1.0;
+
+  let p1 = farCoord.xyz / max(abs(farCoord.w), 1e-5);
+  let uv1 = vec2<f32>(p1.x * 0.5 + 0.5, 0.5 - p1.y * 0.5);
+  let farInBounds =
+      step(0.002, uv1.x) * step(uv1.x, 0.998)
+    * step(0.002, uv1.y) * step(uv1.y, 0.998)
+    * step(0.0, p1.z) * step(p1.z, 1.0);
+
+  let inBounds = select(farInBounds, 1.0, useNear);
+  let uMin = select(0.5005, 0.0005, useNear);
+  let uMax = select(0.9995, 0.4995, useNear);
+  let activeU = select(0.5 + uv1.x * 0.5, uv0.x * 0.5, useNear);
+  let activeV = select(uv1.y, uv0.y, useNear);
+  let activeZ = select(p1.z, p0.z, useNear);
+  let clampedUV = vec2<f32>(clamp(activeU, uMin, uMax), clamp(activeV, 0.001, 0.999));
+
+  let biasScale = select(1.0, 0.55, useNear);
+  let bias = scene.dirLightColor.w * biasScale * (0.50 + (1.0 - NdotL) * scene.shadowParams.z);
+  let depth = clamp(activeZ - bias, 0.0, 1.0);
+  let texel = scene.skyZenith.w;
+  let softness = clamp(scene.dirLightDir.w, 0.05, 4.0);
+  let atlasScale = vec2<f32>(0.5, 1.0);
+
+  // Stage 1: 8-tap IGN-rotated Vogel blocker search strictly clamped inside the active cascade tile
   let mapDims = vec2<i32>(textureDimensions(shadowMap));
   let maxCoord = max(mapDims - vec2<i32>(1, 1), vec2<i32>(0, 0));
   let searchRadius = texel * (8.0 * softness);
@@ -625,7 +676,8 @@ fn sampleShadowVogel12(shadowCoord: vec4<f32>, NdotL: f32, fragXY: vec2<f32>) ->
   for (var b = 0; b < 8; b = b + 1) {
     let br = sqrt((f32(b) + 0.5) / 8.0) * searchRadius;
     let bTheta = f32(b) * 2.39996323 + baseAngle;
-    let bUV = clamp(clampedUV + vec2<f32>(cos(bTheta), sin(bTheta)) * br, vec2<f32>(0.001), vec2<f32>(0.999));
+    let bOff = vec2<f32>(cos(bTheta), sin(bTheta)) * br * atlasScale;
+    let bUV = vec2<f32>(clamp(clampedUV.x + bOff.x, uMin, uMax), clamp(clampedUV.y + bOff.y, 0.001, 0.999));
     let bCoord = clamp(vec2<i32>(bUV * vec2<f32>(mapDims)), vec2<i32>(0, 0), maxCoord);
     let bDepth = textureLoad(shadowMap, bCoord, 0);
     if (bDepth < depth) {
@@ -646,8 +698,9 @@ fn sampleShadowVogel12(shadowCoord: vec4<f32>, NdotL: f32, fragXY: vec2<f32>) ->
   for (var i = 0; i < 12; i = i + 1) {
     let r = sqrt((f32(i) + 0.5) / 12.0) * radius;
     let theta = f32(i) * 2.39996323 + baseAngle + 1.1999816;
-    let offset = vec2<f32>(cos(theta), sin(theta)) * r;
-    sum = sum + textureSampleCompare(shadowMap, shadowSampler, clamp(clampedUV + offset, vec2<f32>(0.001), vec2<f32>(0.999)), depth);
+    let offset = vec2<f32>(cos(theta), sin(theta)) * r * atlasScale;
+    let sUV = vec2<f32>(clamp(clampedUV.x + offset.x, uMin, uMax), clamp(clampedUV.y + offset.y, 0.001, 0.999));
+    sum = sum + textureSampleCompare(shadowMap, shadowSampler, sUV, depth);
   }
   let pcss = select(1.0, sum / 12.0, blockerCount > 0.5);
   return mix(1.0, pcss, inBounds * shadowEnabled);
@@ -928,11 +981,12 @@ fn shadePBR_HDR(
   let aT = safeNormalize3(T * anisoParamsIn.y + B * anisoParamsIn.z, T);
   let aB = safeNormalize3(cross(N, aT), B);
 
-  // 1. Directional sun/moon light + normal-biased Soft Vogel Disk or fast PCF shadows
+  // 1. Directional sun/moon light + 2-Cascade normal-biased Soft Vogel Disk PCSS or fast PCF shadows
   let Ldir = safeNormalize3(-scene.dirLightDir.xyz, vec3<f32>(0.0, 1.0, 0.0));
   let NdotL = max(dot(N, Ldir), 0.0);
+  let nearShadowCoord = computeNormalBiasedNearShadowCoord(worldPos, N, Ldir);
   let shadowCoord = computeNormalBiasedShadowCoord(worldPos, N, Ldir);
-  let shadow = select(sampleShadowPCF4(shadowCoord, NdotL), sampleShadowVogel12(shadowCoord, NdotL, fragXY), softShadows);
+  let shadow = select(sampleShadowPCF4(nearShadowCoord, shadowCoord, NdotL), sampleShadowVogel12(nearShadowCoord, shadowCoord, NdotL, fragXY), softShadows);
   let dirBase = evaluateBRDF(N, aT, aB, V, Ldir, scene.dirLightColor.rgb, albedo, metallic, roughness, F0, F90, msComp, iridParams, anisotropy) * sheenScale
               + evaluateSheenBRDF(N, V, Ldir, scene.dirLightColor.rgb, sheenColor, sheenRough);
   var Lo = (dirBase * coatAtten + evaluateClearcoatBRDF(N, V, Ldir, scene.dirLightColor.rgb, clearcoat, ccRough)) * shadow;
@@ -1230,8 +1284,9 @@ fn fs_main_sdr(in: VertexOutFast, @builtin(front_facing) isFront: bool) -> @loca
 
   let Ldir = safeNormalize3(-scene.dirLightDir.xyz, vec3<f32>(0.0, 1.0, 0.0));
   let NdotL = max(dot(N, Ldir), 0.0);
+  let nearShadowCoord = computeNormalBiasedNearShadowCoord(in.worldPos, N, Ldir);
   let shadowCoord = computeNormalBiasedShadowCoord(in.worldPos, N, Ldir);
-  let shadow = sampleShadowPCF4(shadowCoord, NdotL);
+  let shadow = sampleShadowPCF4(nearShadowCoord, shadowCoord, NdotL);
   let dirBase = evaluateBRDF(N, aT, aB, V, Ldir, scene.dirLightColor.rgb, albedo, metallic, roughness, F0, F90, msComp, iridParams, anisotropy) * sheenScale
               + evaluateSheenBRDF(N, V, Ldir, scene.dirLightColor.rgb, sheenColor, sheenRough);
   var Lo = (dirBase * coatAtten + evaluateClearcoatBRDF(N, V, Ldir, scene.dirLightColor.rgb, clearcoat, ccRough)) * shadow;
