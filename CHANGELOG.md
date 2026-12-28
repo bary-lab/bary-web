@@ -2,6 +2,14 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.47] - 2026-12-28
+
+### Added — Per-Camera Closest Shadow-Casting SpotLight Auto-Selection & WebGPU-Safe Canvas Snapshot API (Zero WASM Growth)
+- **Focus-Aware Closest-Active SpotLight Shadow Selection (`packages/engine/src/scene/lights.ts`, `renderer/pipeline.ts`, `spot-selection-capture.test.ts`)**:
+  - Upgraded `LightRig.findShadowCastingSpotIndex(focusPos?)` to rank all active shadow-casting spotlights by squared distance to `camera.target` (with deterministic lowest-index tie-breaking and backward-compatible first-match when `focusPos` is omitted), so multi-room/multi-hero scenes automatically shift the 1024×1024 perspective PCF8 spotlight shadow map as the camera navigates.
+- **WebGPU-Safe Fresh-Frame Canvas Capture (`packages/engine/src/engine.ts`, `index.ts`, `spot-selection-capture.test.ts`)**:
+  - Added `BaryEngine.captureFrameBlob(options?)` and `BaryEngine.captureDataURL(options?)` (`CaptureFrameOptions`), triggering a synchronous fresh `render(0)` right before canvas readback so WebGPU swapchain presentation clearing never yields blank transparent screenshots, with typed `BaryError` / `BaryWebGPUError` guards (**0 B WASM growth**).
+
 ## [2.4.46] - 2026-12-28
 
 ### Added — Analytical Height-Attenuated Atmospheric Fog & Henyey-Greenstein Sun In-Scattering (Zero WASM Growth)

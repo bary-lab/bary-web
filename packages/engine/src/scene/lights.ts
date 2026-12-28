@@ -645,16 +645,36 @@ export class LightRig {
     });
   }
 
-  /** Returns the index of the first active shadow-casting spotlight, or `-1` when none cast shadows. */
-  findShadowCastingSpotIndex(): number {
+  /**
+   * Returns the index of the active shadow-casting spotlight, or `-1` when none cast shadows.
+   * When `focusPos` (e.g. `camera.target`) is provided, selects the active shadow-casting spotlight
+   * closest to `focusPos` (breaking ties by lowest light index) so multi-room / multi-hero scenes
+   * automatically track the viewer instead of locking onto spotlight index 0.
+   */
+  findShadowCastingSpotIndex(focusPos?: Vec3Tuple): number {
     const n = Math.min(this.pointLights.length, MAX_POINT_LIGHTS);
+    const useFocus =
+      focusPos !== undefined &&
+      Number.isFinite(focusPos[0]) &&
+      Number.isFinite(focusPos[1]) &&
+      Number.isFinite(focusPos[2]);
+    let bestIdx = -1;
+    let bestDistSq = Infinity;
     for (let i = 0; i < n; i++) {
       const l = this.pointLights[i];
       if (l.kind === 'spot' && l.castShadow && l.intensity > 0 && l.range > 0) {
-        return i;
+        if (!useFocus) return i;
+        const dx = l.position[0] - focusPos[0];
+        const dy = l.position[1] - focusPos[1];
+        const dz = l.position[2] - focusPos[2];
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < bestDistSq) {
+          bestDistSq = d2;
+          bestIdx = i;
+        }
       }
     }
-    return -1;
+    return bestIdx;
   }
 
   /** Adds a physical oriented rectangular softbox area light (Frostbite solid-angle + Karis 2013 specular). */

@@ -1,5 +1,5 @@
 import { OrbitControls, type OrbitControlsOptions } from './controls/orbit.js';
-import { BaryWebGPUError } from './errors.js';
+import { BaryError, BaryWebGPUError } from './errors.js';
 import type { ColorRGB } from './math/types.js';
 import { WebGPURenderer, type RendererOptions } from './renderer/pipeline.js';
 import { sanitizeSurfaceDimensions, type SanitizedSurfaceSize, type SsrSurfaceMode } from './renderer/postprocess.js';
@@ -10,6 +10,15 @@ import { WasmWorld } from './wasm/kernel.js';
 import { loadBaryWasm, type WasmLoadOptions } from './wasm/loader.js';
 
 export { sanitizeSurfaceDimensions, type SanitizedSurfaceSize };
+
+export interface CaptureFrameOptions {
+  /** Output MIME type (default `'image/png'`). */
+  type?: 'image/png' | 'image/jpeg' | 'image/webp';
+  /** Encoder quality `0..1` for lossy formats (`image/jpeg` / `image/webp`). */
+  quality?: number;
+  /** Render a fresh synchronous frame immediately prior to readback so WebGPU swapchain never captures blank (default `true`). */
+  renderFreshFrame?: boolean;
+}
 
 export interface EngineOptions extends WasmLoadOptions {
   canvas: HTMLCanvasElement;
@@ -375,6 +384,67 @@ export class BaryEngine {
 
     const perfMem = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory;
     this.stats.jsHeapMB = perfMem ? perfMem.usedJSHeapSize / (1024 * 1024) : null;
+  }
+
+  /**
+   * Captures the current WebGPU canvas into a `Blob` (`image/png` by default).
+   * Automatically triggers a synchronous `render(0)` in the same macrotask when `renderFreshFrame !== false`
+   * so WebGPU swapchain presentation clearing never produces a blank transparent screenshot.
+   */
+  captureFrameBlob(options: CaptureFrameOptions = {}): Promise<Blob> {
+    if (this.disposed) {
+      return Promise.reject(new BaryError('INVALID_STATE', 'Cannot capture frame from a disposed BaryEngine.'));
+    }
+    if (this.deviceLost) {
+      return Promise.reject(new BaryWebGPUError('DEVICE_LOST', 'Cannot capture frame while WebGPU device is lost.'));
+    }
+    if (options.renderFreshFrame !== false) {
+      this.render(0);
+    }
+    const mime = options.type ?? 'image/png';
+    const quality =
+      options.quality !== undefined && Number.isFinite(options.quality)
+        ? Math.max(0, Math.min(1, options.quality))
+        : undefined;
+    return new Promise<Blob>((resolve, reject) => {
+      if (typeof this.canvas.toBlob !== 'function') {
+        reject(new BaryError('INVALID_STATE', 'Canvas does not implement toBlob().'));
+        return;
+      }
+      this.canvas.toBlob(
+        (blob) => {
+          if (blob) resolve(blob);
+          else reject(new BaryError('INVALID_STATE', `Canvas toBlob("${mime}") returned null.`));
+        },
+        mime,
+        quality,
+      );
+    });
+  }
+
+  /**
+   * Synchronously captures the current WebGPU canvas as a base64 Data URL (`image/png` by default).
+   * Automatically renders a fresh frame before `canvas.toDataURL()` unless `renderFreshFrame: false`.
+   */
+  captureDataURL(options: CaptureFrameOptions = {}): string {
+    if (this.disposed) {
+      throw new BaryError('INVALID_STATE', 'Cannot capture frame from a disposed BaryEngine.');
+    }
+    if (this.deviceLost) {
+      throw new BaryWebGPUError('DEVICE_LOST', 'Cannot capture frame while WebGPU device is lost.');
+    }
+    if (options.renderFreshFrame !== false) {
+      this.render(0);
+    }
+    const mime = options.type ?? 'image/png';
+    const quality =
+      options.quality !== undefined && Number.isFinite(options.quality)
+        ? Math.max(0, Math.min(1, options.quality))
+        : undefined;
+    if (typeof this.canvas.toDataURL !== 'function') {
+      throw new BaryError('INVALID_STATE', 'Canvas does not implement toDataURL().');
+    }
+    return this.canvas.toDataURL(mime, quality);
   }
 
   loop(onFrame?: (dtSec: number, elapsedSec: number) => void): void {

@@ -1600,7 +1600,7 @@ export class WebGPURenderer {
       SHADOW_MAP_SIZE,
     );
     const useShadows = this.shadowsEnabled && lights.directional.castShadow;
-    const spotShadowIdx = this.shadowsEnabled ? lights.findShadowCastingSpotIndex() : -1;
+    const spotShadowIdx = this.shadowsEnabled ? lights.findShadowCastingSpotIndex(camera.target) : -1;
     const useSpotShadow = spotShadowIdx >= 0;
     if (useSpotShadow) {
       this.ensureSpotShadowResources();
