@@ -105,9 +105,9 @@ function createFullMockDevice() {
 
 describe('PMREM HDRI Environment Skybox & 256x256 Sharp Cubemaps (v2.4.7)', () => {
   it('maintains 16-byte WGSL uniform alignment and encodes backdrop modes accurately', () => {
-    expect(BARY_VERSION).toBe('2.4.45');
-    expect(SCENE_UNIFORM_FLOATS).toBe(108);
-    expect(SCENE_UNIFORM_BYTES).toBe(432);
+    expect(BARY_VERSION).toBe('2.4.46');
+    expect(SCENE_UNIFORM_FLOATS).toBe(112);
+    expect(SCENE_UNIFORM_BYTES).toBe(448);
     expect(SCENE_UNIFORM_BYTES % 16).toBe(0);
 
     expect(packBackdropModeId('sky')).toBe(0.0);

@@ -37,6 +37,10 @@ export interface EngineOptions extends WasmLoadOptions {
   nightGlow?: number;
   fogColor?: ColorRGB;
   fogDensity?: number;
+  fogHeightFalloff?: number;
+  fogBaseHeight?: number;
+  fogAnisotropy?: number;
+  fogMaxOpacity?: number;
   saturation?: number;
   contrast?: number;
   vignette?: number;
@@ -491,6 +495,10 @@ export async function createEngine(options: EngineOptions): Promise<BaryEngine> 
     nightGlow: options.nightGlow,
     fogColor: options.fogColor,
     fogDensity: options.fogDensity,
+    fogHeightFalloff: options.fogHeightFalloff,
+    fogBaseHeight: options.fogBaseHeight,
+    fogAnisotropy: options.fogAnisotropy,
+    fogMaxOpacity: options.fogMaxOpacity,
     saturation: options.saturation,
     contrast: options.contrast,
     vignette: options.vignette,

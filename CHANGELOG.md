@@ -2,6 +2,14 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.46] - 2026-12-28
+
+### Added — Analytical Height-Attenuated Atmospheric Fog & Henyey-Greenstein Sun In-Scattering (Zero WASM Growth)
+- **Analytical Height Fog + Forward Sun In-Scattering (`packages/engine/src/renderer/{shaders,pipeline}.ts`, `engine.ts`, `index.ts`, `height-fog.test.ts`)**:
+  - Upgraded `PBR_SHARED_FUNCTIONS` with a unified `applyAtmosphericFog(baseColor, worldPos)` pass shared across lit PBR and unlit surfaces, backed by a 16-byte aligned `SceneUniforms.fogHeightParams` (`SCENE_UNIFORM_BYTES: 432 → 448 B`).
+  - Added exact closed-form exponential height-fog integration (`fogHeightFalloff`, `fogBaseHeight`) with a $C^2$-continuous 2nd-order Taylor limit for horizontal camera rays (`|dh| <= 1e-4`), configurable occlusion cap (`fogMaxOpacity`, default `0.85` for pixel-identical legacy `fogDensity` compatibility), and physically motivated Henyey-Greenstein Mie sun in-scattering (`fogAnisotropy` in `[-0.85, 0.92]`) aligned with `bary 2.5.43`.
+  - Exported the exact CPU mirror `evaluateAtmosphericFog()` for deterministic validation and testing (**0 B WASM growth**).
+
 ## [2.4.45] - 2026-12-28
 
 ### Added — Official 45th-Patch Release: `BarySceneIR v1` Atmospheric Fog Parity (`v2.4.41 → v2.4.45` Milestone)

@@ -38,8 +38,108 @@ import {
 import { TextureManager } from './textures.js';
 
 export const SHADOW_MAP_SIZE = 2048;
-export const SCENE_UNIFORM_FLOATS = 108; // 432 bytes = 27 x vec4f (16-byte WGSL aligned, includes 2-cascade CSM)
+export const SCENE_UNIFORM_FLOATS = 112; // 448 bytes = 28 x vec4f (16-byte WGSL aligned, includes 2-cascade CSM + analytical height fog)
 export const SCENE_UNIFORM_BYTES = SCENE_UNIFORM_FLOATS * 4;
+
+export interface AtmosphericFogParams {
+  baseColor: readonly [number, number, number];
+  worldPos: readonly [number, number, number];
+  cameraPos: readonly [number, number, number];
+  fogColor: readonly [number, number, number];
+  fogDensity: number;
+  fogHeightFalloff?: number;
+  fogBaseHeight?: number;
+  fogAnisotropy?: number;
+  fogMaxOpacity?: number;
+  dirLightDir?: readonly [number, number, number];
+  dirLightColor?: readonly [number, number, number];
+}
+
+export interface AtmosphericFogResult {
+  factor: number;
+  inScatterWeight: number;
+  fogColor: [number, number, number];
+  blended: [number, number, number];
+}
+
+/**
+ * Exact CPU mirror of WGSL `applyAtmosphericFog` (analytical height-attenuated fog
+ * with Taylor-continuous horizontal ray limit + Henyey-Greenstein sun forward in-scattering).
+ */
+export function evaluateAtmosphericFog(params: AtmosphericFogParams): AtmosphericFogResult {
+  const density = Number.isFinite(params.fogDensity) ? Math.max(0, params.fogDensity) : 0;
+  const base: [number, number, number] = [params.baseColor[0], params.baseColor[1], params.baseColor[2]];
+  const baseFog: [number, number, number] = [params.fogColor[0], params.fogColor[1], params.fogColor[2]];
+  if (density <= 0.0001) {
+    return { factor: 0, inScatterWeight: 0, fogColor: baseFog, blended: base };
+  }
+  const dx = params.worldPos[0] - params.cameraPos[0];
+  const dy = params.worldPos[1] - params.cameraPos[1];
+  const dz = params.worldPos[2] - params.cameraPos[2];
+  const dist = Math.hypot(dx, dy, dz);
+  if (dist <= 1e-4) {
+    return { factor: 0, inScatterWeight: 0, fogColor: baseFog, blended: base };
+  }
+  const falloff = Number.isFinite(params.fogHeightFalloff) ? Math.max(0, params.fogHeightFalloff!) : 0;
+  const baseH = Number.isFinite(params.fogBaseHeight) ? params.fogBaseHeight! : 0;
+  const maxOpacity = Number.isFinite(params.fogMaxOpacity)
+    ? Math.max(0, Math.min(1, params.fogMaxOpacity!))
+    : 0.85;
+
+  let fogFactor = 0;
+  if (falloff > 1e-5) {
+    const h0 = Math.max(-40, Math.min(40, falloff * (params.cameraPos[1] - baseH)));
+    const dh = falloff * dy;
+    const heightTerm =
+      Math.abs(dh) > 1e-4
+        ? (1 - Math.exp(-Math.max(-40, Math.min(40, dh)))) / dh
+        : 1 - 0.5 * dh + (dh * dh) / 6;
+    const opticalDepth = Math.max(0, density * dist * Math.exp(-h0) * Math.max(heightTerm, 0));
+    fogFactor = 1 - Math.exp(-opticalDepth);
+  } else {
+    fogFactor = 1 - Math.exp(-dist * dist * density * density);
+  }
+  fogFactor = Math.max(0, Math.min(maxOpacity, fogFactor));
+
+  const g = Number.isFinite(params.fogAnisotropy)
+    ? Math.max(-0.85, Math.min(0.92, params.fogAnisotropy!))
+    : 0;
+  const fogCol: [number, number, number] = [baseFog[0], baseFog[1], baseFog[2]];
+  let scatter = 0;
+  if (Math.abs(g) > 1e-4) {
+    const rx = dx / dist;
+    const ry = dy / dist;
+    const rz = dz / dist;
+    const ld = params.dirLightDir ?? [0, -1, 0];
+    const sxRaw = -ld[0];
+    const syRaw = -ld[1];
+    const szRaw = -ld[2];
+    const sLen = Math.hypot(sxRaw, syRaw, szRaw);
+    const sx = sLen > 1e-6 ? sxRaw / sLen : 0;
+    const sy = sLen > 1e-6 ? syRaw / sLen : 1;
+    const sz = sLen > 1e-6 ? szRaw / sLen : 0;
+    const cosTheta = Math.max(-1, Math.min(1, rx * sx + ry * sy + rz * sz));
+    const g2 = g * g;
+    const denom = Math.max(1 + g2 - 2 * g * cosTheta, 0.02);
+    const phase = (1 - g2) / (denom * Math.sqrt(denom));
+    const minPhase = (1 - g2) / Math.pow(1 + Math.abs(g), 3);
+    scatter = Math.max(0, Math.min(1, (phase - minPhase) * 0.12)) * Math.abs(g);
+    const lc = params.dirLightColor ?? [1, 1, 1];
+    const sr = Math.min(lc[0], 2.5);
+    const sg = Math.min(lc[1], 2.5);
+    const sb = Math.min(lc[2], 2.5);
+    fogCol[0] += sr * scatter * 0.65;
+    fogCol[1] += sg * scatter * 0.65;
+    fogCol[2] += sb * scatter * 0.65;
+  }
+
+  const blended: [number, number, number] = [
+    base[0] + (fogCol[0] - base[0]) * fogFactor,
+    base[1] + (fogCol[1] - base[1]) * fogFactor,
+    base[2] + (fogCol[2] - base[2]) * fogFactor,
+  ];
+  return { factor: fogFactor, inScatterWeight: scatter, fogColor: fogCol, blended };
+}
 
 export type BackdropMode = 'sky' | 'studio' | 'hdri';
 
@@ -234,6 +334,10 @@ export interface RendererOptions {
   nightGlow?: number;
   fogColor?: ColorRGB;
   fogDensity?: number;
+  fogHeightFalloff?: number;
+  fogBaseHeight?: number;
+  fogAnisotropy?: number;
+  fogMaxOpacity?: number;
   saturation?: number;
   contrast?: number;
   vignette?: number;
@@ -311,6 +415,10 @@ export class WebGPURenderer {
   nightGlow: number;
   fogColor: ColorRGB;
   fogDensity: number;
+  fogHeightFalloff: number;
+  fogBaseHeight: number;
+  fogAnisotropy: number;
+  fogMaxOpacity: number;
   saturation: number;
   contrast: number;
   vignette: number;
@@ -474,6 +582,10 @@ export class WebGPURenderer {
     this.nightGlow = options.nightGlow ?? 0.0;
     this.fogColor = options.fogColor ? [...options.fogColor] : [0.06, 0.09, 0.16];
     this.fogDensity = options.fogDensity ?? 0.0;
+    this.fogHeightFalloff = options.fogHeightFalloff ?? 0.0;
+    this.fogBaseHeight = options.fogBaseHeight ?? 0.0;
+    this.fogAnisotropy = options.fogAnisotropy ?? 0.0;
+    this.fogMaxOpacity = options.fogMaxOpacity ?? 0.85;
     this.saturation = options.saturation ?? 1.06;
     this.contrast = options.contrast ?? 1.0;
     this.vignette = options.vignette ?? 0.18;
@@ -863,6 +975,10 @@ export class WebGPURenderer {
       nightGlow: this.nightGlow,
       fogColor: [...this.fogColor],
       fogDensity: this.fogDensity,
+      fogHeightFalloff: this.fogHeightFalloff,
+      fogBaseHeight: this.fogBaseHeight,
+      fogAnisotropy: this.fogAnisotropy,
+      fogMaxOpacity: this.fogMaxOpacity,
       saturation: this.saturation,
       vignette: this.vignette,
       skyHorizon: [...this.skyHorizon],
@@ -1476,7 +1592,7 @@ export class WebGPURenderer {
       uploadedBytes += plBytes;
     }
 
-    // 4. Upload SceneUniforms (432 bytes = 27 x vec4f, including 2-Cascade CSM matrices)
+    // 4. Upload SceneUniforms (448 bytes = 28 x vec4f, including 2-Cascade CSM matrices + analytical height fog)
     camera.updateMatrices();
     const { nearViewProj, farViewProj } = lights.computeShadowCascades(
       camera.target,
@@ -1601,6 +1717,10 @@ export class WebGPURenderer {
     su[90] = Math.cos(bgRot);
     su[91] = Math.sin(bgRot);
     su.set(nearViewProj, 92);
+    su[108] = Number.isFinite(this.fogHeightFalloff) ? Math.max(0.0, this.fogHeightFalloff) : 0.0;
+    su[109] = Number.isFinite(this.fogBaseHeight) ? this.fogBaseHeight : 0.0;
+    su[110] = Number.isFinite(this.fogAnisotropy) ? Math.max(-0.85, Math.min(0.92, this.fogAnisotropy)) : 0.0;
+    su[111] = Number.isFinite(this.fogMaxOpacity) ? Math.max(0.0, Math.min(1.0, this.fogMaxOpacity)) : 0.85;
 
     this.device.queue.writeBuffer(this.sceneUniformBuffer, 0, su.buffer, su.byteOffset, su.byteLength);
     uploadedBytes += su.byteLength;

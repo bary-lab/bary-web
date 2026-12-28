@@ -45,8 +45,8 @@ function installMockWebGpuGlobals() {
 
 describe('2-Cascade Directional Shadow Maps (CSM) Atlas (v2.4.32)', () => {
   it('delivers 3.57x higher texel density in Cascade 0 with strict non-bleeding atlas UV partitioning', () => {
-    expect(SCENE_UNIFORM_FLOATS).toBe(108);
-    expect(SCENE_UNIFORM_BYTES).toBe(432);
+    expect(SCENE_UNIFORM_FLOATS).toBe(112);
+    expect(SCENE_UNIFORM_BYTES).toBe(448);
     expect(SCENE_UNIFORM_BYTES % 16).toBe(0);
 
     const rig = new LightRig();

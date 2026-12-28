@@ -91,6 +91,7 @@ struct SceneUniforms {
   shadowParams: vec4<f32>,   // x: normalBias, y: texelScale, z: slopeBiasScale, w: toneMapMode (0=AgxPunchy,1=Agx,2=Aces,3=Neutral)
   backgroundParams: vec4<f32>, // x: blurriness (0..1), y: intensity, z: cos(rotY), w: sin(rotY)
   shadowViewProjNear: mat4x4<f32>, // Cascade 0 (near hero 0.28x tight shadow frustum, left half of 4096x2048 atlas)
+  fogHeightParams: vec4<f32>,      // x: heightFalloff, y: baseHeight, z: anisotropy (-0.85..0.92), w: maxOpacity (0..1)
 };
 `;
 
@@ -934,6 +935,51 @@ fn evaluateClearcoatBRDF(
   return spec * clearcoat * radiance * NdotL;
 }
 
+fn applyAtmosphericFog(baseColor: vec3<f32>, worldPos: vec3<f32>) -> vec3<f32> {
+  let density = scene.fogParams.w;
+  if (density <= 0.0001) {
+    return baseColor;
+  }
+  let toFrag = worldPos - scene.cameraPos.xyz;
+  let dist = length(toFrag);
+  if (dist <= 1e-4) {
+    return baseColor;
+  }
+  let falloff = max(scene.fogHeightParams.x, 0.0);
+  let maxOpacity = clamp(scene.fogHeightParams.w, 0.0, 1.0);
+  var fogFactor = 0.0;
+  if (falloff > 1e-5) {
+    let baseH = scene.fogHeightParams.y;
+    let h0 = clamp(falloff * (scene.cameraPos.y - baseH), -40.0, 40.0);
+    let dh = falloff * (worldPos.y - scene.cameraPos.y);
+    var heightTerm = 1.0 - 0.5 * dh + (dh * dh) * 0.16666667;
+    if (abs(dh) > 1e-4) {
+      heightTerm = (1.0 - exp(-clamp(dh, -40.0, 40.0))) / dh;
+    }
+    let opticalDepth = max(density * dist * exp(-h0) * max(heightTerm, 0.0), 0.0);
+    fogFactor = 1.0 - exp(-opticalDepth);
+  } else {
+    fogFactor = 1.0 - exp(-dist * dist * density * density);
+  }
+  fogFactor = clamp(fogFactor, 0.0, maxOpacity);
+
+  var fogCol = scene.fogParams.rgb;
+  let g = clamp(scene.fogHeightParams.z, -0.85, 0.92);
+  if (abs(g) > 1e-4) {
+    let rayDir = toFrag / dist;
+    let sunDir = safeNormalize3(-scene.dirLightDir.xyz, vec3<f32>(0.0, 1.0, 0.0));
+    let cosTheta = clamp(dot(rayDir, sunDir), -1.0, 1.0);
+    let g2 = g * g;
+    let denom = max(1.0 + g2 - 2.0 * g * cosTheta, 0.02);
+    let phase = (1.0 - g2) / (denom * sqrt(denom));
+    let minPhase = (1.0 - g2) / pow(1.0 + abs(g), 3.0);
+    let scatter = clamp((phase - minPhase) * 0.12, 0.0, 1.0) * abs(g);
+    let sunTint = min(scene.dirLightColor.rgb, vec3<f32>(2.5));
+    fogCol = fogCol + sunTint * (scatter * 0.65);
+  }
+  return mix(baseColor, fogCol, fogFactor);
+}
+
 fn shadePBR_HDR(
   worldPos: vec3<f32>,
   N: vec3<f32>,
@@ -961,12 +1007,7 @@ fn shadePBR_HDR(
   softShadows: bool
 ) -> vec4<f32> {
   if (isUnlit) {
-    var unlitColor = albedoIn + emissiveIn;
-    if (scene.fogParams.w > 0.0001) {
-      let dist = length(scene.cameraPos.xyz - worldPos);
-      let fogFactor = 1.0 - exp(-dist * dist * scene.fogParams.w * scene.fogParams.w);
-      unlitColor = mix(unlitColor, scene.fogParams.rgb, clamp(fogFactor, 0.0, 0.85));
-    }
+    let unlitColor = applyAtmosphericFog(albedoIn + emissiveIn, worldPos);
     return vec4<f32>(unlitColor, alpha);
   }
 
@@ -1174,13 +1215,7 @@ fn shadePBR_HDR(
   let baseIBL = (kD * (diffuseIBL + hemiFill * albedo * (1.0 - transmission)) + specularIBL + refractIBL) * sheenScale + sheenIBL;
   let ambient = ((baseIBL * coatAtten + clearcoatIBL) * iblIntensity) * ao;
 
-  var color = ambient + refractScreen * sheenScale * coatAtten + Lo + emissive;
-
-  if (scene.fogParams.w > 0.0001) {
-    let dist = length(scene.cameraPos.xyz - worldPos);
-    let fogFactor = 1.0 - exp(-dist * dist * scene.fogParams.w * scene.fogParams.w);
-    color = mix(color, scene.fogParams.rgb, clamp(fogFactor, 0.0, 0.85));
-  }
+  let color = applyAtmosphericFog(ambient + refractScreen * sheenScale * coatAtten + Lo + emissive, worldPos);
 
   let specFresnelMax = max(FssEss.r, max(FssEss.g, FssEss.b));
   let finalAlpha = select(
