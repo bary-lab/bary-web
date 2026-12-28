@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.41';
+export const BARY_VERSION = '2.4.42';
 
 export {
   createEngine,
@@ -117,10 +117,14 @@ export {
   computeChromaticAberrationOffset,
   computeCircleOfConfusionPx,
   evaluateContactShadowHit,
+  ssrSurfaceModeToId,
+  evaluateSsrSurfaceWeight,
+  evaluateSsrHit,
   MIN_BLOOM_MIPS,
   MAX_BLOOM_MIPS,
   getPostProcessShaderSources,
   type PostProcessConfig,
+  type SsrSurfaceMode,
 } from './renderer/postprocess.js';
 export {
   sortTransparentDrawablesBackToFront,

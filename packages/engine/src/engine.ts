@@ -2,7 +2,7 @@ import { OrbitControls, type OrbitControlsOptions } from './controls/orbit.js';
 import { BaryWebGPUError } from './errors.js';
 import type { ColorRGB } from './math/types.js';
 import { WebGPURenderer, type RendererOptions } from './renderer/pipeline.js';
-import { sanitizeSurfaceDimensions, type SanitizedSurfaceSize } from './renderer/postprocess.js';
+import { sanitizeSurfaceDimensions, type SanitizedSurfaceSize, type SsrSurfaceMode } from './renderer/postprocess.js';
 import type { ToneMappingMode } from './renderer/tonemap.js';
 import type { CameraOptions } from './scene/camera.js';
 import { Scene } from './scene/scene.js';
@@ -27,6 +27,9 @@ export interface EngineOptions extends WasmLoadOptions {
   contactShadowIntensity?: number;
   ssrEnabled?: boolean;
   ssrIntensity?: number;
+  ssrSurfaceMode?: SsrSurfaceMode;
+  ssrMaxDistance?: number;
+  ssrThickness?: number;
   godRaysEnabled?: boolean;
   godRaysIntensity?: number;
   sunShaftColor?: ColorRGB;
@@ -478,6 +481,9 @@ export async function createEngine(options: EngineOptions): Promise<BaryEngine> 
     contactShadowIntensity: options.contactShadowIntensity,
     ssrEnabled: options.ssrEnabled,
     ssrIntensity: options.ssrIntensity,
+    ssrSurfaceMode: options.ssrSurfaceMode,
+    ssrMaxDistance: options.ssrMaxDistance,
+    ssrThickness: options.ssrThickness,
     godRaysEnabled: options.godRaysEnabled,
     godRaysIntensity: options.godRaysIntensity,
     sunShaftColor: options.sunShaftColor,

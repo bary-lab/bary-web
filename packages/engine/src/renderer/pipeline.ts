@@ -24,7 +24,7 @@ import {
   type ParseHDROptions,
 } from './hdr.js';
 import { IBLResources, type ProceduralIBLPreset, type SetEnvironmentHDROptions } from './ibl.js';
-import { PostProcessor } from './postprocess.js';
+import { PostProcessor, type SsrSurfaceMode } from './postprocess.js';
 import { toneMapModeToId, type ToneMappingMode } from './tonemap.js';
 import {
   CULL_WGSL,
@@ -224,6 +224,9 @@ export interface RendererOptions {
   contactShadowIntensity?: number;
   ssrEnabled?: boolean;
   ssrIntensity?: number;
+  ssrSurfaceMode?: SsrSurfaceMode;
+  ssrMaxDistance?: number;
+  ssrThickness?: number;
   godRaysEnabled?: boolean;
   godRaysIntensity?: number;
   sunShaftColor?: ColorRGB;
@@ -298,6 +301,9 @@ export class WebGPURenderer {
   dofMaxBlur: number;
   ssrEnabled: boolean;
   ssrIntensity: number;
+  ssrSurfaceMode: SsrSurfaceMode;
+  ssrMaxDistance: number;
+  ssrThickness: number;
   godRaysEnabled: boolean;
   godRaysIntensity: number;
   sunShaftColor: ColorRGB;
@@ -458,6 +464,9 @@ export class WebGPURenderer {
     this.contactShadowIntensity = options.contactShadowIntensity ?? 0.72;
     this.ssrEnabled = options.ssrEnabled ?? false;
     this.ssrIntensity = options.ssrIntensity ?? 0.85;
+    this.ssrSurfaceMode = options.ssrSurfaceMode ?? 'wet-asphalt';
+    this.ssrMaxDistance = options.ssrMaxDistance ?? 24.0;
+    this.ssrThickness = options.ssrThickness ?? 0.35;
     this.godRaysEnabled = options.godRaysEnabled ?? false;
     this.godRaysIntensity = options.godRaysIntensity ?? 0.45;
     this.sunShaftColor = options.sunShaftColor ? [...options.sunShaftColor] : [1.0, 0.72, 0.36];
@@ -844,6 +853,9 @@ export class WebGPURenderer {
       contactShadowIntensity: this.contactShadowIntensity,
       ssrEnabled: this.ssrEnabled,
       ssrIntensity: this.ssrIntensity,
+      ssrSurfaceMode: this.ssrSurfaceMode,
+      ssrMaxDistance: this.ssrMaxDistance,
+      ssrThickness: this.ssrThickness,
       godRaysEnabled: this.godRaysEnabled,
       godRaysIntensity: this.godRaysIntensity,
       sunShaftColor: [...this.sunShaftColor],
@@ -2101,6 +2113,9 @@ export class WebGPURenderer {
         ],
         ssrEnabled: this.ssrEnabled,
         ssrIntensity: this.ssrIntensity,
+        ssrSurfaceMode: this.ssrSurfaceMode,
+        ssrMaxDistance: this.ssrMaxDistance,
+        ssrThickness: this.ssrThickness,
         godRaysEnabled: this.godRaysEnabled,
         godRaysIntensity: this.godRaysIntensity,
         sunScreenUV,

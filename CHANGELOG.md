@@ -2,6 +2,14 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.42] - 2026-12-28
+
+### Added & Fixed — Projection-Agnostic Binary-Refined Screen-Space Reflections (`ssrSurfaceMode`, True Normal Orientation & 4-Step Binary Search)
+- **Generalized Binary-Refined SSR (`packages/engine/src/renderer/{postprocess,pipeline}.ts`, `engine.ts`, `index.ts`, `ssr.test.ts`)**:
+  - Replaced the fixed `darkAsphalt` + `N=(0,1,0)` + non-linear NDC depth-bias SSR implementation in `fs_atmos_ssr` with silhouette-safe one-sided depth-gradient normal reconstruction, viewer-oriented reflection (`reflect(V, reflN)`), IGN ray-start dithering, projection-agnostic world-space thickness comparison (`length(marchPos - sceneWp)` — works identically in perspective and orthographic views), and **4-step binary search refinement** between `prevPos` and `marchPos` to eliminate stepped reflection banding.
+  - Added `ssrSurfaceMode?: 'wet-asphalt' | 'studio-floor' | 'all-surfaces'` (`'wet-asphalt'` default for 100% backward compatibility, `'studio-floor'` for bright marble/porcelain/metal studio plinths without the dark-luminance gate, and `'all-surfaces'` for arbitrary 3D glossy surfaces), plus configurable `ssrMaxDistance` (default `24 m`) and `ssrThickness` (default `0.35 m`) packed into `AtmosUniforms.ssrParams` (`192 B -> 208 B`, 16-byte aligned; **0 B WASM growth**).
+  - Exported `SsrSurfaceMode`, `ssrSurfaceModeToId()`, `evaluateSsrSurfaceWeight()`, and `evaluateSsrHit()`.
+
 ## [2.4.41] - 2026-12-28
 
 ### Added — Projection-Agnostic Real-Time Screen-Space Contact Shadows (`contactShadowsEnabled`, Zero Extra VRAM & Zero WASM Growth)

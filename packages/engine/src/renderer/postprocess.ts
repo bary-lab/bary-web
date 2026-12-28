@@ -14,6 +14,75 @@ import { TONE_MAP_WGSL_LIB, toneMapModeToId, type ToneMappingMode } from './tone
 export const MIN_BLOOM_MIPS = 4;
 export const MAX_BLOOM_MIPS = 7;
 
+export type SsrSurfaceMode = 'wet-asphalt' | 'studio-floor' | 'all-surfaces';
+
+/** Maps `SsrSurfaceMode` to its WGSL uniform integer ID (`0` wet-asphalt, `1` studio-floor, `2` all-surfaces). */
+export function ssrSurfaceModeToId(mode?: SsrSurfaceMode): number {
+  if (mode === 'studio-floor') return 1;
+  if (mode === 'all-surfaces') return 2;
+  return 0;
+}
+
+function clamp01(x: number): number {
+  return x <= 0 ? 0 : x >= 1 ? 1 : x;
+}
+
+function smoothstepCpu(edge0: number, edge1: number, x: number): number {
+  const t = clamp01((x - edge0) / (edge1 - edge0));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Pure CPU mirror of the SSR surface eligibility mask in `fs_atmos_ssr`:
+ * - `'wet-asphalt'` (default): horizontal dark wet streets/asphalt (`abs(N.y)` + dark luma gate)
+ * - `'studio-floor'`: any horizontal polished floor/marble/porcelain plinth (no dark luma gate)
+ * - `'all-surfaces'`: glossy reflection across arbitrary 3D surface orientations
+ */
+export function evaluateSsrSurfaceWeight(
+  normalY: number,
+  baseLuma: number,
+  intensity: number,
+  mode: SsrSurfaceMode = 'wet-asphalt',
+): number {
+  if (!Number.isFinite(normalY) || !Number.isFinite(baseLuma) || !Number.isFinite(intensity) || intensity <= 0) {
+    return 0;
+  }
+  const s = Math.max(0, Math.min(2, intensity));
+  if (mode === 'all-surfaces') {
+    return s;
+  }
+  const upMask = smoothstepCpu(0.86, 0.97, Math.abs(normalY));
+  if (mode === 'studio-floor') {
+    return upMask * s;
+  }
+  const darkAsphalt = smoothstepCpu(0.38, 0.06, Math.max(0, baseLuma));
+  return upMask * darkAsphalt * s;
+}
+
+/**
+ * Pure CPU mirror of the projection-agnostic world-space slab intersection test in `fs_atmos_ssr`.
+ * Compares reconstructed world-space separation against physical `thicknessMeters` so SSR works
+ * identically under both perspective and orthographic cameras without non-linear NDC bias bugs.
+ */
+export function evaluateSsrHit(
+  rayNdcZ: number,
+  sceneDepth: number,
+  worldSepMeters: number,
+  thicknessMeters = 0.35,
+): boolean {
+  if (
+    !Number.isFinite(rayNdcZ) ||
+    !Number.isFinite(sceneDepth) ||
+    !Number.isFinite(worldSepMeters) ||
+    sceneDepth >= 0.9994 ||
+    rayNdcZ <= sceneDepth
+  ) {
+    return false;
+  }
+  const thick = Math.max(0.04, Math.min(4.0, Number.isFinite(thicknessMeters) ? thicknessMeters : 0.35));
+  return worldSepMeters > 0.004 && worldSepMeters < thick;
+}
+
 /**
  * Physical thin-lens signed Circle-of-Confusion (CoC) radius in pixels (35mm full-frame 24 mm sensor height).
  * Negative values indicate foreground out-of-focus (`linearDepth < focusDistance`);
@@ -242,6 +311,7 @@ struct AtmosUniforms {
   sunScreen: vec4<f32>,     // xy: sunUV, z: godRayIntensity, w: fullW
   sunColor: vec4<f32>,      // rgb: shaftTint, w: fullH
   contactParams: vec4<f32>, // xyz: normalized dirToSun (-dirLightDir), w: contactLengthMeters (0 = off)
+  ssrParams: vec4<f32>,     // x: ssrSurfaceMode (0=wet-asphalt, 1=studio-floor, 2=all-surfaces), y: maxDist, z: thicknessM, w: pad
 };
 
 @group(0) @binding(0) var<uniform> a: AtmosUniforms;
@@ -286,54 +356,124 @@ fn fs_atmos_ssr(in: VSOut) -> @location(0) vec4<f32> {
     outRgb = outRgb + a.sunColor.rgb * (rays / 16.0) * a.sunScreen.z * distFade;
   }
 
-  // 2. Real-Time Screen-Space Wet Asphalt Reflections (depth-reconstructed normal + 16-step raymarch)
+  // 2. Projection-Agnostic Binary-Refined Screen-Space Reflections (SSR)
+  //    Supports wet-asphalt (0), polished studio-floor (1), and arbitrary 3D glossy surfaces (2)
+  //    with silhouette-safe normal reconstruction, IGN ray jitter, world-space thickness, and 4-step binary refinement.
   if (a.cameraPos.w > 0.01 && d0 < 0.9994) {
     let wp = reconstructWorldPos(in.uv, d0);
-    let dxC = pix + vec2<i32>(2, 0);
-    let dyC = pix + vec2<i32>(0, 2);
-    let dRight = ${loadDepth('dxC')};
-    let dDown = ${loadDepth('dyC')};
-    let wpR = reconstructWorldPos(in.uv + vec2<f32>(2.0 / a.sunScreen.w, 0.0), dRight);
-    let wpD = reconstructWorldPos(in.uv + vec2<f32>(0.0, 2.0 / a.sunColor.w), dDown);
-    let N = normalize(cross(wpD - wp, wpR - wp));
+    let invW = 1.0 / max(a.sunScreen.w, 1.0);
+    let invH = 1.0 / max(a.sunColor.w, 1.0);
+    let dL = ${loadDepth('pix + vec2<i32>(-2, 0)')};
+    let dR = ${loadDepth('pix + vec2<i32>( 2, 0)')};
+    let dU = ${loadDepth('pix + vec2<i32>( 0,-2)')};
+    let dD = ${loadDepth('pix + vec2<i32>( 0, 2)')};
+    let useL = abs(d0 - dL) < abs(dR - d0);
+    let useU = abs(d0 - dU) < abs(dD - d0);
+    let wpX = select(
+      reconstructWorldPos(in.uv + vec2<f32>( 2.0 * invW, 0.0), dR) - wp,
+      wp - reconstructWorldPos(in.uv + vec2<f32>(-2.0 * invW, 0.0), dL),
+      useL,
+    );
+    let wpY = select(
+      reconstructWorldPos(in.uv + vec2<f32>(0.0,  2.0 * invH), dD) - wp,
+      wp - reconstructWorldPos(in.uv + vec2<f32>(0.0, -2.0 * invH), dU),
+      useU,
+    );
+    let rawN = cross(wpY, wpX);
+    let rawNLen2 = dot(rawN, rawN);
+    let V = normalize(wp - a.cameraPos.xyz);
+    var nEst = select(vec3<f32>(0.0, 1.0, 0.0), rawN * inverseSqrt(max(rawNLen2, 1e-12)), rawNLen2 > 1e-12);
+    if (dot(nEst, -V) < 0.0) {
+      nEst = -nEst;
+    }
 
-    // Target flat wet streets/floors near ground plane (N.y > 0.88)
-    let upMask = smoothstep(0.86, 0.97, abs(N.y));
-    let baseCol = textureSampleLevel(hdrTex, linSamp, in.uv, 0.0).rgb;
-    let baseLum = dot(baseCol, vec3<f32>(0.299, 0.587, 0.114));
-    let darkAsphalt = smoothstep(0.38, 0.06, baseLum);
-    let reflWeight = upMask * darkAsphalt * a.cameraPos.w;
+    let ssrMode = u32(a.ssrParams.x + 0.5);
+    let upMask = smoothstep(0.86, 0.97, abs(nEst.y));
+    var reflWeight = a.cameraPos.w;
+    if (ssrMode == 0u) {
+      let baseCol = textureSampleLevel(hdrTex, linSamp, in.uv, 0.0).rgb;
+      let baseLum = dot(baseCol, vec3<f32>(0.299, 0.587, 0.114));
+      let darkAsphalt = smoothstep(0.38, 0.06, baseLum);
+      reflWeight = upMask * darkAsphalt * a.cameraPos.w;
+    } else if (ssrMode == 1u) {
+      reflWeight = upMask * a.cameraPos.w;
+    }
 
     if (reflWeight > 0.01) {
-      let V = normalize(wp - a.cameraPos.xyz);
-      let R = reflect(V, vec3<f32>(0.0, 1.0, 0.0));
-      let stepLen = 0.24;
-      var marchPos = wp + vec3<f32>(0.0, 0.04, 0.0);
-      var hitCol = vec3<f32>(0.0);
+      let reflN = select(
+        normalize(mix(vec3<f32>(0.0, 1.0, 0.0), nEst, 0.35)),
+        nEst,
+        ssrMode == 2u,
+      );
+      let reflDir = normalize(reflect(V, reflN));
+      let maxDist = max(a.ssrParams.y, 1.0);
+      let thickM = max(a.ssrParams.z, 0.04);
+      let noiseR = fract(52.9829189 * fract(dot(in.pos.xy, vec2<f32>(0.06711056, 0.00583715))));
+      let baseStep = maxDist / 28.0;
+      var prevPos = wp + reflN * 0.025;
+      var marchPos = prevPos + reflDir * (baseStep * noiseR);
+      var hitUv = vec2<f32>(0.0);
+      var hitDist = maxDist;
       var hitFound = 0.0;
 
       for (var stepIdx = 0; stepIdx < 16; stepIdx = stepIdx + 1) {
-        marchPos = marchPos + R * (stepLen * (1.0 + f32(stepIdx) * 0.14));
+        let stepLen = baseStep * (1.0 + f32(stepIdx) * 0.12);
+        prevPos = marchPos;
+        marchPos = marchPos + reflDir * stepLen;
         let clip = a.viewProj * vec4<f32>(marchPos, 1.0);
-        if (clip.w <= 0.05) { break; }
+        if (clip.w <= 1e-4) { break; }
         let ndc = clip.xyz / clip.w;
         let suv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-        if (suv.x < 0.01 || suv.x > 0.99 || suv.y < 0.01 || suv.y > 0.99) { break; }
+        if (suv.x < 0.005 || suv.x > 0.995 || suv.y < 0.005 || suv.y > 0.995 || ndc.z < 0.0 || ndc.z > 1.0) {
+          break;
+        }
         let sc = vec2<i32>(suv * vec2<f32>(a.sunScreen.w, a.sunColor.w));
         let sceneD = ${loadDepth('sc')};
-        let depthDiff = ndc.z - sceneD;
-        if (depthDiff > 0.0001 && depthDiff < 0.025 && sceneD < 0.999) {
-          let edgeFade = smoothstep(0.0, 0.12, suv.x) * smoothstep(1.0, 0.88, suv.x)
-                       * smoothstep(0.0, 0.12, suv.y) * smoothstep(1.0, 0.88, suv.y);
-          hitCol = textureSampleLevel(hdrTex, linSamp, suv, 0.0).rgb * edgeFade;
-          hitFound = 1.0;
-          break;
+        if (sceneD < 0.9994 && ndc.z > sceneD) {
+          let sceneWp = reconstructWorldPos(suv, sceneD);
+          let sep = length(marchPos - sceneWp);
+          if (sep > 0.004 && sep < thickM * (1.0 + f32(stepIdx) * 0.10)) {
+            // 4-step binary search refinement between prevPos and marchPos eliminates banding streaks
+            var loPos = prevPos;
+            var hiPos = marchPos;
+            var bestUv = suv;
+            for (var bi = 0; bi < 4; bi = bi + 1) {
+              let midPos = (loPos + hiPos) * 0.5;
+              let mClip = a.viewProj * vec4<f32>(midPos, 1.0);
+              if (mClip.w <= 1e-4) { break; }
+              let mNdc = mClip.xyz / mClip.w;
+              let mUv = vec2<f32>(mNdc.x * 0.5 + 0.5, 0.5 - mNdc.y * 0.5);
+              let mCoord = vec2<i32>(clamp(mUv, vec2<f32>(0.0), vec2<f32>(0.999)) * vec2<f32>(a.sunScreen.w, a.sunColor.w));
+              let mDepth = ${loadDepth('mCoord')};
+              if (mDepth < 0.9994 && mNdc.z > mDepth) {
+                hiPos = midPos;
+                bestUv = mUv;
+              } else {
+                loPos = midPos;
+              }
+            }
+            hitUv = bestUv;
+            hitDist = length(hiPos - wp);
+            hitFound = 1.0;
+            break;
+          }
         }
       }
 
-      // Fresnel grazing reflection boost on wet rain-slicked road
-      let fresnel = pow(1.0 - max(dot(-V, vec3<f32>(0.0, 1.0, 0.0)), 0.0), 3.0);
-      outRgb = outRgb + hitCol * hitFound * reflWeight * (0.45 + 0.85 * fresnel);
+      if (hitFound > 0.5) {
+        let edgeFade = smoothstep(0.0, 0.10, hitUv.x) * smoothstep(1.0, 0.90, hitUv.x)
+                     * smoothstep(0.0, 0.10, hitUv.y) * smoothstep(1.0, 0.90, hitUv.y);
+        let distFade = clamp(1.0 - hitDist / maxDist, 0.0, 1.0);
+        let camFade = smoothstep(-0.90, -0.25, dot(reflDir, V));
+        let hitCol = textureSampleLevel(hdrTex, linSamp, hitUv, 0.0).rgb * edgeFade * distFade * camFade;
+        let ndotv = clamp(dot(-V, reflN), 0.0, 1.0);
+        let fresnelBoost = select(
+          0.12 + 0.88 * pow(1.0 - ndotv, 5.0),
+          0.45 + 0.85 * pow(1.0 - ndotv, 3.0),
+          ssrMode == 0u,
+        );
+        outRgb = outRgb + hitCol * reflWeight * fresnelBoost;
+      }
     }
   }
 
@@ -806,6 +946,9 @@ export interface PostProcessConfig {
   sunDirToLight?: [number, number, number];
   ssrEnabled: boolean;
   ssrIntensity: number;
+  ssrSurfaceMode?: SsrSurfaceMode;
+  ssrMaxDistance?: number;
+  ssrThickness?: number;
   godRaysEnabled: boolean;
   godRaysIntensity: number;
   sunScreenUV: [number, number];
@@ -855,7 +998,7 @@ export class PostProcessor {
   private readonly compositeUniformBuf: GPUBuffer;
   private readonly fxaaUniformBuf: GPUBuffer;
   private readonly ssaoData = new Float32Array(8);
-  private readonly atmosData = new Float32Array(48); // 2x mat4 + 4x vec4 = 192 bytes
+  private readonly atmosData = new Float32Array(52); // 2x mat4 + 5x vec4 = 208 bytes
   private readonly blurData = new Float32Array(16 * 64); // 16 x 256B dynamic slots (up to 7 bloom mips)
   private readonly dofData = new Float32Array(8);
   private readonly compositeData = new Float32Array(12);
@@ -906,7 +1049,7 @@ export class PostProcessor {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.atmosUniformBuf = device.createBuffer({
-      size: 48 * 4,
+      size: 52 * 4,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.blurUniformBuf = device.createBuffer({
@@ -1308,6 +1451,16 @@ export class PostProcessor {
       this.atmosData[45] = sd[1] / sdLen;
       this.atmosData[46] = sd[2] / sdLen;
       this.atmosData[47] = contactLen;
+      this.atmosData[48] = ssrSurfaceModeToId(cfg.ssrSurfaceMode);
+      this.atmosData[49] =
+        cfg.ssrMaxDistance !== undefined && Number.isFinite(cfg.ssrMaxDistance)
+          ? Math.max(1.0, Math.min(200.0, cfg.ssrMaxDistance))
+          : 24.0;
+      this.atmosData[50] =
+        cfg.ssrThickness !== undefined && Number.isFinite(cfg.ssrThickness)
+          ? Math.max(0.04, Math.min(4.0, cfg.ssrThickness))
+          : 0.35;
+      this.atmosData[51] = 0.0;
       this.device.queue.writeBuffer(this.atmosUniformBuf, 0, this.atmosData);
 
       const pAtmos = encoder.beginRenderPass({
