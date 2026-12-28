@@ -2337,6 +2337,7 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
         detect_node_cycles(&children_lists)?;
 
         let mut local_dets = vec![1.0f32; n_len];
+        let mut deferred_instances: Vec<ParsedNode> = Vec::new();
 
         for (i, n) in node_arr.iter().enumerate() {
             let (translation, rotation, scale, local_det) =
@@ -2416,11 +2417,103 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
                 .filter(|&idx| idx >= 0 && (idx as usize) < cameras.len())
                 .unwrap_or(-1);
 
+            // EXT_mesh_gpu_instancing: preserve node `i` as group parent (protecting animation/skin/child indices)
+            // and append N child ParsedNodes sharing the exact same primitive range for single-draw-call GPU instancing.
+            let mut node_prim_start = primitive_start;
+            let mut node_prim_count = primitive_count;
+            if primitive_count > 0 {
+                if let Some(inst_attrs) = n
+                    .get("extensions")
+                    .and_then(|e| e.get("EXT_mesh_gpu_instancing"))
+                    .and_then(|k| k.get("attributes"))
+                {
+                    let inst_t = match inst_attrs.get("TRANSLATION").and_then(Json::as_usize) {
+                        Some(ai) => Some(read_accessor_f32_flex(bin_slice, &buffer_views, &accessors, ai, Some(3))?),
+                        None => None,
+                    };
+                    let inst_r = match inst_attrs.get("ROTATION").and_then(Json::as_usize) {
+                        Some(ai) => Some(read_accessor_f32_flex(bin_slice, &buffer_views, &accessors, ai, Some(4))?),
+                        None => None,
+                    };
+                    let inst_s = match inst_attrs.get("SCALE").and_then(Json::as_usize) {
+                        Some(ai) => Some(read_accessor_f32_flex(bin_slice, &buffer_views, &accessors, ai, Some(3))?),
+                        None => None,
+                    };
+                    let mut count: Option<usize> = None;
+                    for c in [
+                        inst_t.as_ref().map(|v| v.len() / 3),
+                        inst_r.as_ref().map(|v| v.len() / 4),
+                        inst_s.as_ref().map(|v| v.len() / 3),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        if let Some(prev) = count {
+                            if prev != c {
+                                return Err(GltfError::InvalidAccessor(
+                                    "EXT_mesh_gpu_instancing attribute count mismatch".into(),
+                                ));
+                            }
+                        } else {
+                            count = Some(c);
+                        }
+                    }
+                    let inst_count = count.unwrap_or(0);
+                    if inst_count > 250_000 {
+                        return Err(GltfError::InvalidAccessor(
+                            "EXT_mesh_gpu_instancing instance count exceeds 250000".into(),
+                        ));
+                    }
+                    if inst_count > 0 {
+                        node_prim_start = 0;
+                        node_prim_count = 0;
+                        deferred_instances.reserve(inst_count);
+                        for k in 0..inst_count {
+                            let it = match &inst_t {
+                                Some(v) => [v[k * 3], v[k * 3 + 1], v[k * 3 + 2]],
+                                None => [0.0, 0.0, 0.0],
+                            };
+                            let ir = match &inst_r {
+                                Some(v) => {
+                                    let (qx, qy, qz, qw) = (v[k * 4], v[k * 4 + 1], v[k * 4 + 2], v[k * 4 + 3]);
+                                    let len_sq = qx * qx + qy * qy + qz * qz + qw * qw;
+                                    if len_sq.is_finite() && len_sq > 1e-12 {
+                                        let inv = 1.0 / len_sq.sqrt();
+                                        [qx * inv, qy * inv, qz * inv, qw * inv]
+                                    } else {
+                                        [0.0, 0.0, 0.0, 1.0]
+                                    }
+                                }
+                                None => [0.0, 0.0, 0.0, 1.0],
+                            };
+                            let is = match &inst_s {
+                                Some(v) => [v[k * 3], v[k * 3 + 1], v[k * 3 + 2]],
+                                None => [1.0, 1.0, 1.0],
+                            };
+                            let idet = is[0] * is[1] * is[2];
+                            deferred_instances.push(ParsedNode {
+                                parent: i as i32,
+                                primitive_start,
+                                primitive_count,
+                                skin_index,
+                                light_index: -1,
+                                camera_index: -1,
+                                translation: it,
+                                rotation: ir,
+                                scale: is,
+                                world_determinant: idet,
+                                negative_scale: idet < 0.0,
+                            });
+                        }
+                    }
+                }
+            }
+
             nodes.push(ParsedNode {
                 parent: parents[i],
-                primitive_start,
-                primitive_count,
-                skin_index,
+                primitive_start: node_prim_start,
+                primitive_count: node_prim_count,
+                skin_index: if node_prim_count > 0 { skin_index } else { -1 },
                 light_index,
                 camera_index,
                 translation,
@@ -2443,6 +2536,14 @@ pub fn parse_glb(bytes: &[u8]) -> Result<ParsedGlb, GltfError> {
             }
             nodes[i].world_determinant = det;
             nodes[i].negative_scale = det < 0.0;
+        }
+
+        // Append GPU instances after parent world determinants are finalized
+        for mut inst in deferred_instances {
+            let parent_det = nodes[inst.parent as usize].world_determinant;
+            inst.world_determinant *= parent_det;
+            inst.negative_scale = inst.world_determinant < 0.0;
+            nodes.push(inst);
         }
     }
 
@@ -3700,5 +3801,86 @@ mod tests {
         assert!((parsed.materials[0].ior - 2.417).abs() < 1e-4);
         assert!((parsed.materials[0].transmission - 0.98).abs() < 1e-4);
         assert!((parsed.materials[0].dispersion - 0.45).abs() < 1e-4);
+    }
+
+    #[test]
+    fn parses_ext_mesh_gpu_instancing_with_trs_and_negative_scale() {
+        let mut bin = Vec::new();
+        // Accessor 0: triangle POSITION (3x VEC3 = 36 B)
+        for v in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        // Accessor 1: instance TRANSLATION (3x VEC3 = 36 B)
+        let t_off = bin.len();
+        for v in [1.0f32, 0.0, 0.0, 2.0, 3.0, 4.0, -5.0, 0.5, 2.0] {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        // Accessor 2: instance ROTATION (3x VEC4 = 48 B)
+        let r_off = bin.len();
+        for v in [
+            0.0f32, 0.0, 0.0, 1.0,
+            0.0, 0.70710677, 0.0, 0.70710677,
+            0.0, 0.0, 2.0, 0.0, // unnormalized -> auto-normalized to [0,0,1,0]
+        ] {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        // Accessor 3: instance SCALE (3x VEC3 = 36 B; 3rd instance mirrored X=-1)
+        let s_off = bin.len();
+        for v in [1.0f32, 1.0, 1.0, 2.0, 2.0, 2.0, -1.0, 1.5, 1.0] {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        let json = format!(
+            r#"{{
+              "asset": {{ "version": "2.0" }},
+              "extensionsUsed": ["EXT_mesh_gpu_instancing"],
+              "buffers": [{{ "byteLength": {} }}],
+              "bufferViews": [
+                {{ "buffer": 0, "byteOffset": 0, "byteLength": 36 }},
+                {{ "buffer": 0, "byteOffset": {t_off}, "byteLength": 36 }},
+                {{ "buffer": 0, "byteOffset": {r_off}, "byteLength": 48 }},
+                {{ "buffer": 0, "byteOffset": {s_off}, "byteLength": 36 }}
+              ],
+              "accessors": [
+                {{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }},
+                {{ "bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3" }},
+                {{ "bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC4" }},
+                {{ "bufferView": 3, "componentType": 5126, "count": 3, "type": "VEC3" }}
+              ],
+              "meshes": [{{ "primitives": [{{ "attributes": {{ "POSITION": 0 }} }}] }}],
+              "nodes": [
+                {{
+                  "name": "InstancedParent",
+                  "mesh": 0,
+                  "translation": [10.0, 0.0, 0.0],
+                  "extensions": {{
+                    "EXT_mesh_gpu_instancing": {{
+                      "attributes": {{ "TRANSLATION": 1, "ROTATION": 2, "SCALE": 3 }}
+                    }}
+                  }}
+                }}
+              ],
+              "scenes": [{{ "nodes": [0] }}],
+              "scene": 0
+            }}"#,
+            bin.len()
+        );
+        let glb = build_test_glb(&json, &bin);
+        let parsed = parse_glb(&glb).expect("EXT_mesh_gpu_instancing GLB must parse");
+        assert_eq!(parsed.primitives.len(), 1);
+        assert_eq!(parsed.nodes.len(), 4); // 1 group parent + 3 GPU instances
+        assert_eq!(parsed.nodes[0].primitive_count, 0);
+        assert!((parsed.nodes[0].translation[0] - 10.0).abs() < 1e-4);
+
+        for node in &parsed.nodes[1..=3] {
+            assert_eq!(node.parent, 0);
+            assert_eq!(node.primitive_start, 0);
+            assert_eq!(node.primitive_count, 1);
+        }
+        assert!((parsed.nodes[2].translation[1] - 3.0).abs() < 1e-4);
+        assert!((parsed.nodes[2].scale[0] - 2.0).abs() < 1e-4);
+        assert!(!parsed.nodes[2].negative_scale);
+        assert!((parsed.nodes[3].rotation[2] - 1.0).abs() < 1e-4);
+        assert!(parsed.nodes[3].negative_scale);
+        assert!((parsed.nodes[3].world_determinant - (-1.5)).abs() < 1e-4);
     }
 }

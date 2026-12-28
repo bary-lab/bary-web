@@ -2,6 +2,13 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.22] - 2026-12-28
+
+### Added — glTF 2.0 `EXT_mesh_gpu_instancing` Rust WASM Parser & Single-Draw-Call GPU Instancing
+- **Zero-ABI-Bloat `EXT_mesh_gpu_instancing` Support (`crates/bary-core/src/gltf.rs`)**:
+  - Parsed Khronos `EXT_mesh_gpu_instancing` (`TRANSLATION`, `ROTATION`, `SCALE` flexible/normalized accessors with unit-quaternion normalization, attribute count validation, and `<= 250,000` instance safety cap).
+  - Preserved the original glTF node index as a transform group parent (zero breakage to keyframe animations, skins, or child hierarchies) and appended `N` shared-primitive child `ParsedNode`s with exact accumulated `world_determinant` & `negative_scale` parity so `bary-web` batches all `N` instances into a **single WebGPU `drawIndexed` instanced call** with **0 new WASM exports**!
+
 ## [2.4.21] - 2026-12-28
 
 ### Added — glTF 2.0 `KHR_materials_dispersion` (Chromatic Glass Dispersion) — 11/11 Khronos PBR Next Extensions!
