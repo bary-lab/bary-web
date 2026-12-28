@@ -43,6 +43,89 @@ export function computeBackgroundMipLod(blurriness: number, mipCount = 6): numbe
   const b = Number.isFinite(blurriness) ? Math.max(0, Math.min(1, blurriness)) : 0;
   return b * Math.max(0, mipCount - 1);
 }
+
+/**
+ * Result of projecting a Snell-refracted world point onto the opaque HDR scene backdrop.
+ * `fade` smoothly falls off to `0` near screen borders (`< 6%` margin) to blend back into the PMREM cubemap.
+ */
+export interface ScreenSpaceRefractionProjection {
+  u: number;
+  v: number;
+  fade: number;
+}
+
+/**
+ * Exact CPU mirror of WGSL `projectRefractedUV` for `KHR_materials_transmission` screen-space refraction.
+ * Computes `refract(-V, N, 1 / ior)`, offsets `worldPos` by `(refrDir + V) * refrDist` (giving exact zero shift
+ * at `ior === 1.0` under both perspective and orthographic projection), and projects via `viewProj`.
+ */
+export function computeScreenSpaceRefractionUV(
+  worldPos: readonly [number, number, number],
+  normal: readonly [number, number, number],
+  cameraPos: readonly [number, number, number],
+  viewProj: Float32Array,
+  ior = 1.5,
+  hasVolume = false,
+): ScreenSpaceRefractionProjection {
+  const vx = cameraPos[0] - worldPos[0];
+  const vy = cameraPos[1] - worldPos[1];
+  const vz = cameraPos[2] - worldPos[2];
+  const camDist = Math.hypot(vx, vy, vz);
+  const invCam = camDist > 1e-6 ? 1 / camDist : 0;
+  const V0 = camDist > 1e-6 ? vx * invCam : 0;
+  const V1 = camDist > 1e-6 ? vy * invCam : 0;
+  const V2 = camDist > 1e-6 ? vz * invCam : 1;
+
+  const nLen = Math.hypot(normal[0], normal[1], normal[2]);
+  const invN = nLen > 1e-6 ? 1 / nLen : 1;
+  const N0 = nLen > 1e-6 ? normal[0] * invN : 0;
+  const N1 = nLen > 1e-6 ? normal[1] * invN : 1;
+  const N2 = nLen > 1e-6 ? normal[2] * invN : 0;
+
+  const eta = 1.0 / Math.max(1.0, Number.isFinite(ior) ? ior : 1.5);
+  // I = -V
+  const I0 = -V0;
+  const I1 = -V1;
+  const I2 = -V2;
+  const ndi = N0 * I0 + N1 * I1 + N2 * I2;
+  const k = 1.0 - eta * eta * (1.0 - ndi * ndi);
+  let r0: number;
+  let r1: number;
+  let r2: number;
+  if (k < 0.0) {
+    // Total internal reflection fallback
+    r0 = I0 - 2.0 * ndi * N0;
+    r1 = I1 - 2.0 * ndi * N1;
+    r2 = I2 - 2.0 * ndi * N2;
+  } else {
+    const c = eta * ndi + Math.sqrt(k);
+    r0 = eta * I0 - c * N0;
+    r1 = eta * I1 - c * N1;
+    r2 = eta * I2 - c * N2;
+  }
+
+  const refrDist = Math.max(0.08, Math.min(1.8, camDist * (hasVolume ? 0.16 : 0.12)));
+  const px = worldPos[0] + (r0 + V0) * refrDist;
+  const py = worldPos[1] + (r1 + V1) * refrDist;
+  const pz = worldPos[2] + (r2 + V2) * refrDist;
+
+  const cx = viewProj[0] * px + viewProj[4] * py + viewProj[8] * pz + viewProj[12];
+  const cy = viewProj[1] * px + viewProj[5] * py + viewProj[9] * pz + viewProj[13];
+  const cw = viewProj[3] * px + viewProj[7] * py + viewProj[11] * pz + viewProj[15];
+  if (cw <= 1e-4) {
+    return { u: 0.5, v: 0.5, fade: 0.0 };
+  }
+  const uRaw = (cx / cw) * 0.5 + 0.5;
+  const vRaw = 0.5 - (cy / cw) * 0.5;
+  const edgeDist = Math.min(Math.min(uRaw, 1.0 - uRaw), Math.min(vRaw, 1.0 - vRaw));
+  const t = Math.max(0.0, Math.min(1.0, edgeDist / 0.06));
+  const fade = t * t * (3.0 - 2.0 * t);
+  return {
+    u: Math.max(0.001, Math.min(0.999, uRaw)),
+    v: Math.max(0.001, Math.min(0.999, vRaw)),
+    fade,
+  };
+}
 export const CULL_UNIFORM_BYTES = 112; // 7 x vec4 (16-byte WGSL aligned)
 export const INDIRECT_STRIDE_BYTES = 20; // 5 x u32
 export const SKIN_VERTEX_STRIDE_BYTES = 32; // vec4<u32> joints + vec4<f32> weights
@@ -296,10 +379,13 @@ export class WebGPURenderer {
   private transparentPbrGlobalBG!: GPUBindGroup;
   private transparentPbrSkinnedGlobalBG!: GPUBindGroup;
 
-  // Shadow map
+  // Shadow map & opaque transmission backdrop fallback
   private shadowMapTexture: GPUTexture;
   private shadowMapView: GPUTextureView;
   private shadowSampler: GPUSampler;
+  private dummyOpaqueTex: GPUTexture;
+  private dummyOpaqueView: GPUTextureView;
+  private opaqueBackdropBoundView: GPUTextureView | null = null;
 
   private disposed = false;
 
@@ -422,6 +508,14 @@ export class WebGPURenderer {
       minFilter: 'linear',
     });
 
+    // 1x1 dummy float texture bound at @binding(13) for opaque pass & non-transmissive frames
+    this.dummyOpaqueTex = device.createTexture({
+      size: [1, 1, 1],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    this.dummyOpaqueView = this.dummyOpaqueTex.createView();
+
     // Bind Group Layouts
     this.cullLayout = device.createBindGroupLayout({
       entries: [
@@ -472,19 +566,20 @@ export class WebGPURenderer {
       { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
       { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
       { binding: 7, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'comparison' } },
-      { binding: 8, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform', hasDynamicOffset: true } },
+      { binding: 8, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true } },
       { binding: 9, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: 'cube' } },
       { binding: 10, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: 'cube' } },
       { binding: 11, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 12, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+      { binding: 13, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
     ];
 
     this.pbrGlobalLayout = device.createBindGroupLayout({ entries: baseGlobalEntries });
     this.pbrSkinnedGlobalLayout = device.createBindGroupLayout({
       entries: [
         ...baseGlobalEntries,
-        { binding: 13, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
         { binding: 14, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 15, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
       ],
     });
 
@@ -985,7 +1080,11 @@ export class WebGPURenderer {
       ],
     });
 
-    const makePbrEntries = (visibleBuf: GPUBuffer, drawUniformBuf: GPUBuffer): GPUBindGroupEntry[] => [
+    const makePbrEntries = (
+      visibleBuf: GPUBuffer,
+      drawUniformBuf: GPUBuffer,
+      opaqueView: GPUTextureView,
+    ): GPUBindGroupEntry[] => [
       { binding: 0, resource: { buffer: this.sceneUniformBuffer } },
       { binding: 1, resource: { buffer: this.worldMatricesBuffer } },
       { binding: 2, resource: { buffer: this.instanceMetaBuffer } },
@@ -999,9 +1098,14 @@ export class WebGPURenderer {
       { binding: 10, resource: this.ibl.irradianceView },
       { binding: 11, resource: this.ibl.brdfLutView },
       { binding: 12, resource: this.ibl.sampler },
+      { binding: 13, resource: opaqueView },
     ];
 
-    const basePbrEntries = makePbrEntries(this.cameraVisibleBuffer, this.drawBatchUniformBuffer);
+    const basePbrEntries = makePbrEntries(
+      this.cameraVisibleBuffer,
+      this.drawBatchUniformBuffer,
+      this.dummyOpaqueView,
+    );
     this.pbrGlobalBG = this.device.createBindGroup({
       layout: this.pbrGlobalLayout,
       entries: basePbrEntries,
@@ -1010,12 +1114,31 @@ export class WebGPURenderer {
       layout: this.pbrSkinnedGlobalLayout,
       entries: [
         ...basePbrEntries,
-        { binding: 13, resource: { buffer: this.skinVertexBuffer } },
-        { binding: 14, resource: { buffer: this.jointMatricesBuffer } },
+        { binding: 14, resource: { buffer: this.skinVertexBuffer } },
+        { binding: 15, resource: { buffer: this.jointMatricesBuffer } },
       ],
     });
 
-    const transPbrEntries = makePbrEntries(this.transparentVisibleBuffer, this.transparentDrawUniformBuffer);
+    this.rebuildTransparentBindGroups(this.post.opaqueSceneView ?? this.dummyOpaqueView);
+  }
+
+  private rebuildTransparentBindGroups(opaqueView: GPUTextureView): void {
+    const transPbrEntries: GPUBindGroupEntry[] = [
+      { binding: 0, resource: { buffer: this.sceneUniformBuffer } },
+      { binding: 1, resource: { buffer: this.worldMatricesBuffer } },
+      { binding: 2, resource: { buffer: this.instanceMetaBuffer } },
+      { binding: 3, resource: { buffer: this.transparentVisibleBuffer } },
+      { binding: 4, resource: { buffer: this.materialsBuffer } },
+      { binding: 5, resource: { buffer: this.pointLightsBuffer } },
+      { binding: 6, resource: this.shadowMapView },
+      { binding: 7, resource: this.shadowSampler },
+      { binding: 8, resource: { buffer: this.transparentDrawUniformBuffer, offset: 0, size: 16 } },
+      { binding: 9, resource: this.ibl.envView },
+      { binding: 10, resource: this.ibl.irradianceView },
+      { binding: 11, resource: this.ibl.brdfLutView },
+      { binding: 12, resource: this.ibl.sampler },
+      { binding: 13, resource: opaqueView },
+    ];
     this.transparentPbrGlobalBG = this.device.createBindGroup({
       layout: this.pbrGlobalLayout,
       entries: transPbrEntries,
@@ -1024,10 +1147,11 @@ export class WebGPURenderer {
       layout: this.pbrSkinnedGlobalLayout,
       entries: [
         ...transPbrEntries,
-        { binding: 13, resource: { buffer: this.skinVertexBuffer } },
-        { binding: 14, resource: { buffer: this.jointMatricesBuffer } },
+        { binding: 14, resource: { buffer: this.skinVertexBuffer } },
+        { binding: 15, resource: { buffer: this.jointMatricesBuffer } },
       ],
     });
+    this.opaqueBackdropBoundView = opaqueView;
   }
 
   private selectPipeline(pipes: PipelineSet, b: BatchRecord, isBlend: boolean): GPURenderPipeline {
@@ -1370,6 +1494,7 @@ export class WebGPURenderer {
           instanceCount: transparentItems.length - runStart,
         });
 
+        const useScreenSpaceRefraction = useHdrPost && materials.hasTransmissiveMaterials();
         this.ensureTransparentRunCapacity(transparentRuns.length);
         for (let r = 0; r < transparentRuns.length; r++) {
           const run = transparentRuns[r];
@@ -1379,7 +1504,8 @@ export class WebGPURenderer {
           this.transparentDrawUniformData[uBase] = run.firstOffset;
           this.transparentDrawUniformData[uBase + 1] = mesh.skinDataOffset;
           this.transparentDrawUniformData[uBase + 2] = mesh.baseVertex >>> 0;
-          this.transparentDrawUniformData[uBase + 3] = rec.negativeScale ? 1 : 0;
+          this.transparentDrawUniformData[uBase + 3] =
+            (rec.negativeScale ? 1 : 0) | (useScreenSpaceRefraction ? 2 : 0);
         }
 
         const visBytes = transparentItems.length * 4;
@@ -1466,8 +1592,19 @@ export class WebGPURenderer {
     }
 
     // 6d. Main Pass: Dual-Path (Direct-to-Swapchain SDR Fast-Path vs Cinema HDR rgba16float)
+    // When KHR_materials_transmission drawables are visible in HDR mode, split opaque & transparent passes
+    // and copy the MSAA-resolved linear HDR opaque scene into opaqueSceneTex for screen-space refraction.
     const swapView = this.context.getCurrentTexture().createView();
     const pipes = useHdrPost ? this.hdrPipes : this.sdrPipes;
+    const splitForRefraction = useHdrPost && transparentRuns.length > 0 && materials.hasTransmissiveMaterials();
+    let opaqueCopyTex: GPUTexture | null = null;
+    if (splitForRefraction) {
+      const ensured = this.post.ensureOpaqueSceneTex();
+      opaqueCopyTex = ensured.texture;
+      if (ensured.recreated || this.opaqueBackdropBoundView !== ensured.view) {
+        this.rebuildTransparentBindGroups(ensured.view);
+      }
+    }
 
     let colorAttachment: GPURenderPassColorAttachment;
     if (useHdrPost) {
@@ -1478,7 +1615,7 @@ export class WebGPURenderer {
               resolveTarget: this.post.hdrColorTex!.createView(),
               clearValue: { r: 0.04, g: 0.06, b: 0.1, a: 1 },
               loadOp: 'clear',
-              storeOp: 'discard',
+              storeOp: splitForRefraction ? 'store' : 'discard',
             }
           : {
               view: this.post.hdrColorTex!.createView(),
@@ -1551,10 +1688,41 @@ export class WebGPURenderer {
       }
     }
 
-    // Phase 2: Dedicated Back-to-Front Sorted Transparent Pass (depthWriteEnabled: false, alpha blend)
+    let transPass = mainPass;
+    if (splitForRefraction && opaqueCopyTex) {
+      mainPass.end();
+      encoder.copyTextureToTexture(
+        { texture: this.post.hdrColorTex! },
+        { texture: opaqueCopyTex },
+        [this.post.targetWidth, this.post.targetHeight, 1],
+      );
+      const transColorAttachment: GPURenderPassColorAttachment =
+        this.sampleCount > 1 && this.post.hdrMsaaTex
+          ? {
+              view: this.post.hdrMsaaTex.createView(),
+              resolveTarget: this.post.hdrColorTex!.createView(),
+              loadOp: 'load',
+              storeOp: 'discard',
+            }
+          : {
+              view: this.post.hdrColorTex!.createView(),
+              loadOp: 'load',
+              storeOp: 'store',
+            };
+      transPass = encoder.beginRenderPass({
+        colorAttachments: [transColorAttachment],
+        depthStencilAttachment: {
+          view: this.post.depthTex!.createView(),
+          depthLoadOp: 'load',
+          depthStoreOp: 'store',
+        },
+      });
+    }
+
+    // Phase 2: Dedicated Back-to-Front Sorted Transparent Pass (depthWriteEnabled: false, alpha blend + SSR refraction)
     if (transparentRuns.length > 0) {
-      mainPass.setVertexBuffer(0, this.vertexBuffer);
-      mainPass.setIndexBuffer(this.indexBuffer, 'uint32');
+      transPass.setVertexBuffer(0, this.vertexBuffer);
+      transPass.setIndexBuffer(this.indexBuffer, 'uint32');
 
       let activePipe: GPURenderPipeline | null = null;
       let boundTexGroup = -1;
@@ -1566,32 +1734,32 @@ export class WebGPURenderer {
         const pipe = this.selectPipeline(pipes, b, true);
 
         if (pipe !== activePipe) {
-          mainPass.setPipeline(pipe);
+          transPass.setPipeline(pipe);
           activePipe = pipe;
           boundTexGroup = -1;
         }
 
-        mainPass.setBindGroup(
+        transPass.setBindGroup(
           0,
           b.skinned ? this.transparentPbrSkinnedGlobalBG : this.transparentPbrGlobalBG,
           [r * DRAW_BATCH_DYNAMIC_STRIDE],
         );
         if (b.textureGroupId !== boundTexGroup) {
           const group = this.textures.groups[b.textureGroupId] ?? this.textures.groups[0];
-          mainPass.setBindGroup(1, group.bindGroup);
+          transPass.setBindGroup(1, group.bindGroup);
           boundTexGroup = b.textureGroupId;
         }
-        mainPass.drawIndexed(mesh.indexCount, run.instanceCount, mesh.firstIndex, mesh.baseVertex, 0);
+        transPass.drawIndexed(mesh.indexCount, run.instanceCount, mesh.firstIndex, mesh.baseVertex, 0);
         drawCalls++;
       }
     }
 
     for (const ps of this.gpuParticles) {
-      ps.encodeRender(mainPass, camera.viewMatrix, camera.viewProjMatrix, this.exposure, useHdrPost);
+      ps.encodeRender(transPass, camera.viewMatrix, camera.viewProjMatrix, this.exposure, useHdrPost);
       drawCalls++;
     }
 
-    mainPass.end();
+    transPass.end();
 
     // 6e. Cinema Post-Processing
     if (useHdrPost) {
@@ -1716,6 +1884,7 @@ export class WebGPURenderer {
       this.transparentVisibleBuffer.destroy();
     }
     this.shadowMapTexture.destroy();
+    this.dummyOpaqueTex.destroy();
     this.ibl.dispose();
     this.post.dispose();
     this.textures.dispose();

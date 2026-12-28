@@ -711,6 +711,8 @@ export class PostProcessor {
   sdrMsaaTex: GPUTexture | null = null;
   hdrColorTex: GPUTexture | null = null;
   depthTex: GPUTexture | null = null;
+  opaqueSceneTex: GPUTexture | null = null;
+  opaqueSceneView: GPUTextureView | null = null;
 
   private ssaoTex: GPUTexture | null = null;
   private ssaoBlurTex: GPUTexture | null = null;
@@ -971,7 +973,7 @@ export class PostProcessor {
     this.hdrColorTex = this.device.createTexture({
       size: [w, h, 1],
       format: 'rgba16float',
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
     });
 
     this.depthTex = this.device.createTexture({
@@ -1340,6 +1342,9 @@ export class PostProcessor {
     this.sdrMsaaTex = null;
     this.hdrColorTex?.destroy();
     this.hdrColorTex = null;
+    this.opaqueSceneTex?.destroy();
+    this.opaqueSceneTex = null;
+    this.opaqueSceneView = null;
     this.depthTex?.destroy();
     this.depthTex = null;
     this.ssaoTex?.destroy();
@@ -1358,6 +1363,32 @@ export class PostProcessor {
     for (const m of this.bloomMips) m.destroy();
     this.bloomMips = [];
     this.bloomMipDims = [];
+  }
+
+  /** Lazily allocates the full-resolution HDR opaque backdrop copy texture for `KHR_materials_transmission` screen-space refraction. */
+  ensureOpaqueSceneTex(): { texture: GPUTexture; view: GPUTextureView; recreated: boolean } {
+    if (this.opaqueSceneTex && this.opaqueSceneView) {
+      return { texture: this.opaqueSceneTex, view: this.opaqueSceneView, recreated: false };
+    }
+    const w = Math.max(1, this.width);
+    const h = Math.max(1, this.height);
+    this.opaqueSceneTex = this.device.createTexture({
+      size: [w, h, 1],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    this.opaqueSceneView = this.opaqueSceneTex.createView();
+    return { texture: this.opaqueSceneTex, view: this.opaqueSceneView, recreated: true };
+  }
+
+  /** Active offscreen render target width in physical pixels. */
+  get targetWidth(): number {
+    return this.width;
+  }
+
+  /** Active offscreen render target height in physical pixels. */
+  get targetHeight(): number {
+    return this.height;
   }
 
   /** Number of active resolution-independent bloom pyramid mip levels (`4..7`). */

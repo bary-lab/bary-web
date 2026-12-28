@@ -2,6 +2,15 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.31] - 2026-12-28
+
+### Added — Screen-Space Opaque Background Transmission Refraction (`KHR_materials_transmission` + `KHR_materials_volume` + `KHR_materials_dispersion`)
+- **True Linear HDR Screen-Space Opaque Refraction (`packages/engine/src/renderer/{pipeline,postprocess,shaders}.ts`, `scene/material.ts`, `index.ts`)**:
+  - Upgraded `KHR_materials_transmission` in the HDR WebGPU renderer from environment-only cubemap refraction to **real screen-space opaque scene refraction**: when visible transmissive drawables are present, the renderer splits the opaque and transparent passes, resolves the MSAA opaque HDR scene into a lazily allocated `rgba16float` `opaqueSceneTex` (`@group(0) @binding(13)`), and samples the live lit scene behind glass/lenses/crystal via `projectRefractedUV` (`worldPos + (refrDir + V) * refrDist`, preserving exact `ior = 1.0` zero-shift identity under both perspective and orthographic cameras).
+  - Supports **3-channel Fraunhofer RGB chromatic dispersion** (`dispersion > 0`), **roughness-scaled 5-tap frosted glass blur** (`sampleOpaqueSceneBlurred`), **Beer-Lambert volume absorption** (`KHR_materials_volume`), smooth border fade-back to the PMREM cubemap, and clean single-image alpha replacement (`finalAlpha = alpha`) without double-image ghosting.
+  - **Zero overhead on opaque / non-transmissive scenes**: `opaqueSceneTex` is lazily allocated only when `MaterialTable.hasTransmissiveMaterials()` is true, keeping opaque scenes at **0 extra VRAM, 0 extra passes, and 0 B WASM growth**.
+  - Exported `computeScreenSpaceRefractionUV()` and added unit coverage in `transmission-refraction.test.ts`.
+
 ## [2.4.30] - 2026-12-28
 
 ### Added — Official 30th-Patch Release: Standalone HTML Orthographic View + Live `Persp/Ortho` Toggle (`v2.4.26 → v2.4.30` Milestone)

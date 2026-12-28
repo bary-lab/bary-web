@@ -518,6 +518,14 @@ export class MaterialTable {
     this.dirty = true;
   }
 
+  /** Returns `true` if any registered material uses `KHR_materials_transmission` (`> 0.005`). */
+  hasTransmissiveMaterials(): boolean {
+    for (let i = 0; i < this.count; i++) {
+      if (this.buffer[i * MATERIAL_FLOATS + 31] > 0.005) return true;
+    }
+    return false;
+  }
+
   dataView(): Float32Array {
     return this.buffer.subarray(0, Math.max(1, this.count) * MATERIAL_FLOATS);
   }

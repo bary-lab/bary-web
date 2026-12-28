@@ -282,11 +282,42 @@ struct NormalFrame3x3 {
 @group(0) @binding(5) var<storage, read> pointLights: array<PointLightGPU>;
 @group(0) @binding(6) var shadowMap: texture_depth_2d;
 @group(0) @binding(7) var shadowSampler: sampler_comparison;
-@group(0) @binding(8) var<uniform> drawBatch: vec4<u32>; // x: visibleOffset, y: skinDataOffset, z: baseVertex, w: windingFlipped
+@group(0) @binding(8) var<uniform> drawBatch: vec4<u32>; // x: visibleOffset, y: skinDataOffset, z: baseVertex, w: bit0=windingFlipped, bit1=hasOpaqueBackdrop
 @group(0) @binding(9) var envCubemap: texture_cube<f32>;
 @group(0) @binding(10) var irradianceCubemap: texture_cube<f32>;
 @group(0) @binding(11) var brdfLut: texture_2d<f32>;
 @group(0) @binding(12) var iblSampler: sampler;
+@group(0) @binding(13) var opaqueSceneTex: texture_2d<f32>;
+
+fn projectRefractedUV(worldPos: vec3<f32>, refrDir: vec3<f32>, V: vec3<f32>, refrDist: f32) -> vec3<f32> {
+  let refrPt = worldPos + (refrDir + V) * refrDist;
+  let clip = scene.viewProj * vec4<f32>(refrPt, 1.0);
+  if (clip.w <= 1e-4) {
+    return vec3<f32>(0.5, 0.5, 0.0);
+  }
+  let ndc = clip.xy / clip.w;
+  let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+  let edgeDist = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+  let fade = smoothstep(0.0, 0.06, edgeDist);
+  return vec3<f32>(clamp(uv, vec2<f32>(0.001), vec2<f32>(0.999)), fade);
+}
+
+fn sampleOpaqueSceneBlurred(uv: vec2<f32>, roughness: f32) -> vec3<f32> {
+  let blurR = roughness * roughness * 0.018;
+  let c0 = textureSampleLevel(opaqueSceneTex, iblSampler, uv, 0.0).rgb;
+  if (blurR <= 0.0004) {
+    return c0;
+  }
+  let dims = vec2<f32>(max(textureDimensions(opaqueSceneTex), vec2<u32>(1u)));
+  let aspect = dims.y / dims.x;
+  let ox = blurR * aspect;
+  let oy = blurR;
+  let c1 = textureSampleLevel(opaqueSceneTex, iblSampler, clamp(uv + vec2<f32>( ox,  oy), vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb;
+  let c2 = textureSampleLevel(opaqueSceneTex, iblSampler, clamp(uv + vec2<f32>(-ox,  oy), vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb;
+  let c3 = textureSampleLevel(opaqueSceneTex, iblSampler, clamp(uv + vec2<f32>( ox, -oy), vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb;
+  let c4 = textureSampleLevel(opaqueSceneTex, iblSampler, clamp(uv + vec2<f32>(-ox, -oy), vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb;
+  return c0 * 0.28 + (c1 + c2 + c3 + c4) * 0.18;
+}
 
 fn safeNormalize3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
   let lenSq = dot(v, v);
@@ -953,16 +984,27 @@ fn shadePBR_HDR(
   let irradiance = textureSampleLevel(irradianceCubemap, iblSampler, N, 0.0).rgb;
   let diffuseIBL = irradiance * albedo * (1.0 - transmission);
 
+  let iblIntensity = scene.cameraPos.w;
   let R = anisoBentReflect(V, N, aB, anisotropy, roughness);
   let Rcc = reflect(-V, N);
   let prefilteredSpec = textureSampleLevel(envCubemap, iblSampler, R, roughness * MAX_IBL_LOD).rgb;
   let specularIBL = prefilteredSpec * (FssEss + FmsEms);
+  let hasOpaqueBackdrop = (drawBatch.w & 2u) != 0u;
   var refractIBL = vec3<f32>(0.0);
+  var refractScreen = vec3<f32>(0.0);
   if (transmission > 0.005) {
     let baseIor = max(ior, 1.01);
     let disp = max(anisoParamsIn.w, 0.0);
     let refrLod = roughness * MAX_IBL_LOD * 0.65;
-    var refrSpec: vec3<f32>;
+    var volAtten = vec3<f32>(1.0);
+    if (volumeParamsIn.w > 1e-5) {
+      let safeAtt = clamp(volumeParamsIn.rgb, vec3<f32>(1e-4), vec3<f32>(1.0));
+      let effDepth = min(volumeParamsIn.w / max(NdotV, 0.35), 24.0);
+      volAtten = exp(log(safeAtt) * effDepth);
+    }
+    let transWeight = albedo * volAtten * transmission * clamp(vec3<f32>(1.0) - FssEss, vec3<f32>(0.0), vec3<f32>(1.0));
+    let camDist = length(scene.cameraPos.xyz - worldPos);
+    let refrDist = clamp(camDist * select(0.12, 0.16, volumeParamsIn.w > 1e-5), 0.08, 1.8);
     if (disp > 1e-4) {
       let halfSpread = (baseIor - 1.0) * 0.025 * disp;
       let dR = refract(-V, N, 1.0 / max(baseIor - halfSpread, 1.01));
@@ -971,23 +1013,42 @@ fn shadePBR_HDR(
       let tR = select(dR, Rcc, dot(dR, dR) < 1e-4);
       let tG = select(dG, Rcc, dot(dG, dG) < 1e-4);
       let tB = select(dB, Rcc, dot(dB, dB) < 1e-4);
-      refrSpec = vec3<f32>(
+      let refrSpec = vec3<f32>(
         textureSampleLevel(envCubemap, iblSampler, tR, refrLod).r,
         textureSampleLevel(envCubemap, iblSampler, tG, refrLod).g,
         textureSampleLevel(envCubemap, iblSampler, tB, refrLod).b
       );
+      if (hasOpaqueBackdrop) {
+        let pR = projectRefractedUV(worldPos, tR, V, refrDist);
+        let pG = projectRefractedUV(worldPos, tG, V, refrDist);
+        let pB = projectRefractedUV(worldPos, tB, V, refrDist);
+        let bgCol = vec3<f32>(
+          sampleOpaqueSceneBlurred(pR.xy, roughness).r,
+          sampleOpaqueSceneBlurred(pG.xy, roughness).g,
+          sampleOpaqueSceneBlurred(pB.xy, roughness).b
+        );
+        let envScaled = refrSpec * iblIntensity * ao;
+        let blended = vec3<f32>(
+          mix(envScaled.r, bgCol.r, pR.z),
+          mix(envScaled.g, bgCol.g, pG.z),
+          mix(envScaled.b, bgCol.b, pB.z)
+        );
+        refractScreen = blended * transWeight;
+      } else {
+        refractIBL = refrSpec * transWeight;
+      }
     } else {
       let refractDir = refract(-V, N, 1.0 / baseIor);
       let tDir = select(refractDir, Rcc, dot(refractDir, refractDir) < 1e-4);
-      refrSpec = textureSampleLevel(envCubemap, iblSampler, tDir, refrLod).rgb;
+      let refrSpec = textureSampleLevel(envCubemap, iblSampler, tDir, refrLod).rgb;
+      if (hasOpaqueBackdrop) {
+        let proj = projectRefractedUV(worldPos, tDir, V, refrDist);
+        let bgCol = sampleOpaqueSceneBlurred(proj.xy, roughness);
+        refractScreen = mix(refrSpec * iblIntensity * ao, bgCol, proj.z) * transWeight;
+      } else {
+        refractIBL = refrSpec * transWeight;
+      }
     }
-    var volAtten = vec3<f32>(1.0);
-    if (volumeParamsIn.w > 1e-5) {
-      let safeAtt = clamp(volumeParamsIn.rgb, vec3<f32>(1e-4), vec3<f32>(1.0));
-      let effDepth = min(volumeParamsIn.w / max(NdotV, 0.35), 24.0);
-      volAtten = exp(log(safeAtt) * effDepth);
-    }
-    refractIBL = refrSpec * albedo * volAtten * transmission * clamp(vec3<f32>(1.0) - FssEss, vec3<f32>(0.0), vec3<f32>(1.0));
   }
   let sheenIBL = select(
     vec3<f32>(0.0),
@@ -1003,12 +1064,11 @@ fn shadePBR_HDR(
     clearcoatIBL = ccPrefiltered * (ccF * ccBrdf.x + ccBrdf.y) * clearcoat;
   }
 
-  let iblIntensity = scene.cameraPos.w;
   let hemiFill = mix(scene.hemiGround.rgb, scene.hemiSky.rgb, N.y * 0.5 + 0.5) * (scene.hemiSky.w * 0.28);
   let baseIBL = (kD * (diffuseIBL + hemiFill * albedo * (1.0 - transmission)) + specularIBL + refractIBL) * sheenScale + sheenIBL;
   let ambient = ((baseIBL * coatAtten + clearcoatIBL) * iblIntensity) * ao;
 
-  var color = ambient + Lo + emissive;
+  var color = ambient + refractScreen * sheenScale * coatAtten + Lo + emissive;
 
   if (scene.fogParams.w > 0.0001) {
     let dist = length(scene.cameraPos.xyz - worldPos);
@@ -1019,7 +1079,11 @@ fn shadePBR_HDR(
   let specFresnelMax = max(FssEss.r, max(FssEss.g, FssEss.b));
   let finalAlpha = select(
     alpha,
-    clamp(max(alpha * (1.0 - transmission), specFresnelMax + transmission * 0.14), 0.08, 1.0),
+    select(
+      clamp(max(alpha * (1.0 - transmission), specFresnelMax + transmission * 0.14), 0.08, 1.0),
+      alpha,
+      hasOpaqueBackdrop
+    ),
     transmission > 0.005
   );
   return vec4<f32>(color, finalAlpha);
@@ -1057,7 +1121,7 @@ fn vs_main(in: VertexInFast, @builtin(instance_index) instIdx: u32) -> VertexOut
   let worldPos4 = model * vec4<f32>(in.position, 1.0);
   let nf = computeNormalFrame(model);
   let worldN = safeNormalize3(nf.normalMat * in.normal, vec3<f32>(0.0, 1.0, 0.0));
-  let detParity = select(1.0, -1.0, nf.detSign < 0.0 && drawBatch.w == 0u);
+  let detParity = select(1.0, -1.0, nf.detSign < 0.0 && (drawBatch.w & 1u) == 0u);
 
   var out: VertexOutFast;
   out.clipPos = scene.viewProj * worldPos4;
@@ -1379,7 +1443,7 @@ fn vs_main(in: VertexIn, @builtin(instance_index) instIdx: u32) -> VertexOut {
   let nf = computeNormalFrame(model);
   let worldN = safeNormalize3(nf.normalMat * in.normal, vec3<f32>(0.0, 1.0, 0.0));
   let worldT = safeNormalize3((model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, vec3<f32>(1.0, 0.0, 0.0));
-  let detParity = select(1.0, -1.0, nf.detSign < 0.0 && drawBatch.w == 0u);
+  let detParity = select(1.0, -1.0, nf.detSign < 0.0 && (drawBatch.w & 1u) == 0u);
 
   var out: VertexOut;
   out.clipPos = scene.viewProj * worldPos4;
@@ -1400,8 +1464,8 @@ export const PBR_SKINNED_WGSL = /* wgsl */ `
 ${PBR_SHARED_FUNCTIONS}
 ${SKIN_TYPES_WGSL}
 
-@group(0) @binding(13) var<storage, read> skinVertices: array<SkinVertex>;
-@group(0) @binding(14) var<storage, read> jointMatrices: array<mat4x4<f32>>;
+@group(0) @binding(14) var<storage, read> skinVertices: array<SkinVertex>;
+@group(0) @binding(15) var<storage, read> jointMatrices: array<mat4x4<f32>>;
 
 ${TEXTURED_FRAGMENT_BODY}
 
@@ -1435,7 +1499,7 @@ fn vs_main(
   let nf = computeNormalFrame(skinMat);
   let worldN = safeNormalize3(nf.normalMat * in.normal, vec3<f32>(0.0, 1.0, 0.0));
   let worldT = safeNormalize3((skinMat * vec4<f32>(in.tangent.xyz, 0.0)).xyz, vec3<f32>(1.0, 0.0, 0.0));
-  let detParity = select(1.0, -1.0, nf.detSign < 0.0 && drawBatch.w == 0u);
+  let detParity = select(1.0, -1.0, nf.detSign < 0.0 && (drawBatch.w & 1u) == 0u);
 
   var out: VertexOut;
   out.clipPos = scene.viewProj * worldPos4;

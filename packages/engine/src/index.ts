@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.30';
+export const BARY_VERSION = '2.4.31';
 
 export {
   createEngine,
@@ -114,6 +114,7 @@ export {
   sortTransparentDrawablesBackToFront,
   packBackdropModeId,
   computeBackgroundMipLod,
+  computeScreenSpaceRefractionUV,
   SHADOW_MAP_SIZE,
   SCENE_UNIFORM_FLOATS,
   SCENE_UNIFORM_BYTES,
@@ -122,6 +123,7 @@ export {
   SKIN_VERTEX_STRIDE_BYTES,
   DRAW_BATCH_DYNAMIC_STRIDE,
   type BackdropMode,
+  type ScreenSpaceRefractionProjection,
   type TransparentDrawableItem,
   type TransparentDrawRun,
 } from './renderer/pipeline.js';
