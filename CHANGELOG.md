@@ -2,6 +2,13 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.59] - 2026-12-28
+
+### Added — `OrbitControls` Polar/Azimuth Angle Limits, Interaction Toggles, `saveState()`/`reset()` & Demand-Driven `onChange` (`0 B` WASM Growth)
+- **Production Viewer Constraints & State Control (`packages/engine/src/controls/orbit.ts`, `orbit-controls.test.ts`)**:
+  - Added configurable `minPolarAngle`, `maxPolarAngle` (floor-lock), `minAzimuthAngle`, and `maxAzimuthAngle` enforced consistently across construction, pointer drag, `setOrbit()`, `syncFromCamera()`, `autoRotate`, and bounded `flyTo()` flights (automatically avoiding wrap-around outside finite azimuth arcs).
+  - Added `enabled`, `enableRotate`, `enableZoom` (preserving native page scroll when disabled), and `enablePan` toggles, `saveState()` / `reset(durationSec = 0)`, and change-filtered `onChange` callback for demand-driven rendering (**0 B WASM growth**).
+
 ## [2.4.58] - 2026-12-28
 
 ### Fixed — `MeshPhysicalMaterial` sRGB→Linear Color-Space Parity & Parented Camera World-Pose Propagation (`0 B` WASM Growth)

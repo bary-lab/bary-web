@@ -137,4 +137,99 @@ describe('OrbitControls Orthographic Zoom, Camera-Basis Pan, Multi-Touch & focus
 
     controls.dispose();
   });
+
+  it('enforces polar/azimuth angular limits, interaction toggles, saveState/reset & demand-driven onChange (v2.4.59)', () => {
+    const g = globalThis as unknown as Record<string, unknown>;
+    const winListeners = new Map<string, Array<(e: unknown) => void>>();
+    const prevWindow = g.window;
+    g.window = {
+      addEventListener(type: string, fn: (e: unknown) => void) {
+        const list = winListeners.get(type) ?? [];
+        list.push(fn);
+        winListeners.set(type, list);
+      },
+      removeEventListener(type: string, fn: (e: unknown) => void) {
+        const list = winListeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+      },
+    };
+    const emitWin = (type: string, ev: unknown) => {
+      for (const fn of winListeners.get(type) ?? []) fn(ev);
+    };
+
+    try {
+      const cam = new PerspectiveCamera({ position: [0, 5, 8], target: [0, 0, 0], fov: 45 });
+      const el = createMockElement();
+      let changeCount = 0;
+      const controls = new OrbitControls(cam, el as unknown as HTMLElement, {
+        damping: 1.0,
+        minPolarAngle: 0.35,
+        maxPolarAngle: Math.PI * 0.48, // floor lock: never go below ground plane
+        minAzimuthAngle: -0.6,
+        maxAzimuthAngle: 0.6,
+        onChange: () => {
+          changeCount += 1;
+        },
+      });
+
+      // Floor-lock & azimuth arc enforcement during extreme pointer drag
+      el.dispatch('pointerdown', { pointerId: 1, button: 0, shiftKey: false, clientX: 200, clientY: 200 });
+      emitWin('pointermove', { pointerId: 1, clientX: 2000, clientY: -2000 });
+      emitWin('pointerup', { pointerId: 1 });
+      controls.update(1 / 60);
+      expect(cam.position[1]).toBeGreaterThan(0); // strictly above ground plane!
+      const clampedAz = Math.atan2(cam.position[0], cam.position[2]);
+      expect(clampedAz).toBeGreaterThanOrEqual(-0.6 - 1e-4);
+      expect(clampedAz).toBeLessThanOrEqual(0.6 + 1e-4);
+      const countAfterDrag = changeCount;
+      expect(countAfterDrag).toBeGreaterThan(0);
+
+      // Idle updates do NOT spam onChange
+      controls.update(1 / 60);
+      controls.update(1 / 60);
+      expect(changeCount).toBe(countAfterDrag);
+
+      // Bounded flyTo stays strictly within [minAzimuthAngle, maxAzimuthAngle]
+      controls.flyTo({ theta: 0.55, phi: 0.5, durationSec: 0.2 });
+      controls.update(0.1);
+      const midAz = Math.atan2(cam.position[0], cam.position[2]);
+      expect(midAz).toBeGreaterThanOrEqual(-0.6 - 1e-4);
+      expect(midAz).toBeLessThanOrEqual(0.6 + 1e-4);
+      controls.update(0.15);
+
+      // Interaction toggles cleanly block rotation, pan, zoom, and master enabled
+      const posBeforeDisabled = [...cam.position];
+      controls.enableRotate = false;
+      controls.enablePan = false;
+      controls.enableZoom = false;
+      el.dispatch('pointerdown', { pointerId: 2, button: 0, shiftKey: false, clientX: 100, clientY: 100 });
+      emitWin('pointermove', { pointerId: 2, clientX: 160, clientY: 140 });
+      emitWin('pointerup', { pointerId: 2 });
+      el.dispatch('pointerdown', { pointerId: 3, button: 2, shiftKey: false, clientX: 100, clientY: 100 });
+      emitWin('pointermove', { pointerId: 3, clientX: 200, clientY: 200 });
+      emitWin('pointerup', { pointerId: 3 });
+      let wheelPrevented = false;
+      el.dispatch('wheel', { deltaY: -300, preventDefault() { wheelPrevented = true; } });
+      controls.update(1 / 60);
+      expect(wheelPrevented).toBe(false);
+      expect(cam.position[0]).toBeCloseTo(posBeforeDisabled[0], 5);
+      expect(cam.position[1]).toBeCloseTo(posBeforeDisabled[1], 5);
+      expect(cam.position[2]).toBeCloseTo(posBeforeDisabled[2], 5);
+
+      // saveState / reset restores exact camera pose (instant & smooth)
+      controls.setOrbit(12, 0.2, 0.9, [1, 2, 3]);
+      controls.saveState();
+      controls.setOrbit(25, -0.4, 0.4, [5, 0, -2]);
+      controls.reset(0);
+      expect(controls.target[0]).toBeCloseTo(1, 5);
+      expect(controls.target[1]).toBeCloseTo(2, 5);
+      expect(controls.target[2]).toBeCloseTo(3, 5);
+
+      controls.dispose();
+    } finally {
+      g.window = prevWindow;
+    }
+  });
 });

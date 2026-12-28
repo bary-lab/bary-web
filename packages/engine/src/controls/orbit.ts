@@ -6,12 +6,30 @@ export interface OrbitControlsOptions {
   maxDistance?: number;
   minOrthoHalfHeight?: number;
   maxOrthoHalfHeight?: number;
+  /** Minimum polar angle from `+Y` in radians (clamped to `[0.001, PI - 0.002]`, default `0.08`). */
+  minPolarAngle?: number;
+  /** Maximum polar angle from `+Y` in radians (clamped to `[minPolarAngle, PI - 0.001]`, default `PI - 0.08`). */
+  maxPolarAngle?: number;
+  /** Minimum horizontal azimuth angle in radians (default `-Infinity`, unbounded). */
+  minAzimuthAngle?: number;
+  /** Maximum horizontal azimuth angle in radians (default `Infinity`, unbounded). */
+  maxAzimuthAngle?: number;
+  /** Master input toggle for pointer/wheel interactions (default `true`). */
+  enabled?: boolean;
+  /** Enable left-drag orbit rotation (default `true`). */
+  enableRotate?: boolean;
+  /** Enable wheel and 2-finger pinch zoom (default `true`). */
+  enableZoom?: boolean;
+  /** Enable right-drag, shift-drag, and 2-finger pinch pan (default `true`). */
+  enablePan?: boolean;
   damping?: number;
   rotateSpeed?: number;
   zoomSpeed?: number;
   panSpeed?: number;
   autoRotate?: boolean;
   autoRotateSpeed?: number;
+  /** Optional callback fired whenever the camera pose changes (idle frames do not spam). */
+  onChange?: () => void;
 }
 
 export type OrbitViewPreset =
@@ -92,12 +110,21 @@ export class OrbitControls {
   maxDistance: number;
   minOrthoHalfHeight: number;
   maxOrthoHalfHeight: number;
+  minPolarAngle: number;
+  maxPolarAngle: number;
+  minAzimuthAngle: number;
+  maxAzimuthAngle: number;
+  enabled: boolean;
+  enableRotate: boolean;
+  enableZoom: boolean;
+  enablePan: boolean;
   damping: number;
   rotateSpeed: number;
   zoomSpeed: number;
   panSpeed: number;
   autoRotate: boolean;
   autoRotateSpeed: number;
+  onChange?: () => void;
 
   readonly target: Vec3Tuple;
   private readonly targetGoal: Vec3Tuple;
@@ -110,6 +137,15 @@ export class OrbitControls {
   private targetPhi: number;
   private orthoHalfHeight: number;
   private targetOrthoHalfHeight: number;
+
+  private savedState: {
+    target: Vec3Tuple;
+    radius: number;
+    theta: number;
+    phi: number;
+    orthoHalfHeight: number;
+  };
+  private lastApplied: [number, number, number, number, number, number, number] | null = null;
 
   private dragging = false;
   private mode: 'orbit' | 'pan' = 'orbit';
@@ -131,21 +167,32 @@ export class OrbitControls {
     this.maxDistance = options.maxDistance ?? 240;
     this.minOrthoHalfHeight = options.minOrthoHalfHeight ?? 0.1;
     this.maxOrthoHalfHeight = options.maxOrthoHalfHeight ?? 500;
+    this.minPolarAngle = options.minPolarAngle ?? 0.08;
+    this.maxPolarAngle = options.maxPolarAngle ?? Math.PI - 0.08;
+    this.minAzimuthAngle = options.minAzimuthAngle ?? -Infinity;
+    this.maxAzimuthAngle = options.maxAzimuthAngle ?? Infinity;
+    this.enabled = options.enabled ?? true;
+    this.enableRotate = options.enableRotate ?? true;
+    this.enableZoom = options.enableZoom ?? true;
+    this.enablePan = options.enablePan ?? true;
     this.damping = options.damping ?? 0.12;
     this.rotateSpeed = options.rotateSpeed ?? 0.006;
     this.zoomSpeed = options.zoomSpeed ?? 0.0012;
     this.panSpeed = options.panSpeed ?? 0.002;
     this.autoRotate = options.autoRotate ?? false;
     this.autoRotateSpeed = options.autoRotateSpeed ?? 0.22;
+    this.onChange = options.onChange;
 
     this.target = [...camera.target];
     this.targetGoal = [...camera.target];
     const dx = camera.position[0] - this.target[0];
     const dy = camera.position[1] - this.target[1];
     const dz = camera.position[2] - this.target[2];
-    this.radius = Math.max(this.minDistance, Math.hypot(dx, dy, dz));
-    this.theta = Math.atan2(dx, dz);
-    this.phi = Math.acos(Math.max(-0.999, Math.min(0.999, dy / this.radius)));
+    this.radius = Math.max(this.minDistance, Math.min(this.maxDistance, Math.hypot(dx, dy, dz)));
+    this.theta = this.clampAzimuth(Math.atan2(dx, dz));
+    this.phi = this.clampPolar(
+      Math.acos(Math.max(-0.999, Math.min(0.999, dy / Math.max(this.radius, 1e-5)))),
+    );
 
     this.targetRadius = this.radius;
     this.targetTheta = this.theta;
@@ -155,6 +202,13 @@ export class OrbitControls {
       Math.min(this.maxOrthoHalfHeight, camera.orthoHalfHeight || 5),
     );
     this.targetOrthoHalfHeight = this.orthoHalfHeight;
+    this.savedState = {
+      target: [this.target[0], this.target[1], this.target[2]],
+      radius: this.radius,
+      theta: this.theta,
+      phi: this.phi,
+      orthoHalfHeight: this.orthoHalfHeight,
+    };
 
     this.domElement.addEventListener('pointerdown', this.onPointerDown);
     if (typeof window !== 'undefined') {
@@ -166,11 +220,59 @@ export class OrbitControls {
     this.domElement.addEventListener('contextmenu', this.onContextMenu);
   }
 
+  private clampPolar(phi: number): number {
+    const lo = Math.max(
+      0.001,
+      Math.min(Math.PI - 0.002, Number.isFinite(this.minPolarAngle) ? this.minPolarAngle : 0.08),
+    );
+    const hi = Math.max(
+      lo,
+      Math.min(Math.PI - 0.001, Number.isFinite(this.maxPolarAngle) ? this.maxPolarAngle : Math.PI - 0.08),
+    );
+    return Math.max(lo, Math.min(hi, phi));
+  }
+
+  private clampAzimuth(theta: number): number {
+    const lo = Number.isNaN(this.minAzimuthAngle) ? -Infinity : this.minAzimuthAngle;
+    const hi = Number.isNaN(this.maxAzimuthAngle) ? Infinity : this.maxAzimuthAngle;
+    if (lo <= hi) {
+      return Math.max(lo, Math.min(hi, theta));
+    }
+    return theta;
+  }
+
+  /** Captures the current orbit target, angles, distance, and ortho scale for later `reset()`. */
+  saveState(): void {
+    this.savedState = {
+      target: [this.target[0], this.target[1], this.target[2]],
+      radius: this.radius,
+      theta: this.theta,
+      phi: this.phi,
+      orthoHalfHeight: this.orthoHalfHeight,
+    };
+  }
+
+  /**
+   * Restores the state captured at construction or by the last `saveState()` call.
+   * Pass `durationSec > 0` for a smooth cubic ease-in-out return; `0` (default) snaps immediately.
+   */
+  reset(durationSec = 0): void {
+    const s = this.savedState;
+    this.flyTo({
+      target: [s.target[0], s.target[1], s.target[2]],
+      radius: s.radius,
+      theta: s.theta,
+      phi: s.phi,
+      orthoHalfHeight: s.orthoHalfHeight,
+      durationSec,
+    });
+  }
+
   setOrbit(radius: number, theta: number, phi: number, target?: Vec3Tuple): void {
     this.activeFly = null;
     this.targetRadius = Math.max(this.minDistance, Math.min(this.maxDistance, radius));
-    this.targetTheta = theta;
-    this.targetPhi = Math.max(0.08, Math.min(Math.PI - 0.08, phi));
+    this.targetTheta = this.clampAzimuth(theta);
+    this.targetPhi = this.clampPolar(phi);
     this.radius = this.targetRadius;
     this.theta = this.targetTheta;
     this.phi = this.targetPhi;
@@ -234,8 +336,10 @@ export class OrbitControls {
     const dy = this.camera.position[1] - this.target[1];
     const dz = this.camera.position[2] - this.target[2];
     this.radius = Math.max(this.minDistance, Math.min(this.maxDistance, Math.hypot(dx, dy, dz)));
-    this.theta = Math.atan2(dx, dz);
-    this.phi = Math.acos(Math.max(-0.999, Math.min(0.999, dy / Math.max(this.radius, 1e-5))));
+    this.theta = this.clampAzimuth(Math.atan2(dx, dz));
+    this.phi = this.clampPolar(
+      Math.acos(Math.max(-0.999, Math.min(0.999, dy / Math.max(this.radius, 1e-5)))),
+    );
     this.targetRadius = this.radius;
     this.targetTheta = this.theta;
     this.targetPhi = this.phi;
@@ -348,7 +452,8 @@ export class OrbitControls {
         endPhi = options.phi;
       }
     }
-    endPhi = Math.max(0.08, Math.min(Math.PI - 0.08, endPhi));
+    endTheta = this.clampAzimuth(endTheta);
+    endPhi = this.clampPolar(endPhi);
 
     const endOrtho =
       options.orthoHalfHeight !== undefined && Number.isFinite(options.orthoHalfHeight)
@@ -381,6 +486,8 @@ export class OrbitControls {
       return;
     }
 
+    const boundedAzimuth =
+      Number.isFinite(this.minAzimuthAngle) || Number.isFinite(this.maxAzimuthAngle);
     this.activeFly = {
       elapsed: 0,
       duration,
@@ -389,7 +496,9 @@ export class OrbitControls {
       startRadius: this.radius,
       endRadius,
       startTheta: this.theta,
-      deltaTheta: shortestAngleDelta(this.theta, endTheta),
+      deltaTheta: boundedAzimuth
+        ? endTheta - this.theta
+        : shortestAngleDelta(this.theta, endTheta),
       startPhi: this.phi,
       endPhi,
       startOrtho: this.orthoHalfHeight,
@@ -427,12 +536,14 @@ export class OrbitControls {
       return;
     }
     if (this.autoRotate && !this.dragging && this.activePointers.size === 0) {
-      this.targetTheta += this.autoRotateSpeed * dt;
+      this.targetTheta = this.clampAzimuth(this.targetTheta + this.autoRotateSpeed * dt);
     }
+    this.targetTheta = this.clampAzimuth(this.targetTheta);
+    this.targetPhi = this.clampPolar(this.targetPhi);
     const alpha = 1 - Math.pow(1 - this.damping, Math.min(dt * 60, 4));
     this.radius += (this.targetRadius - this.radius) * alpha;
-    this.theta += (this.targetTheta - this.theta) * alpha;
-    this.phi += (this.targetPhi - this.phi) * alpha;
+    this.theta = this.clampAzimuth(this.theta + (this.targetTheta - this.theta) * alpha);
+    this.phi = this.clampPolar(this.phi + (this.targetPhi - this.phi) * alpha);
     this.orthoHalfHeight += (this.targetOrthoHalfHeight - this.orthoHalfHeight) * alpha;
     this.target[0] += (this.targetGoal[0] - this.target[0]) * alpha;
     this.target[1] += (this.targetGoal[1] - this.target[1]) * alpha;
@@ -486,13 +597,35 @@ export class OrbitControls {
     if (this.camera.projection === 'orthographic') {
       this.camera.orthoHalfHeight = this.orthoHalfHeight;
     }
-    this.camera.setPosition(
-      this.target[0] + this.radius * sinP * sinT,
-      this.target[1] + this.radius * cosP,
-      this.target[2] + this.radius * sinP * cosT,
-    );
+    const posX = this.target[0] + this.radius * sinP * sinT;
+    const posY = this.target[1] + this.radius * cosP;
+    const posZ = this.target[2] + this.radius * sinP * cosT;
+    this.camera.setPosition(posX, posY, posZ);
     this.camera.lookAt(this.target[0], this.target[1], this.target[2]);
     this.camera.updateMatrices();
+
+    const prev = this.lastApplied;
+    const changed =
+      !prev ||
+      Math.abs(prev[0] - posX) > 1e-7 ||
+      Math.abs(prev[1] - posY) > 1e-7 ||
+      Math.abs(prev[2] - posZ) > 1e-7 ||
+      Math.abs(prev[3] - this.target[0]) > 1e-7 ||
+      Math.abs(prev[4] - this.target[1]) > 1e-7 ||
+      Math.abs(prev[5] - this.target[2]) > 1e-7 ||
+      Math.abs(prev[6] - this.orthoHalfHeight) > 1e-7;
+    if (changed) {
+      this.lastApplied = [
+        posX,
+        posY,
+        posZ,
+        this.target[0],
+        this.target[1],
+        this.target[2],
+        this.orthoHalfHeight,
+      ];
+      this.onChange?.();
+    }
   }
 
   private computePinchState(): { dist: number; midX: number; midY: number } | null {
@@ -512,6 +645,7 @@ export class OrbitControls {
   };
 
   private readonly onPointerDown = (e: PointerEvent) => {
+    if (!this.enabled) return;
     this.cancelFlyTo();
     const pid = e.pointerId ?? 0;
     this.activePointers.set(pid, { x: e.clientX, y: e.clientY });
@@ -530,6 +664,12 @@ export class OrbitControls {
   };
 
   private readonly onPointerMove = (e: PointerEvent) => {
+    if (!this.enabled) {
+      this.dragging = false;
+      this.activePointers.clear();
+      this.lastPinchDist = 0;
+      return;
+    }
     const pid = e.pointerId ?? 0;
     if (this.activePointers.has(pid)) {
       this.activePointers.set(pid, { x: e.clientX, y: e.clientY });
@@ -537,8 +677,12 @@ export class OrbitControls {
     if (this.activePointers.size >= 2) {
       const pinch = this.computePinchState()!;
       if (this.lastPinchDist > 0) {
-        this.applyZoomFactor(this.lastPinchDist / pinch.dist);
-        this.panByPixels(pinch.midX - this.lastPinchMidX, pinch.midY - this.lastPinchMidY);
+        if (this.enableZoom) {
+          this.applyZoomFactor(this.lastPinchDist / pinch.dist);
+        }
+        if (this.enablePan) {
+          this.panByPixels(pinch.midX - this.lastPinchMidX, pinch.midY - this.lastPinchMidY);
+        }
       }
       this.lastPinchDist = pinch.dist;
       this.lastPinchMidX = pinch.midX;
@@ -553,9 +697,11 @@ export class OrbitControls {
     this.lastY = e.clientY;
 
     if (this.mode === 'orbit') {
-      this.targetTheta -= dx * this.rotateSpeed;
-      this.targetPhi = Math.max(0.08, Math.min(Math.PI - 0.08, this.targetPhi - dy * this.rotateSpeed));
-    } else {
+      if (this.enableRotate) {
+        this.targetTheta = this.clampAzimuth(this.targetTheta - dx * this.rotateSpeed);
+        this.targetPhi = this.clampPolar(this.targetPhi - dy * this.rotateSpeed);
+      }
+    } else if (this.enablePan) {
       this.panByPixels(dx, dy);
     }
   };
@@ -577,6 +723,7 @@ export class OrbitControls {
   };
 
   private readonly onWheel = (e: WheelEvent) => {
+    if (!this.enabled || !this.enableZoom) return;
     e.preventDefault();
     this.cancelFlyTo();
     const factor = Math.exp(e.deltaY * this.zoomSpeed);
