@@ -727,4 +727,87 @@ describe('bary/three — v2.4.0 Drop-In Three.js Compatibility Layer', () => {
     expect(instHits[0].distance).toBeCloseTo(4.75, 1);
     expect(instHits[0].face).toBeDefined();
   });
+
+  it('supports Object3D attach, removeFromParent, clear, traverseVisible/Ancestors, rotate/translate, and Mesh.clone (v2.4.67)', () => {
+    const scene = new THREE.Scene();
+    scene.name = 'Root';
+    const armA = new THREE.Group();
+    armA.name = 'ArmA';
+    armA.position.set(10, 0, 0);
+    armA.rotation.y = Math.PI / 2;
+
+    const armB = new THREE.Group();
+    armB.name = 'ArmB';
+    armB.position.set(-4, 3, 2);
+    armB.scale.set(2, 2, 2);
+
+    const payload = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1));
+    payload.name = 'Payload';
+    payload.position.set(0, 0, 5); // under armA rotated +90 deg Y -> world pos = (15, 0, 0)
+    payload.userData = { sku: 'BARY-42' };
+
+    armA.add(payload);
+    scene.add(armA, armB);
+
+    const worldBefore = payload.getWorldPosition(new THREE.Vector3());
+    expect(worldBefore.x).toBeCloseTo(15, 4);
+    expect(worldBefore.y).toBeCloseTo(0, 4);
+    expect(worldBefore.z).toBeCloseTo(0, 4);
+
+    // attach() reparents payload under scaled & translated armB while preserving exact world position!
+    armB.attach(payload);
+    expect(payload.parent).toBe(armB);
+    expect(armA.children).toHaveLength(0);
+    const worldAfter = payload.getWorldPosition(new THREE.Vector3());
+    expect(worldAfter.x).toBeCloseTo(15, 4);
+    expect(worldAfter.y).toBeCloseTo(0, 4);
+    expect(worldAfter.z).toBeCloseTo(0, 4);
+
+    // traverseAncestors walks armB -> Root
+    const ancestors: string[] = [];
+    payload.traverseAncestors((a) => ancestors.push(a.name));
+    expect(ancestors).toEqual(['ArmB', 'Root']);
+
+    // traverseVisible skips hidden branch completely
+    const hiddenBranch = new THREE.Group();
+    hiddenBranch.name = 'Hidden';
+    hiddenBranch.visible = false;
+    const hiddenLeaf = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1));
+    hiddenLeaf.name = 'HiddenLeaf';
+    hiddenBranch.add(hiddenLeaf);
+    scene.add(hiddenBranch);
+
+    const visNames: string[] = [];
+    scene.traverseVisible((o) => visNames.push(o.name));
+    expect(visNames).toContain('Payload');
+    expect(visNames).not.toContain('Hidden');
+    expect(visNames).not.toContain('HiddenLeaf');
+
+    // getObjectByProperty finds node by castShadow/name
+    expect(scene.getObjectByProperty('name', 'HiddenLeaf')).toBe(hiddenLeaf);
+
+    // rotateY + translateZ moves along rotated local +Z (which points along +X after +90 deg Y)
+    const mover = new THREE.Object3D();
+    mover.rotateY(Math.PI / 2).translateZ(3).translateY(2);
+    expect(mover.position.x).toBeCloseTo(3, 4);
+    expect(mover.position.y).toBeCloseTo(2, 4);
+    expect(mover.position.z).toBeCloseTo(0, 4);
+
+    // Mesh.clone(true) preserves subclass, shares geometry/material, deep-clones children & detaches parent
+    const cloned = payload.clone(true);
+    expect(cloned).toBeInstanceOf(THREE.Mesh);
+    expect(cloned.geometry).toBe(payload.geometry);
+    expect(cloned.material).toBe(payload.material);
+    expect(cloned.parent).toBeNull();
+    expect(cloned.userData).toEqual({ sku: 'BARY-42' });
+    expect(cloned.userData).not.toBe(payload.userData);
+
+    // removeFromParent() & clear()
+    payload.removeFromParent();
+    expect(payload.parent).toBeNull();
+    expect(armB.children).toHaveLength(0);
+    scene.clear();
+    expect(scene.children).toHaveLength(0);
+    expect(armA.parent).toBeNull();
+  });
 });

@@ -1617,6 +1617,40 @@ export class Object3D {
     return this;
   }
 
+  removeFromParent(): this {
+    if (this.parent !== null) {
+      this.parent.remove(this);
+    }
+    return this;
+  }
+
+  clear(): this {
+    for (let i = 0; i < this.children.length; i++) {
+      const child = this.children[i];
+      child.parent = null;
+      child._detachSubtree();
+    }
+    this.children.length = 0;
+    return this;
+  }
+
+  /** Reparents `object` as a child of this node while preserving its world-space transform. */
+  attach(object: Object3D): this {
+    if (object === this) return this;
+    this.updateWorldMatrix(true, false);
+    object.updateWorldMatrix(true, false);
+    const localMat = this.matrixWorld.clone().invert().multiply(object.matrixWorld);
+    if (object.parent) {
+      object.parent.remove(object);
+    }
+    localMat.decompose(object.position, object.quaternion, object.scale);
+    object._dirtyTransform = true;
+    object.parent = this;
+    this.children.push(object);
+    object.updateWorldMatrix(false, true);
+    return this;
+  }
+
   traverse(callback: (object: Object3D) => void): void {
     callback(this);
     for (let i = 0; i < this.children.length; i++) {
@@ -1624,13 +1658,97 @@ export class Object3D {
     }
   }
 
-  getObjectByName(name: string): Object3D | undefined {
-    if (this.name === name) return this;
+  traverseVisible(callback: (object: Object3D) => void): void {
+    if (!this._visible) return;
+    callback(this);
     for (let i = 0; i < this.children.length; i++) {
-      const found = this.children[i].getObjectByName(name);
+      this.children[i].traverseVisible(callback);
+    }
+  }
+
+  traverseAncestors(callback: (object: Object3D) => void): void {
+    const parent = this.parent;
+    if (parent !== null) {
+      callback(parent);
+      parent.traverseAncestors(callback);
+    }
+  }
+
+  getObjectByName(name: string): Object3D | undefined {
+    return this.getObjectByProperty('name', name);
+  }
+
+  getObjectByProperty(name: string, value: unknown): Object3D | undefined {
+    if ((this as unknown as Record<string, unknown>)[name] === value) return this;
+    for (let i = 0; i < this.children.length; i++) {
+      const found = this.children[i].getObjectByProperty(name, value);
       if (found) return found;
     }
     return undefined;
+  }
+
+  rotateOnAxis(axis: Vector3, angle: number): this {
+    const q = new Quaternion().setFromAxisAngle(axis, angle);
+    this.quaternion.multiply(q).normalize();
+    this._dirtyTransform = true;
+    return this;
+  }
+
+  rotateX(angle: number): this {
+    return this.rotateOnAxis(new Vector3(1, 0, 0), angle);
+  }
+
+  rotateY(angle: number): this {
+    return this.rotateOnAxis(new Vector3(0, 1, 0), angle);
+  }
+
+  rotateZ(angle: number): this {
+    return this.rotateOnAxis(new Vector3(0, 0, 1), angle);
+  }
+
+  translateOnAxis(axis: Vector3, distance: number): this {
+    const delta = axis.clone().applyQuaternion(this.quaternion).multiplyScalar(distance);
+    this.position.add(delta);
+    this._dirtyTransform = true;
+    return this;
+  }
+
+  translateX(distance: number): this {
+    return this.translateOnAxis(new Vector3(1, 0, 0), distance);
+  }
+
+  translateY(distance: number): this {
+    return this.translateOnAxis(new Vector3(0, 1, 0), distance);
+  }
+
+  translateZ(distance: number): this {
+    return this.translateOnAxis(new Vector3(0, 0, 1), distance);
+  }
+
+  copy(source: Object3D, recursive = true): this {
+    this.name = source.name;
+    this.up.copy(source.up);
+    this.position.copy(source.position);
+    this.rotation.copy(source.rotation);
+    this.quaternion.copy(source.quaternion);
+    this.scale.copy(source.scale);
+    this.matrix.copy(source.matrix);
+    this.matrixWorld.copy(source.matrixWorld);
+    this.visible = source.visible;
+    this.castShadow = source.castShadow;
+    this.receiveShadow = source.receiveShadow;
+    this.userData = { ...source.userData };
+    this._dirtyTransform = true;
+    if (recursive) {
+      for (let i = 0; i < source.children.length; i++) {
+        this.add(source.children[i].clone(true));
+      }
+    }
+    return this;
+  }
+
+  clone(recursive = true): Object3D {
+    return new Object3D().copy(this, recursive);
   }
 
   updateMatrix(): void {
@@ -1763,7 +1881,11 @@ export class Object3D {
   }
 }
 
-export class Group extends Object3D {}
+export class Group extends Object3D {
+  override clone(recursive = true): Group {
+    return new Group().copy(this, recursive);
+  }
+}
 
 export class Mesh extends Object3D {
   geometry: BufferGeometry;
@@ -1773,6 +1895,10 @@ export class Mesh extends Object3D {
     super();
     this.geometry = geometry;
     this.material = material ?? new MeshStandardMaterial();
+  }
+
+  override clone(recursive = true): Mesh {
+    return new Mesh(this.geometry, this.material).copy(this, recursive);
   }
 }
 

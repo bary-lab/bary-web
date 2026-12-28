@@ -2,6 +2,13 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.67] - 2026-12-28
+
+### Added — `bary/three` `Object3D` World-Preserving `attach()`, `clone()`/`copy()`, Traversal & Local-Axis Transform Helpers (`0 B` WASM Growth)
+- **Scene-Graph Manipulation Parity (`packages/engine/src/compat/three.ts`, `compat-three.test.ts`)**:
+  - Added `Object3D.attach()` (reparenting while preserving exact world-space TRS), `removeFromParent()`, `clear()`, `traverseVisible()`, `traverseAncestors()`, `getObjectByProperty()`, `copy()`, and subclass-preserving `clone()` on `Object3D`, `Group`, and `Mesh`.
+  - Added local-axis transform helpers `rotateOnAxis()`, `rotateX/Y/Z()`, `translateOnAxis()`, and `translateX/Y/Z()` (**0 B WASM growth**).
+
 ## [2.4.66] - 2026-12-28
 
 ### Improved — `bary/three` Exact Triangle-Accurate Möller–Trumbore `Raycaster` with `face`, `faceIndex`, `uv` & Side Culling (`0 B` WASM Growth)
