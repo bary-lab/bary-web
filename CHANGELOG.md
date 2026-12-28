@@ -2,6 +2,16 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.38] - 2026-12-28
+
+### Fixed & Added — `OrbitControls` Orthographic Zoom, True Camera-Basis Pan, Multi-Touch Pinch & `focusBounds()`
+- **Fixed Orthographic Zoom & Top-Down CAD Panning (`packages/engine/src/controls/orbit.ts`)**:
+  - Fixed `OrbitControls` mouse-wheel zoom in orthographic mode to smoothly scale and damp `camera.orthoHalfHeight` (`minOrthoHalfHeight..maxOrthoHalfHeight`) instead of pushing the camera forward through the near plane.
+  - Upgraded panning from vertical-Y-only to true orthonormal camera screen-right & screen-up basis vectors with damped target interpolation, fixing top-down CAD floor panning (`phi ≈ 0.08`) and scaling automatically for both perspective distance and orthographic half-height.
+- **Multi-Touch Pinch-to-Zoom & `focusBounds()` Framing (`packages/engine/src/controls/orbit.ts`, `orbit-controls.test.ts`)**:
+  - Added multi-pointer tracking (`activePointers` + `pointercancel`) for smooth 2-finger touch pinch-to-zoom and 2-finger pan across mobile/tablet/touchscreen devices.
+  - Added `OrbitControls.focusBounds(min, max, padding?, instant?)` to smoothly or instantly frame any 3D bounding box in both perspective and orthographic modes (**0 B WASM growth**).
+
 ## [2.4.37] - 2026-12-28
 
 ### Added — Cinema Lens Optics (Radial Chromatic Aberration, Temporal 35mm Film Grain & Contrast Grading)

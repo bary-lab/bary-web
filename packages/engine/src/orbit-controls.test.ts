@@ -1,0 +1,109 @@
+import { describe, expect, it } from 'vitest';
+import { OrbitControls, PerspectiveCamera } from './index.js';
+
+function createMockElement() {
+  const listeners = new Map<string, Array<(e: unknown) => void>>();
+  return {
+    addEventListener(type: string, fn: (e: unknown) => void) {
+      const list = listeners.get(type) ?? [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+    removeEventListener(type: string, fn: (e: unknown) => void) {
+      const list = listeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    dispatch(type: string, event: unknown) {
+      for (const fn of listeners.get(type) ?? []) fn(event);
+    },
+  };
+}
+
+describe('OrbitControls Orthographic Zoom, Camera-Basis Pan, Multi-Touch & focusBounds (v2.4.38)', () => {
+  it('scales orthoHalfHeight on wheel zoom in orthographic mode without collapsing camera radius', () => {
+    const cam = new PerspectiveCamera({ position: [0, 0, 10], target: [0, 0, 0], fov: 45 });
+    cam.setOrthographic(6.0);
+    const el = createMockElement();
+    const controls = new OrbitControls(cam, el as unknown as HTMLElement, { damping: 1.0 });
+
+    const beforeDist = Math.hypot(cam.position[0], cam.position[1], cam.position[2]);
+    // Scroll up (zoom in) in orthographic mode
+    el.dispatch('wheel', { deltaY: -400, preventDefault() {} });
+    controls.update(1 / 60);
+
+    expect(cam.orthoHalfHeight).toBeLessThan(4.5);
+    const afterDist = Math.hypot(cam.position[0], cam.position[1], cam.position[2]);
+    expect(afterDist).toBeCloseTo(beforeDist, 4);
+
+    // Switch back to perspective: wheel zoom now changes distance instead of orthoHalfHeight
+    const savedOrthoH = cam.orthoHalfHeight;
+    cam.setPerspective(45);
+    el.dispatch('wheel', { deltaY: 400, preventDefault() {} });
+    controls.update(1 / 60);
+    expect(cam.orthoHalfHeight).toBeCloseTo(savedOrthoH, 5);
+    const perspDist = Math.hypot(cam.position[0], cam.position[1], cam.position[2]);
+    expect(perspDist).toBeGreaterThan(beforeDist * 1.3);
+    controls.dispose();
+  });
+
+  it('pans cleanly across the XZ ground plane in top-down CAD view and supports 2-finger pinch zoom & focusBounds', () => {
+    const g = globalThis as unknown as Record<string, unknown>;
+    const winListeners = new Map<string, Array<(e: unknown) => void>>();
+    const prevWindow = g.window;
+    g.window = {
+      addEventListener(type: string, fn: (e: unknown) => void) {
+        const list = winListeners.get(type) ?? [];
+        list.push(fn);
+        winListeners.set(type, list);
+      },
+      removeEventListener(type: string, fn: (e: unknown) => void) {
+        const list = winListeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+      },
+    };
+    const emitWin = (type: string, ev: unknown) => {
+      for (const fn of winListeners.get(type) ?? []) fn(ev);
+    };
+
+    try {
+      const cam = new PerspectiveCamera({ position: [0, 10, 0.5], target: [0, 0, 0], fov: 45 });
+      cam.setOrthographic(5.0);
+      const el = createMockElement();
+      const controls = new OrbitControls(cam, el as unknown as HTMLElement, { damping: 1.0 });
+
+      // Top-down view (phi ≈ 0.08): vertical screen pan MUST move target along -Z (floor plane), not only Y!
+      controls.setOrbit(10, 0, 0.08, [0, 0, 0]);
+      el.dispatch('pointerdown', { pointerId: 1, button: 2, shiftKey: false, clientX: 100, clientY: 100 });
+      emitWin('pointermove', { pointerId: 1, clientX: 100, clientY: 200 });
+      emitWin('pointerup', { pointerId: 1 });
+      controls.update(1 / 60);
+      expect(Math.abs(controls.target[2])).toBeGreaterThan(Math.abs(controls.target[1]) * 5);
+
+      // Two-finger pinch spread (distance 100 -> 200) zooms in by 0.5x in orthographic mode
+      const hBefore = cam.orthoHalfHeight;
+      el.dispatch('pointerdown', { pointerId: 10, button: 0, clientX: 100, clientY: 100 });
+      el.dispatch('pointerdown', { pointerId: 11, button: 0, clientX: 200, clientY: 100 });
+      emitWin('pointermove', { pointerId: 11, clientX: 300, clientY: 100 });
+      emitWin('pointerup', { pointerId: 10 });
+      emitWin('pointerup', { pointerId: 11 });
+      controls.update(1 / 60);
+      expect(cam.orthoHalfHeight).toBeCloseTo(hBefore * 0.5, 3);
+
+      // focusBounds frames an off-center bounding box in both ortho & persp modes
+      controls.focusBounds([8, 2, -4], [12, 6, 0], 1.25, true);
+      expect(controls.target[0]).toBeCloseTo(10, 4);
+      expect(controls.target[1]).toBeCloseTo(4, 4);
+      expect(controls.target[2]).toBeCloseTo(-2, 4);
+      expect(cam.orthoHalfHeight).toBeGreaterThan(3.0);
+      expect(cam.orthoHalfHeight).toBeLessThan(5.0);
+
+      controls.dispose();
+    } finally {
+      g.window = prevWindow;
+    }
+  });
+});
