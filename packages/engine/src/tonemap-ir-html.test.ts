@@ -128,6 +128,8 @@ describe('BarySceneIR v1 environment.toneMapping & Standalone HTML 4-Mode Tone-M
     expect(res.html).toContain('fn toneMap(');
     expect(res.html).toContain("tmModes=['agx-punchy','agx','aces','neutral']");
     expect(res.html).toContain('"toneMapping":"aces"');
+    expect(res.html).toContain('fog:vec4f');
+    expect(res.html).toContain('nishSun');
 
     // Verify embedded JS parses with zero syntax errors
     const matches = [...res.html.matchAll(/<script>([\s\S]*?)<\/script>/g)];

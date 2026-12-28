@@ -2,6 +2,13 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.64] - 2026-12-28
+
+### Added — Analytical Exponential Height Fog & Nishita Physical Auto-Sun in Zero-CDN `< 40 KB` Standalone HTML Exporter (`0 B` WASM Growth)
+- **Standalone HTML Viewer Atmosphere Parity (`packages/engine/src/export/htmlExporter.ts`, `tonemap-ir-html.test.ts`)**:
+  - Added closed-form analytical exponential height fog (`fogDensity`, `fogHeightFalloff`, `fogColor`) across both the embedded WebGPU WGSL shader (`u.fog`) and the Canvas2D fallback path.
+  - Synthesized physical Nishita directional sun direction & air-mass golden-hour transmittance when exporting `nishita_physical` / `sunElevationDeg` / `sunAzimuthDeg` scenes with zero explicit directional lights, keeping `demo:30s` standalone HTML strictly `< 40 KB` raw with `0` CDN URLs (**0 B WASM growth**).
+
 ## [2.4.63] - 2026-12-28
 
 ### Fixed — `verify-3d` Orthographic/Lens-Shift Frustum Audit, Orthographic `autoFixSceneIR` Reframing & Nishita Auto-Sun Lighting Parity (`0 B` WASM Growth)
