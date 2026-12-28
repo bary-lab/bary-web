@@ -541,4 +541,82 @@ describe('bary/three — v2.4.0 Drop-In Three.js Compatibility Layer', () => {
     expect(syncedEye[1]).toBeCloseTo(2, 4);
     expect(syncedTarget[0]).toBeCloseTo(9, 4);
   });
+
+  it('supports Object3D world transform helpers, lookAt, userData, lerp/slerp & Clock (v2.4.61)', () => {
+    const parent = new THREE.Group();
+    parent.position.set(5, 0, 0);
+    parent.rotation.set(0, Math.PI / 2, 0); // local +Z becomes +X in world
+    parent.scale.set(2, 2, 2);
+
+    const child = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+    child.position.set(0, 1, 3);
+    child.userData = { tag: 'turret', id: 7 };
+    parent.add(child);
+
+    // getWorldPosition / getWorldScale / getWorldQuaternion / getWorldDirection
+    const wp = child.getWorldPosition(new THREE.Vector3());
+    expect(wp.x).toBeCloseTo(11, 4); // 5 + 3 * 2 along +X
+    expect(wp.y).toBeCloseTo(2, 4);
+    expect(wp.z).toBeCloseTo(0, 4);
+
+    const ws = child.getWorldScale(new THREE.Vector3());
+    expect(ws.x).toBeCloseTo(2, 4);
+    expect(ws.y).toBeCloseTo(2, 4);
+    expect(ws.z).toBeCloseTo(2, 4);
+
+    const wd = child.getWorldDirection(new THREE.Vector3());
+    expect(wd.x).toBeCloseTo(1, 4);
+    expect(wd.z).toBeCloseTo(0, 4);
+
+    // localToWorld <-> worldToLocal round-trip
+    const localPt = new THREE.Vector3(0.5, -0.25, 1.0);
+    const asWorld = child.localToWorld(localPt.clone());
+    const backLocal = child.worldToLocal(asWorld.clone());
+    expect(backLocal.x).toBeCloseTo(localPt.x, 4);
+    expect(backLocal.y).toBeCloseTo(localPt.y, 4);
+    expect(backLocal.z).toBeCloseTo(localPt.z, 4);
+
+    // Parented Object3D.lookAt orients local +Z toward world target
+    child.lookAt(11, 2, -10);
+    const aimDir = child.getWorldDirection(new THREE.Vector3());
+    expect(aimDir.x).toBeCloseTo(0, 4);
+    expect(aimDir.y).toBeCloseTo(0, 4);
+    expect(aimDir.z).toBeCloseTo(-1, 4);
+
+    // Camera.getWorldDirection faces -Z in world space
+    const camRig = new THREE.Group();
+    camRig.rotation.set(0, Math.PI / 2, 0);
+    const cam = new THREE.PerspectiveCamera(50, 1, 0.1, 100);
+    camRig.add(cam);
+    const camDir = cam.getWorldDirection(new THREE.Vector3());
+    expect(camDir.x).toBeCloseTo(-1, 4);
+    expect(camDir.z).toBeCloseTo(0, 4);
+
+    // Vector3.lerp, Color.lerp, Quaternion.slerp
+    const v = new THREE.Vector3(0, 2, 4).lerp(new THREE.Vector3(10, 6, 0), 0.25);
+    expect(v.x).toBeCloseTo(2.5, 5);
+    expect(v.y).toBeCloseTo(3, 5);
+    expect(v.z).toBeCloseTo(3, 5);
+
+    const qa = new THREE.Quaternion();
+    const qb = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2);
+    qa.slerp(qb, 0.5);
+    const halfRot = new THREE.Vector3(0, 0, 1).applyQuaternion(qa);
+    expect(halfRot.x).toBeCloseTo(Math.SQRT1_2, 4);
+    expect(halfRot.z).toBeCloseTo(Math.SQRT1_2, 4);
+
+    const col = new THREE.Color().setRGB(0, 0, 0).lerp(new THREE.Color().setRGB(1, 0.5, 0.2), 0.5);
+    expect(col.r).toBeCloseTo(0.5, 5);
+    expect(col.g).toBeCloseTo(0.25, 5);
+
+    // Clock lifecycle
+    const clock = new THREE.Clock(true);
+    expect(clock.running).toBe(false);
+    expect(clock.getDelta()).toBe(0);
+    expect(clock.running).toBe(true);
+    expect(clock.getElapsedTime()).toBeGreaterThanOrEqual(0);
+    clock.stop();
+    expect(clock.running).toBe(false);
+    expect(clock.getDelta()).toBe(0);
+  });
 });

@@ -2,6 +2,14 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.61] - 2026-12-28
+
+### Added — `bary/three` `Object3D` World-Space Transform Helpers, `lookAt()`, `Clock`, & `lerp()`/`slerp()` (`0 B` WASM Growth)
+- **`Object3D` World Transform & Aiming Parity (`packages/engine/src/compat/three.ts`, `compat-three.test.ts`)**:
+  - Added `Object3D.{getWorldPosition, getWorldQuaternion, getWorldScale, getWorldDirection, localToWorld, worldToLocal, lookAt, up, userData}` with parent-compensated world transforms and `-Z` `getWorldDirection` overrides on `PerspectiveCamera` & `OrthographicCamera`.
+- **Standard Three.js Utilities (`packages/engine/src/compat/three.ts`)**:
+  - Exported `Clock` (`autoStart`, `start()`, `stop()`, `getDelta()`, `getElapsedTime()`) alongside `Vector3.lerp()`, `Color.lerp()`, and `Quaternion.slerp()` (**0 B WASM growth**).
+
 ## [2.4.60] - 2026-12-28
 
 ### Added — Official 60th-Patch Release: `BarySceneIR v1` Camera Thin-Lens DoF Parity (`v2.4.56 → v2.4.60` Milestone)

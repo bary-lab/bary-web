@@ -127,6 +127,13 @@ export class Color {
   toLinearTuple(): ColorRGB {
     return [this.r, this.g, this.b];
   }
+
+  lerp(color: Color, alpha: number): this {
+    this.r += (color.r - this.r) * alpha;
+    this.g += (color.g - this.g) * alpha;
+    this.b += (color.b - this.b) * alpha;
+    return this;
+  }
 }
 
 export class Vector2 {
@@ -292,6 +299,14 @@ export class Vector3 {
   equals(v: Vector3): boolean {
     return this._x === v._x && this._y === v._y && this._z === v._z;
   }
+
+  lerp(v: Vector3, alpha: number): this {
+    return this.set(
+      this._x + (v._x - this._x) * alpha,
+      this._y + (v._y - this._y) * alpha,
+      this._z + (v._z - this._z) * alpha,
+    );
+  }
 }
 
 export class Euler {
@@ -449,6 +464,36 @@ export class Quaternion {
     if (lenSq < 1e-12) return this.identity();
     const inv = 1 / lenSq;
     return this.set(-this._x * inv, -this._y * inv, -this._z * inv, this._w * inv);
+  }
+
+  slerp(qb: Quaternion, t: number): this {
+    if (t <= 0) return this;
+    if (t >= 1) return this.copy(qb);
+    let x = this._x, y = this._y, z = this._z, w = this._w;
+    let qbx = qb._x, qby = qb._y, qbz = qb._z, qbw = qb._w;
+    let cosHalf = x * qbx + y * qby + z * qbz + w * qbw;
+    if (cosHalf < 0) {
+      qbx = -qbx; qby = -qby; qbz = -qbz; qbw = -qbw;
+      cosHalf = -cosHalf;
+    }
+    if (cosHalf >= 0.9995) {
+      return this.set(
+        x + (qbx - x) * t,
+        y + (qby - y) * t,
+        z + (qbz - z) * t,
+        w + (qbw - w) * t,
+      ).normalize();
+    }
+    const halfTheta = Math.acos(Math.min(1, cosHalf));
+    const sinHalf = Math.sqrt(Math.max(1e-12, 1 - cosHalf * cosHalf));
+    const rA = Math.sin((1 - t) * halfTheta) / sinHalf;
+    const rB = Math.sin(t * halfTheta) / sinHalf;
+    return this.set(
+      x * rA + qbx * rB,
+      y * rA + qby * rB,
+      z * rA + qbz * rB,
+      w * rA + qbw * rB,
+    );
   }
 }
 
@@ -1189,6 +1234,7 @@ export class Object3D {
   readonly rotation = new Euler(0, 0, 0);
   readonly quaternion = new Quaternion(0, 0, 0, 1);
   readonly scale = new Vector3(1, 1, 1);
+  readonly up = new Vector3(0, 1, 0);
   readonly matrix = new Matrix4();
   readonly matrixWorld = new Matrix4();
   readonly children: Object3D[] = [];
@@ -1197,6 +1243,7 @@ export class Object3D {
   private _castShadow = true;
   receiveShadow = true;
   name = '';
+  userData: Record<string, unknown> = {};
 
   /** @internal */
   _dirtyTransform = true;
@@ -1314,6 +1361,82 @@ export class Object3D {
         this.children[i].updateWorldMatrix(false, true);
       }
     }
+  }
+
+  getWorldPosition(target: Vector3): Vector3 {
+    this.updateWorldMatrix(true, false);
+    return target.setFromMatrixPosition(this.matrixWorld);
+  }
+
+  getWorldQuaternion(target: Quaternion): Quaternion {
+    this.updateWorldMatrix(true, false);
+    const p = new Vector3();
+    const s = new Vector3();
+    this.matrixWorld.decompose(p, target, s);
+    return target;
+  }
+
+  getWorldScale(target: Vector3): Vector3 {
+    this.updateWorldMatrix(true, false);
+    const p = new Vector3();
+    const q = new Quaternion();
+    this.matrixWorld.decompose(p, q, target);
+    return target;
+  }
+
+  /** Returns the world-space forward direction (`+Z` for general `Object3D`, `-Z` for cameras). */
+  getWorldDirection(target: Vector3): Vector3 {
+    this.updateWorldMatrix(true, false);
+    const e = this.matrixWorld.elements;
+    return target.set(e[8], e[9], e[10]).normalize();
+  }
+
+  localToWorld(vector: Vector3): Vector3 {
+    this.updateWorldMatrix(true, false);
+    return vector.applyMatrix4(this.matrixWorld);
+  }
+
+  worldToLocal(vector: Vector3): Vector3 {
+    this.updateWorldMatrix(true, false);
+    const inv = this.matrixWorld.clone().invert();
+    return vector.applyMatrix4(inv);
+  }
+
+  /** Orients this `Object3D` so its local `+Z` axis points toward the world-space target point. */
+  lookAt(x: number | Vector3, y = 0, z = 0): void {
+    const tx = x instanceof Vector3 ? x.x : x;
+    const ty = x instanceof Vector3 ? x.y : y;
+    const tz = x instanceof Vector3 ? x.z : z;
+    this.updateWorldMatrix(true, false);
+    const eye = new Vector3().setFromMatrixPosition(this.matrixWorld);
+    const zAxis = new Vector3(tx - eye.x, ty - eye.y, tz - eye.z);
+    if (zAxis.lengthSq() < 1e-12) {
+      zAxis.set(0, 0, 1);
+    } else {
+      zAxis.normalize();
+    }
+    const up = this.up.clone().normalize();
+    let xAxis = new Vector3().crossVectors(up, zAxis);
+    if (xAxis.lengthSq() < 1e-10) {
+      const altUp = Math.abs(zAxis.y) < 0.9 ? new Vector3(0, 1, 0) : new Vector3(1, 0, 0);
+      xAxis = new Vector3().crossVectors(altUp, zAxis);
+    }
+    xAxis.normalize();
+    const yAxis = new Vector3().crossVectors(zAxis, xAxis).normalize();
+    const rotMat = new Matrix4().set(
+      xAxis.x, yAxis.x, zAxis.x, 0,
+      xAxis.y, yAxis.y, zAxis.y, 0,
+      xAxis.z, yAxis.z, zAxis.z, 0,
+      0, 0, 0, 1,
+    );
+    const worldQ = new Quaternion().setFromRotationMatrix(rotMat);
+    if (this.parent) {
+      const parentQ = this.parent.getWorldQuaternion(new Quaternion());
+      this.quaternion.copy(parentQ.invert().multiply(worldQ)).normalize();
+    } else {
+      this.quaternion.copy(worldQ).normalize();
+    }
+    this._dirtyTransform = true;
   }
 
   /** @internal */
@@ -1636,7 +1759,6 @@ export class PerspectiveCamera extends Object3D {
   far: number;
   shiftX = 0;
   shiftY = 0;
-  readonly up = new Vector3(0, 1, 0);
   /** @internal */
   readonly _target = new Vector3(0, 0, 0);
 
@@ -1651,13 +1773,20 @@ export class PerspectiveCamera extends Object3D {
     this.far = far;
   }
 
-  lookAt(x: number | Vector3, y = 0, z = 0): void {
+  override lookAt(x: number | Vector3, y = 0, z = 0): void {
     this._hasExplicitLookAt = true;
     if (x instanceof Vector3) {
       this._target.copy(x);
     } else {
       this._target.set(x, y, z);
     }
+  }
+
+  override getWorldDirection(target: Vector3): Vector3 {
+    const pose = resolveCameraWorldPose(this);
+    return target
+      .set(pose.target[0] - pose.eye[0], pose.target[1] - pose.eye[1], pose.target[2] - pose.eye[2])
+      .normalize();
   }
 
   setLensShift(shiftX: number, shiftY: number): this {
@@ -1724,7 +1853,6 @@ export class OrthographicCamera extends Object3D {
   zoom = 1;
   shiftX = 0;
   shiftY = 0;
-  readonly up = new Vector3(0, 1, 0);
   /** @internal */
   readonly _target = new Vector3(0, 0, 0);
   /** @internal */
@@ -1740,13 +1868,20 @@ export class OrthographicCamera extends Object3D {
     this.far = far;
   }
 
-  lookAt(x: number | Vector3, y = 0, z = 0): void {
+  override lookAt(x: number | Vector3, y = 0, z = 0): void {
     this._hasExplicitLookAt = true;
     if (x instanceof Vector3) {
       this._target.copy(x);
     } else {
       this._target.set(x, y, z);
     }
+  }
+
+  override getWorldDirection(target: Vector3): Vector3 {
+    const pose = resolveCameraWorldPose(this);
+    return target
+      .set(pose.target[0] - pose.eye[0], pose.target[1] - pose.eye[1], pose.target[2] - pose.eye[2])
+      .normalize();
   }
 
   setLensShift(shiftX: number, shiftY: number): this {
@@ -2827,5 +2962,57 @@ export class AnimationMixer {
       }
     }
     return this;
+  }
+}
+
+/** Three.js-compatible high-resolution frame timer (`new THREE.Clock()`). */
+export class Clock {
+  autoStart: boolean;
+  startTime = 0;
+  oldTime = 0;
+  elapsedTime = 0;
+  running = false;
+
+  constructor(autoStart = true) {
+    this.autoStart = autoStart;
+  }
+
+  private nowMs(): number {
+    return typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
+  }
+
+  start(): void {
+    this.startTime = this.nowMs();
+    this.oldTime = this.startTime;
+    this.elapsedTime = 0;
+    this.running = true;
+  }
+
+  stop(): void {
+    this.getElapsedTime();
+    this.running = false;
+    this.autoStart = false;
+  }
+
+  getElapsedTime(): number {
+    this.getDelta();
+    return this.elapsedTime;
+  }
+
+  getDelta(): number {
+    let diff = 0;
+    if (this.autoStart && !this.running) {
+      this.start();
+      return 0;
+    }
+    if (this.running) {
+      const newTime = this.nowMs();
+      diff = Math.max(0, (newTime - this.oldTime) * 0.001);
+      this.oldTime = newTime;
+      this.elapsedTime += diff;
+    }
+    return diff;
   }
 }
