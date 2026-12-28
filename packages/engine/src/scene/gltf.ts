@@ -110,6 +110,8 @@ export interface GLBInstance {
   readonly cameras: readonly LoadedGlbCamera[];
   readonly currentClipIndex: number;
   setClip(indexOrName: number | string, resetTime?: boolean): void;
+  /** Smoothly blends from the active clip into `indexOrName` over `durationSec` seconds without pose snapping. */
+  crossFadeTo(indexOrName: number | string, durationSec?: number, resetTime?: boolean): void;
   setTime(timeSec: number): void;
   setSpeed(speed: number): void;
   setPlaying(playing: boolean): void;
@@ -479,6 +481,19 @@ export class GLBAsset {
         scene.world.setAnimationClip(animInstId, parsed.animations[idx].clipId, resetTime);
         scene.world.setAnimationPlaying(animInstId, true);
       },
+      crossFadeTo(indexOrName: number | string, durationSec = 0.25, resetTime = true) {
+        if (instanceDisposed || animInstId === null || parsed.animations.length === 0) return;
+        let idx = -1;
+        if (typeof indexOrName === 'number') {
+          idx = indexOrName;
+        } else {
+          const lower = indexOrName.toLowerCase();
+          idx = parsed.animations.findIndex((a) => a.name.toLowerCase() === lower);
+        }
+        if (idx < 0 || idx >= parsed.animations.length) return;
+        currentClipIndex = idx;
+        scene.world.crossFadeAnimation(animInstId, parsed.animations[idx].clipId, durationSec, resetTime);
+      },
       setTime(timeSec: number) {
         if (instanceDisposed || animInstId === null) return;
         scene.world.setAnimationTime(animInstId, timeSec);
@@ -692,6 +707,7 @@ export async function loadGLBIntoScene(
       return inst.currentClipIndex;
     },
     setClip: inst.setClip,
+    crossFadeTo: inst.crossFadeTo,
     setTime: inst.setTime,
     setSpeed: inst.setSpeed,
     setPlaying: inst.setPlaying,

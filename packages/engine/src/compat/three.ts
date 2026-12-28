@@ -2140,3 +2140,134 @@ export class WebGPURenderer {
 
 /** Drop-in alias so existing `new THREE.WebGLRenderer()` code runs on Bary WebGPU! */
 export class WebGLRenderer extends WebGPURenderer {}
+
+export interface AnimationMixerTarget {
+  readonly animations: readonly { name: string; duration?: number }[];
+  readonly currentClipIndex: number;
+  setClip(indexOrName: number | string, resetTime?: boolean): void;
+  crossFadeTo(indexOrName: number | string, durationSec?: number, resetTime?: boolean): void;
+  setTime(timeSec: number): void;
+  setSpeed(speed: number): void;
+  setPlaying(playing: boolean): void;
+}
+
+/** Three.js-compatible `AnimationAction` backed by Bary's zero-GC Rust WASM animation & crossfade engine. */
+export class AnimationAction {
+  readonly clipIndex: number;
+  readonly clipName: string;
+  timeScale = 1.0;
+  weight = 1.0;
+  private _running = false;
+
+  constructor(
+    private readonly mixer: AnimationMixer,
+    clipIndex: number,
+    clipName: string,
+  ) {
+    this.clipIndex = clipIndex;
+    this.clipName = clipName;
+  }
+
+  play(): this {
+    this._running = true;
+    this.mixer._activateAction(this, 0, false);
+    return this;
+  }
+
+  stop(): this {
+    this._running = false;
+    if (this.mixer._activeAction === this) {
+      this.mixer.target.setPlaying(false);
+    }
+    return this;
+  }
+
+  reset(): this {
+    this.mixer.target.setTime(0);
+    return this;
+  }
+
+  setEffectiveTimeScale(timeScale: number): this {
+    this.timeScale = Number.isFinite(timeScale) ? timeScale : 1.0;
+    if (this.mixer._activeAction === this) {
+      this.mixer.target.setSpeed(this.timeScale);
+    }
+    return this;
+  }
+
+  setEffectiveWeight(weight: number): this {
+    this.weight = Math.max(0, Math.min(1, Number.isFinite(weight) ? weight : 1.0));
+    return this;
+  }
+
+  crossFadeTo(fadeInAction: AnimationAction, durationSec = 0.25, resetTargetTime = true): this {
+    this._running = false;
+    fadeInAction._running = true;
+    this.mixer._activateAction(fadeInAction, Math.max(0, durationSec), resetTargetTime);
+    return this;
+  }
+
+  isRunning(): boolean {
+    return this._running;
+  }
+}
+
+/** Three.js-compatible `AnimationMixer` controlling a Bary `GLBInstance` with smooth Rust crossfading. */
+export class AnimationMixer {
+  readonly target: AnimationMixerTarget;
+  time = 0;
+  timeScale = 1.0;
+  /** @internal */
+  _activeAction: AnimationAction | null = null;
+  private readonly actions = new Map<number, AnimationAction>();
+
+  constructor(target: AnimationMixerTarget) {
+    this.target = target;
+  }
+
+  clipAction(clip: number | string | { name: string }): AnimationAction {
+    let idx = -1;
+    if (typeof clip === 'number') {
+      idx = clip;
+    } else {
+      const name = typeof clip === 'string' ? clip : clip.name;
+      const lower = name.toLowerCase();
+      idx = this.target.animations.findIndex((a) => a.name.toLowerCase() === lower);
+    }
+    if (idx < 0 || idx >= this.target.animations.length) {
+      throw new Error(`Animation clip not found: ${String(clip)}`);
+    }
+    const existing = this.actions.get(idx);
+    if (existing) return existing;
+    const action = new AnimationAction(this, idx, this.target.animations[idx].name);
+    this.actions.set(idx, action);
+    return action;
+  }
+
+  /** @internal */
+  _activateAction(action: AnimationAction, fadeDurationSec: number, resetTime: boolean): void {
+    const prev = this._activeAction;
+    this._activeAction = action;
+    this.target.setSpeed(action.timeScale * this.timeScale);
+    if (fadeDurationSec > 1e-4 && prev && prev !== action) {
+      this.target.crossFadeTo(action.clipIndex, fadeDurationSec, resetTime);
+    } else {
+      this.target.setClip(action.clipIndex, resetTime);
+      this.target.setPlaying(true);
+    }
+  }
+
+  stopAllAction(): this {
+    for (const act of this.actions.values()) act.stop();
+    this._activeAction = null;
+    this.target.setPlaying(false);
+    return this;
+  }
+
+  update(deltaSec: number): this {
+    if (Number.isFinite(deltaSec) && deltaSec > 0) {
+      this.time += deltaSec * this.timeScale;
+    }
+    return this;
+  }
+}

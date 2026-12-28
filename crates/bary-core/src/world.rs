@@ -413,6 +413,48 @@ impl World {
         true
     }
 
+    pub fn blend_position(&mut self, id: EntityId, x: f32, y: f32, z: f32, weight: f32) -> bool {
+        let Some(s) = self.resolve_alive_slot(id) else { return false };
+        let p4 = s * 4;
+        let w = weight.clamp(0.0, 1.0);
+        let iw = 1.0 - w;
+        self.positions[p4] = self.positions[p4] * iw + x * w;
+        self.positions[p4 + 1] = self.positions[p4 + 1] * iw + y * w;
+        self.positions[p4 + 2] = self.positions[p4 + 2] * iw + z * w;
+        self.dirty_local[s] = 1;
+        true
+    }
+
+    pub fn blend_rotation(&mut self, id: EntityId, target: Quat, weight: f32) -> bool {
+        let Some(s) = self.resolve_alive_slot(id) else { return false };
+        let p4 = s * 4;
+        let cur = Quat::new(
+            self.rotations[p4],
+            self.rotations[p4 + 1],
+            self.rotations[p4 + 2],
+            self.rotations[p4 + 3],
+        );
+        let q = cur.slerp(target, weight.clamp(0.0, 1.0));
+        self.rotations[p4] = q.x;
+        self.rotations[p4 + 1] = q.y;
+        self.rotations[p4 + 2] = q.z;
+        self.rotations[p4 + 3] = q.w;
+        self.dirty_local[s] = 1;
+        true
+    }
+
+    pub fn blend_scale(&mut self, id: EntityId, x: f32, y: f32, z: f32, weight: f32) -> bool {
+        let Some(s) = self.resolve_alive_slot(id) else { return false };
+        let p4 = s * 4;
+        let w = weight.clamp(0.0, 1.0);
+        let iw = 1.0 - w;
+        self.scales[p4] = self.scales[p4] * iw + x * w;
+        self.scales[p4 + 1] = self.scales[p4 + 1] * iw + y * w;
+        self.scales[p4 + 2] = self.scales[p4 + 2] * iw + z * w;
+        self.dirty_local[s] = 1;
+        true
+    }
+
     pub fn set_local_bounds(&mut self, id: EntityId, cx: f32, cy: f32, cz: f32, radius: f32) -> bool {
         let Some(s) = self.resolve_alive_slot(id) else { return false };
         let p4 = s * 4;

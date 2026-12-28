@@ -67,6 +67,10 @@ pub struct AnimationInstance {
     pub looping: bool,
     pub playing: bool,
     pub active: bool,
+    pub blend_from_clip: u32,
+    pub blend_from_time: f32,
+    pub blend_elapsed: f32,
+    pub blend_duration: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -127,6 +131,10 @@ impl AnimationSystem {
             looping: true,
             playing: true,
             active: true,
+            blend_from_clip: u32::MAX,
+            blend_from_time: 0.0,
+            blend_elapsed: 0.0,
+            blend_duration: 0.0,
         });
         id
     }
@@ -134,10 +142,41 @@ impl AnimationSystem {
     pub fn set_instance_clip(&mut self, inst_id: u32, clip_id: u32, reset_time: bool) {
         if let Some(inst) = self.instances.get_mut(inst_id as usize) {
             inst.clip_id = clip_id;
+            inst.blend_from_clip = u32::MAX;
+            inst.blend_duration = 0.0;
+            inst.blend_elapsed = 0.0;
             if reset_time {
                 inst.time = 0.0;
             }
         }
+    }
+
+    /// Smoothly crossfades an animation instance from its current clip to `to_clip_id` over `duration` seconds
+    /// using cubic smoothstep blending (`lerp` for translation/scale, shortest-arc `slerp` for rotation).
+    pub fn cross_fade_instance(&mut self, inst_id: u32, to_clip_id: u32, duration: f32, reset_time: bool) {
+        let Some(inst) = self.instances.get_mut(inst_id as usize) else {
+            return;
+        };
+        if !duration.is_finite() || duration <= 1e-4 || inst.clip_id == to_clip_id {
+            inst.clip_id = to_clip_id;
+            inst.blend_from_clip = u32::MAX;
+            inst.blend_duration = 0.0;
+            inst.blend_elapsed = 0.0;
+            if reset_time {
+                inst.time = 0.0;
+            }
+            inst.playing = true;
+            return;
+        }
+        inst.blend_from_clip = inst.clip_id;
+        inst.blend_from_time = inst.time;
+        inst.blend_elapsed = 0.0;
+        inst.blend_duration = duration;
+        inst.clip_id = to_clip_id;
+        if reset_time {
+            inst.time = 0.0;
+        }
+        inst.playing = true;
     }
 
     pub fn set_instance_time(&mut self, inst_id: u32, time: f32) {
@@ -207,8 +246,21 @@ impl AnimationSystem {
         }
     }
 
-    /// Evaluates all active animation instances into `world` local TRS buffers (zero allocations).
+    /// Evaluates all active animation instances (including smooth crossfade blends) into `world` local TRS buffers.
     pub fn step_animations(&mut self, world: &mut World, dt: f32) {
+        let advance_time = |cur: f32, duration: f32, delta: f32, speed: f32, looping: bool| -> f32 {
+            if duration > 1e-6 {
+                let next = cur + delta * speed;
+                if looping {
+                    next.rem_euclid(duration)
+                } else {
+                    next.clamp(0.0, duration)
+                }
+            } else {
+                cur
+            }
+        };
+
         for inst in &mut self.instances {
             if !inst.active || !inst.playing {
                 continue;
@@ -216,15 +268,42 @@ impl AnimationSystem {
             let Some(clip) = self.clips.get(inst.clip_id as usize) else {
                 continue;
             };
-            if clip.duration > 1e-6 {
-                inst.time += dt * inst.speed;
-                if inst.looping {
-                    inst.time = inst.time.rem_euclid(clip.duration);
+            inst.time = advance_time(inst.time, clip.duration, dt, inst.speed, inst.looping);
+            let t = inst.time;
+
+            let mut blend_w = 1.0f32;
+            if inst.blend_from_clip != u32::MAX && inst.blend_duration > 1e-5 {
+                inst.blend_elapsed += dt.max(0.0);
+                if inst.blend_elapsed >= inst.blend_duration {
+                    inst.blend_from_clip = u32::MAX;
+                    inst.blend_duration = 0.0;
+                    inst.blend_elapsed = 0.0;
+                } else if let Some(from_clip) = self.clips.get(inst.blend_from_clip as usize) {
+                    inst.blend_from_time = advance_time(
+                        inst.blend_from_time,
+                        from_clip.duration,
+                        dt,
+                        inst.speed,
+                        inst.looping,
+                    );
+                    let ft = inst.blend_from_time;
+                    for ch in &from_clip.channels {
+                        let target_idx = ch.target_node as usize;
+                        let Some(&entity_id) = inst.node_entities.get(target_idx) else {
+                            continue;
+                        };
+                        if ch.times.is_empty() {
+                            continue;
+                        }
+                        eval_channel(ch, ft, world, entity_id, 1.0);
+                    }
+                    let u = (inst.blend_elapsed / inst.blend_duration).clamp(0.0, 1.0);
+                    blend_w = u * u * (3.0 - 2.0 * u);
                 } else {
-                    inst.time = inst.time.clamp(0.0, clip.duration);
+                    inst.blend_from_clip = u32::MAX;
                 }
             }
-            let t = inst.time;
+
             for ch in &clip.channels {
                 let target_idx = ch.target_node as usize;
                 let Some(&entity_id) = inst.node_entities.get(target_idx) else {
@@ -233,7 +312,7 @@ impl AnimationSystem {
                 if ch.times.is_empty() {
                     continue;
                 }
-                eval_channel(ch, t, world, entity_id);
+                eval_channel(ch, t, world, entity_id, blend_w);
             }
         }
     }
@@ -301,7 +380,7 @@ fn cubic_hermite(p0: f32, m0: f32, p1: f32, m1: f32, dt: f32, s: f32) -> f32 {
     h00 * p0 + h10 * dt * m0 + h01 * p1 + h11 * dt * m1
 }
 
-fn eval_channel(ch: &AnimationChannel, t: f32, world: &mut World, entity: EntityId) {
+fn eval_channel(ch: &AnimationChannel, t: f32, world: &mut World, entity: EntityId, blend_weight: f32) {
     let (i0, i1, alpha) = find_keyframe_span(&ch.times, t);
     let stride = match ch.path {
         AnimPath::Rotation => 4,
@@ -345,11 +424,19 @@ fn eval_channel(ch: &AnimationChannel, t: f32, world: &mut World, entity: Entity
     match ch.path {
         AnimPath::Translation => {
             let v = sample_vec3(i0, i1);
-            world.set_position(entity, v.x, v.y, v.z);
+            if blend_weight >= 0.9999 {
+                world.set_position(entity, v.x, v.y, v.z);
+            } else {
+                world.blend_position(entity, v.x, v.y, v.z, blend_weight);
+            }
         }
         AnimPath::Scale => {
             let v = sample_vec3(i0, i1);
-            world.set_scale(entity, v.x, v.y, v.z);
+            if blend_weight >= 0.9999 {
+                world.set_scale(entity, v.x, v.y, v.z);
+            } else {
+                world.blend_scale(entity, v.x, v.y, v.z, blend_weight);
+            }
         }
         AnimPath::Rotation => {
             let q = if ch.interp == AnimInterp::CubicSpline {
@@ -385,7 +472,11 @@ fn eval_channel(ch: &AnimationChannel, t: f32, world: &mut World, entity: Entity
                     }
                 }
             };
-            world.set_rotation(entity, q.x, q.y, q.z, q.w);
+            if blend_weight >= 0.9999 {
+                world.set_rotation(entity, q.x, q.y, q.z, q.w);
+            } else {
+                world.blend_rotation(entity, q, blend_weight);
+            }
         }
     }
 }
@@ -455,5 +546,72 @@ mod tests {
         // World-space skin matrix: T(13,2,0) * T(-1,0,0) = T(12,2,0)
         assert!((anim.joint_matrices[12] - 12.0).abs() < 1e-4);
         assert!((anim.joint_matrices[13] - 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn animation_crossfade_smoothly_blends_translation_and_slerp_rotation() {
+        let mut world = World::new(16);
+        let e = world.spawn(0, 0, 1.0);
+        let q90 = Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), FRAC_PI_2);
+
+        let mut anim = AnimationSystem::new();
+        let idle = anim.add_clip(AnimationClip {
+            name: "Idle".into(),
+            duration: 1.0,
+            channels: vec![
+                AnimationChannel {
+                    target_node: 0,
+                    path: AnimPath::Translation,
+                    interp: AnimInterp::Linear,
+                    times: vec![0.0, 1.0],
+                    values: vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                },
+                AnimationChannel {
+                    target_node: 0,
+                    path: AnimPath::Rotation,
+                    interp: AnimInterp::Linear,
+                    times: vec![0.0, 1.0],
+                    values: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                },
+            ],
+        });
+        let run = anim.add_clip(AnimationClip {
+            name: "Run".into(),
+            duration: 1.0,
+            channels: vec![
+                AnimationChannel {
+                    target_node: 0,
+                    path: AnimPath::Translation,
+                    interp: AnimInterp::Linear,
+                    times: vec![0.0, 1.0],
+                    values: vec![10.0, 0.0, 0.0, 10.0, 0.0, 0.0],
+                },
+                AnimationChannel {
+                    target_node: 0,
+                    path: AnimPath::Rotation,
+                    interp: AnimInterp::Linear,
+                    times: vec![0.0, 1.0],
+                    values: vec![q90.x, q90.y, q90.z, q90.w, q90.x, q90.y, q90.z, q90.w],
+                },
+            ],
+        });
+        let inst = anim.add_instance(idle, vec![e]);
+        anim.step_animations(&mut world, 0.1);
+        world.step();
+        assert!(world.world_position(e).unwrap().x.abs() < 1e-4);
+
+        // Start 0.4s crossfade -> at t=0.2s (u=0.5, smoothstep=0.5), x must be 5.0!
+        anim.cross_fade_instance(inst, run, 0.4, true);
+        anim.step_animations(&mut world, 0.2);
+        world.step();
+        let mid = world.world_position(e).unwrap();
+        assert!((mid.x - 5.0).abs() < 1e-3, "midpoint crossfade expected x=5.0, got {}", mid.x);
+
+        // At t=0.4s crossfade completes cleanly -> x == 10.0 and blend_from_clip cleared
+        anim.step_animations(&mut world, 0.2);
+        world.step();
+        let end = world.world_position(e).unwrap();
+        assert!((end.x - 10.0).abs() < 1e-3);
+        assert_eq!(anim.instances[inst as usize].blend_from_clip, u32::MAX);
     }
 }

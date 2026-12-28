@@ -90,6 +90,7 @@ export interface BaryWasmExports extends WebAssembly.Exports {
   anim_destroy(ptr: number): void;
   anim_add_instance(animPtr: number, clipId: number, nodeEntitiesPtr: number, nodeCount: number): number;
   anim_set_clip(animPtr: number, instId: number, clipId: number, resetTime: number): void;
+  anim_cross_fade(animPtr: number, instId: number, clipId: number, duration: number, resetTime: number): void;
   anim_set_time(animPtr: number, instId: number, time: number): void;
   anim_set_speed(animPtr: number, instId: number, speed: number): void;
   anim_set_playing(animPtr: number, instId: number, playing: number): void;
@@ -619,6 +620,18 @@ export class WasmWorld {
   setAnimationClip(instId: number, clipId: number, resetTime = true): void {
     this.assertAlive();
     this.exports.anim_set_clip(this.animPtr, instId >>> 0, clipId >>> 0, resetTime ? 1 : 0);
+  }
+
+  /** Smoothly crossfades an active animation instance into `clipId` over `durationSec` seconds (cubic smoothstep + SLERP). */
+  crossFadeAnimation(instId: number, clipId: number, durationSec = 0.25, resetTime = true): void {
+    this.assertAlive();
+    this.exports.anim_cross_fade(
+      this.animPtr,
+      instId >>> 0,
+      clipId >>> 0,
+      Number.isFinite(durationSec) ? Math.max(0, durationSec) : 0,
+      resetTime ? 1 : 0,
+    );
   }
 
   setAnimationTime(instId: number, timeSec: number): void {

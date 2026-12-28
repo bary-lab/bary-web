@@ -2,6 +2,15 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.34] - 2026-12-28
+
+### Added — Smooth Zero-GC Keyframe Animation Clip Crossfading & `bary/three` `AnimationMixer` / `AnimationAction`
+- **Rust WASM Smoothstep + SLERP Clip Crossfade (`crates/bary-core/src/{animation,world}.rs`, `crates/bary-wasm/src/lib.rs`, `packages/engine/src/{wasm/kernel,scene/gltf}.ts`)**:
+  - Added zero-allocation `AnimationSystem::cross_fade_instance()` and `anim_cross_fade` WASM export blending outgoing and incoming glTF animation clips over a configurable transition duration via cubic smoothstep (`lerp` for translation/scale, shortest-arc `slerp` for quaternion rotation) — eliminating 1-frame pose snapping when switching clips on skinned characters & animated assemblies.
+  - Exposed `GLBInstance.crossFadeTo(indexOrName, durationSec?, resetTime?)` and `WasmWorld.crossFadeAnimation(...)`.
+- **Three.js Compatibility (`packages/engine/src/compat/three.ts`)**:
+  - Added `AnimationMixer` and `AnimationAction` (`clipAction()`, `play()`, `stop()`, `reset()`, `crossFadeTo()`, `setEffectiveTimeScale()`, `stopAllAction()`, `update()`) backed directly by Bary's Rust WASM animation engine, with full unit coverage in `anim-crossfade.test.ts`.
+
 ## [2.4.33] - 2026-12-28
 
 ### Fixed & Added — Full glTF 2.0 `COLOR_0` Per-Vertex Color Rendering Across WebGPU PBR Pipelines, `GLBAsset` & `bary/three`

@@ -433,6 +433,19 @@ pub extern "C" fn anim_set_clip(anim_ptr: *mut AnimationSystem, inst_id: u32, cl
 }
 
 #[no_mangle]
+pub extern "C" fn anim_cross_fade(
+    anim_ptr: *mut AnimationSystem,
+    inst_id: u32,
+    clip_id: u32,
+    duration: f32,
+    reset_time: u32,
+) {
+    if !anim_ptr.is_null() {
+        unsafe { (&mut *anim_ptr).cross_fade_instance(inst_id, clip_id, duration, reset_time != 0) };
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn anim_set_time(anim_ptr: *mut AnimationSystem, inst_id: u32, time: f32) {
     if !anim_ptr.is_null() {
         unsafe { (&mut *anim_ptr).set_instance_time(inst_id, time) };
