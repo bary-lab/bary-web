@@ -50,6 +50,89 @@ import type { PBRTextureSemantic, TextureManager } from '../renderer/textures.js
 import type { ToneMappingMode } from '../renderer/tonemap.js';
 import { ALPHA_BLEND, ALPHA_MASK, ALPHA_OPAQUE } from '../wasm/kernel.js';
 
+let _seededState = 1234567;
+
+/** Three.js-compatible scalar math utilities (`THREE.MathUtils`). */
+export const MathUtils = {
+  DEG2RAD: Math.PI / 180,
+  RAD2DEG: 180 / Math.PI,
+  clamp(value: number, min: number, max: number): number {
+    return Math.max(min, Math.min(max, value));
+  },
+  euclideanModulo(n: number, m: number): number {
+    return ((n % m) + m) % m;
+  },
+  mapLinear(x: number, a1: number, a2: number, b1: number, b2: number): number {
+    return b1 + ((x - a1) * (b2 - b1)) / (a2 - a1);
+  },
+  inverseLerp(x: number, y: number, value: number): number {
+    return x !== y ? (value - x) / (y - x) : 0;
+  },
+  lerp(x: number, y: number, t: number): number {
+    return (1 - t) * x + t * y;
+  },
+  damp(x: number, y: number, lambda: number, dt: number): number {
+    return MathUtils.lerp(x, y, 1 - Math.exp(-lambda * dt));
+  },
+  pingpong(x: number, length = 1): number {
+    return length - Math.abs(MathUtils.euclideanModulo(x, length * 2) - length);
+  },
+  smoothstep(x: number, min: number, max: number): number {
+    if (x <= min) return 0;
+    if (x >= max) return 1;
+    const t = (x - min) / (max - min);
+    return t * t * (3 - 2 * t);
+  },
+  smootherstep(x: number, min: number, max: number): number {
+    if (x <= min) return 0;
+    if (x >= max) return 1;
+    const t = (x - min) / (max - min);
+    return t * t * t * (t * (t * 6 - 15) + 10);
+  },
+  randInt(low: number, high: number): number {
+    return low + Math.floor(Math.random() * (high - low + 1));
+  },
+  randFloat(low: number, high: number): number {
+    return low + Math.random() * (high - low);
+  },
+  randFloatSpread(range: number): number {
+    return range * (0.5 - Math.random());
+  },
+  seededRandom(s?: number): number {
+    if (s !== undefined) _seededState = s % 2147483647;
+    if (_seededState <= 0) _seededState += 2147483646;
+    _seededState = (_seededState * 16807) % 2147483647;
+    return (_seededState - 1) / 2147483646;
+  },
+  degToRad(degrees: number): number {
+    return degrees * MathUtils.DEG2RAD;
+  },
+  radToDeg(radians: number): number {
+    return radians * MathUtils.RAD2DEG;
+  },
+  isPowerOfTwo(value: number): boolean {
+    return (value & (value - 1)) === 0 && value !== 0;
+  },
+  ceilPowerOfTwo(value: number): number {
+    return Math.pow(2, Math.ceil(Math.log(value) / Math.LN2));
+  },
+  floorPowerOfTwo(value: number): number {
+    return Math.pow(2, Math.floor(Math.log(value) / Math.LN2));
+  },
+  generateUUID(): string {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID().toUpperCase();
+    }
+    const hex = (n: number) => Math.floor(Math.random() * n).toString(16);
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'
+      .replace(/[xy]/g, (c) => {
+        const r = Math.floor(Math.random() * 16);
+        return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+      })
+      .toUpperCase() || hex(16);
+  },
+};
+
 export const NoToneMapping = 0;
 export const LinearToneMapping = 1;
 export const ReinhardToneMapping = 2;
@@ -347,6 +430,116 @@ export class Vector3 {
       this._y + (v._y - this._y) * alpha,
       this._z + (v._z - this._z) * alpha,
     );
+  }
+
+  setFromSpherical(s: Spherical): this {
+    return this.setFromSphericalCoords(s.radius, s.phi, s.theta);
+  }
+
+  setFromSphericalCoords(radius: number, phi: number, theta: number): this {
+    const sinPhiRadius = Math.sin(phi) * radius;
+    return this.set(
+      sinPhiRadius * Math.sin(theta),
+      Math.cos(phi) * radius,
+      sinPhiRadius * Math.cos(theta),
+    );
+  }
+
+  setFromCylindrical(c: Cylindrical): this {
+    return this.setFromCylindricalCoords(c.radius, c.theta, c.y);
+  }
+
+  setFromCylindricalCoords(radius: number, theta: number, y: number): this {
+    return this.set(radius * Math.sin(theta), y, radius * Math.cos(theta));
+  }
+}
+
+/** Three.js-compatible spherical coordinates `(radius, phi from +Y, theta around +Y)`. */
+export class Spherical {
+  radius: number;
+  phi: number;
+  theta: number;
+
+  constructor(radius = 1, phi = 0, theta = 0) {
+    this.radius = radius;
+    this.phi = phi;
+    this.theta = theta;
+  }
+
+  set(radius: number, phi: number, theta: number): this {
+    this.radius = radius;
+    this.phi = phi;
+    this.theta = theta;
+    return this;
+  }
+
+  copy(other: Spherical): this {
+    return this.set(other.radius, other.phi, other.theta);
+  }
+
+  makeSafe(): this {
+    const EPS = 0.000001;
+    this.phi = Math.max(EPS, Math.min(Math.PI - EPS, this.phi));
+    return this;
+  }
+
+  setFromVector3(v: Vector3): this {
+    return this.setFromCartesianCoords(v.x, v.y, v.z);
+  }
+
+  setFromCartesianCoords(x: number, y: number, z: number): this {
+    this.radius = Math.hypot(x, y, z);
+    if (this.radius === 0) {
+      this.theta = 0;
+      this.phi = 0;
+    } else {
+      this.theta = Math.atan2(x, z);
+      this.phi = Math.acos(MathUtils.clamp(y / this.radius, -1, 1));
+    }
+    return this;
+  }
+
+  clone(): Spherical {
+    return new Spherical(this.radius, this.phi, this.theta);
+  }
+}
+
+/** Three.js-compatible cylindrical coordinates `(radius, theta around +Y, y)`. */
+export class Cylindrical {
+  radius: number;
+  theta: number;
+  y: number;
+
+  constructor(radius = 1, theta = 0, y = 0) {
+    this.radius = radius;
+    this.theta = theta;
+    this.y = y;
+  }
+
+  set(radius: number, theta: number, y: number): this {
+    this.radius = radius;
+    this.theta = theta;
+    this.y = y;
+    return this;
+  }
+
+  copy(other: Cylindrical): this {
+    return this.set(other.radius, other.theta, other.y);
+  }
+
+  setFromVector3(v: Vector3): this {
+    return this.setFromCartesianCoords(v.x, v.y, v.z);
+  }
+
+  setFromCartesianCoords(x: number, y: number, z: number): this {
+    this.radius = Math.hypot(x, z);
+    this.theta = Math.atan2(x, z);
+    this.y = y;
+    return this;
+  }
+
+  clone(): Cylindrical {
+    return new Cylindrical(this.radius, this.theta, this.y);
   }
 }
 
@@ -2312,6 +2505,7 @@ export interface MeshBasicMaterialParameters {
   alphaTest?: number;
   alphaMode?: AlphaModeInput;
   side?: number;
+  map?: Texture | null;
 }
 
 /** Unlit constant-color material mapped directly to `KHR_materials_unlit` (`unlit: true`). */
@@ -2326,6 +2520,7 @@ export class MeshBasicMaterial extends MeshStandardMaterial {
       alphaTest: params.alphaTest,
       alphaMode: params.alphaMode,
       side: params.side,
+      map: params.map,
     });
   }
 

@@ -1309,4 +1309,38 @@ describe('bary/three — v2.4.0 Drop-In Three.js Compatibility Layer', () => {
     expect(updatedMats.length).toBe(1);
     expect(updatedMats[0].desc.textureGroupId).toBe(2);
   });
+
+  it('provides MathUtils, Spherical, Cylindrical, Vector3 coord setters & MeshBasicMaterial.map (v2.4.82)', () => {
+    expect(THREE.MathUtils.clamp(5, 0, 2)).toBe(2);
+    expect(THREE.MathUtils.lerp(10, 20, 0.25)).toBeCloseTo(12.5, 5);
+    expect(THREE.MathUtils.degToRad(180)).toBeCloseTo(Math.PI, 6);
+    expect(THREE.MathUtils.radToDeg(Math.PI * 0.5)).toBeCloseTo(90, 5);
+    expect(THREE.MathUtils.smoothstep(0.5, 0, 1)).toBeCloseTo(0.5, 5);
+    expect(THREE.MathUtils.damp(0, 10, 4, 0.5)).toBeGreaterThan(8);
+    expect(THREE.MathUtils.isPowerOfTwo(256)).toBe(true);
+    expect(THREE.MathUtils.ceilPowerOfTwo(300)).toBe(512);
+    expect(THREE.MathUtils.seededRandom(42)).toBeCloseTo(THREE.MathUtils.seededRandom(42), 10);
+    expect(THREE.MathUtils.generateUUID()).toMatch(/^[0-9A-F]{8}-[0-9A-F]{4}-4[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$/);
+
+    // Spherical <-> Vector3 round-trip
+    const vOrig = new THREE.Vector3(3, 4, 5);
+    const sph = new THREE.Spherical().setFromVector3(vOrig);
+    const vFromSph = new THREE.Vector3().setFromSpherical(sph);
+    expect(vFromSph.x).toBeCloseTo(3, 4);
+    expect(vFromSph.y).toBeCloseTo(4, 4);
+    expect(vFromSph.z).toBeCloseTo(5, 4);
+
+    // Cylindrical <-> Vector3 round-trip
+    const cyl = new THREE.Cylindrical().setFromVector3(vOrig);
+    const vFromCyl = new THREE.Vector3().setFromCylindrical(cyl);
+    expect(vFromCyl.x).toBeCloseTo(3, 4);
+    expect(vFromCyl.y).toBeCloseTo(4, 4);
+    expect(vFromCyl.z).toBeCloseTo(5, 4);
+
+    // MeshBasicMaterial forwards `map` cleanly to unlit PBR descriptor
+    const tex = new THREE.DataTexture(new Uint8Array([255, 128, 0, 255]), 1, 1);
+    const basic = new THREE.MeshBasicMaterial({ color: 0xffffff, map: tex });
+    expect(basic.map).toBe(tex);
+    expect(basic.toBaryDescriptor().unlit).toBe(true);
+  });
 });

@@ -2,6 +2,15 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.82] - 2026-12-29
+
+### Added — `bary/three` `MathUtils`, `Spherical`, `Cylindrical` & `MeshBasicMaterial.map` (`0 B` WASM Growth)
+- **Three.js Math & Coordinate Utilities (`packages/engine/src/compat/three.ts`, `compat-three.test.ts`)**:
+  - Added `MathUtils` (`DEG2RAD`, `RAD2DEG`, `clamp`, `euclideanModulo`, `mapLinear`, `inverseLerp`, `lerp`, `damp`, `pingpong`, `smoothstep`, `smootherstep`, `randInt`, `randFloat`, `randFloatSpread`, `seededRandom`, `degToRad`, `radToDeg`, `isPowerOfTwo`, `ceilPowerOfTwo`, `floorPowerOfTwo`, `generateUUID`).
+  - Added `Spherical` and `Cylindrical` coordinate classes plus `Vector3.setFromSpherical()`, `setFromSphericalCoords()`, `setFromCylindrical()`, and `setFromCylindricalCoords()`.
+- **Unlit Textured Billboards (`MeshBasicMaterial`)**:
+  - Wired `map` texture parameter on `MeshBasicMaterial` so unlit signage, HUD planes, and decals render their attached `Texture`/`DataTexture`/`CanvasTexture` directly (**0 B WASM growth**).
+
 ## [2.4.81] - 2026-12-29
 
 ### Fixed — `BarySceneIR` `meshInline` Missing-Normal Synthesis, Orthonormal Tangents & `BufferGeometry` Stale `boundingSphere` (`0 B` WASM Growth)
