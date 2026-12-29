@@ -24,6 +24,8 @@ export type VerifyIssueCode =
   | 'HIERARCHY_CYCLE'
   | 'DANGLING_PARENT'
   | 'DANGLING_MATERIAL'
+  | 'DANGLING_TEXTURE'
+  | 'DANGLING_ANIMATION_NODE'
   | 'NON_FINITE'
   | 'DEGENERATE_TRANSFORM'
   | 'UNNORMALIZED_QUATERNION'
@@ -324,11 +326,14 @@ export function verifySceneIR(ir: BarySceneIR, options: VerifyOptions = {}): Ver
 
   const nodes = Array.isArray(ir.nodes) ? ir.nodes : [];
   const materials = Array.isArray(ir.materials) ? ir.materials : [];
+  const textures = Array.isArray(ir.textures) ? ir.textures : [];
+  const animations = Array.isArray(ir.animations) ? ir.animations : [];
   const lights = Array.isArray(ir.lights) ? ir.lights : [];
   const cameras = Array.isArray(ir.cameras) ? ir.cameras : [];
 
   const nodeIds = new Set(nodes.map((n) => n.id));
   const materialIds = new Set(materials.map((m) => m.id));
+  const textureIds = new Set(textures.map((t) => t.id));
   const parentMap = new Map<string, string | null>();
   for (const n of nodes) parentMap.set(n.id, n.parentId ?? null);
 
@@ -370,6 +375,45 @@ export function verifySceneIR(ir: BarySceneIR, options: VerifyOptions = {}): Ver
         suggestedOps: [patch],
       });
       suggestedPatches.push(patch);
+    }
+  }
+
+  // 1b. Dangling material texture references & orphan animation channel targets
+  const texSlots = [
+    'albedoTextureId',
+    'normalTextureId',
+    'metallicRoughnessTextureId',
+    'emissiveTextureId',
+    'anisotropyTextureId',
+  ] as const;
+  for (const mat of materials) {
+    for (const slot of texSlots) {
+      const ref = mat[slot];
+      if (ref && !textureIds.has(ref)) {
+        const patch: IRPatchOp = { op: 'remove', path: `/materials/${mat.id}/${slot}` };
+        issues.push({
+          code: 'DANGLING_TEXTURE',
+          severity: 'error',
+          message: `Material "${mat.id}" references missing texture "${ref}" in ${slot}.`,
+          nodeIds: [mat.id],
+          suggestedOps: [patch],
+        });
+        suggestedPatches.push(patch);
+      }
+    }
+  }
+
+  for (const clip of animations) {
+    if (!Array.isArray(clip.channels)) continue;
+    for (const ch of clip.channels) {
+      if (ch.nodeId && !nodeIds.has(ch.nodeId)) {
+        issues.push({
+          code: 'DANGLING_ANIMATION_NODE',
+          severity: 'warning',
+          message: `Animation "${clip.id}" channel targets missing node "${ch.nodeId}".`,
+          nodeIds: [ch.nodeId],
+        });
+      }
     }
   }
 
@@ -705,6 +749,20 @@ export function verifySceneIR(ir: BarySceneIR, options: VerifyOptions = {}): Ver
       }
     }
   }
+  // Physical HDRI domes (studio softbox, night city glow, or explicit .hdr/.exr IBL map) illuminate the scene directly
+  const preset = typeof ir.environment?.hdriPreset === 'string' ? ir.environment.hdriPreset.trim() : '';
+  const hasPhysicalHdriDome =
+    ambient >= 0.15 &&
+    (preset === 'studio_softbox_dome' ||
+      preset === 'night_city_glow' ||
+      /\.(hdr|exr)(\?|$)/i.test(preset) ||
+      /^https?:\/\//i.test(preset) ||
+      /^data:/i.test(preset));
+  if (activeLightsCount === 0 && hasPhysicalHdriDome) {
+    activeLightsCount++;
+    activeLightContribution += ambient * 1.4;
+  }
+
   const effectiveLuminance = Math.max(0, (activeLightContribution + ambient) * Math.max(0, exposure));
 
   if (activeLightsCount === 0 || exposure <= 0 || effectiveLuminance < minLuminance) {

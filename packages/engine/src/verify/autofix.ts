@@ -236,6 +236,46 @@ export function autoFixSceneIR(ir: BarySceneIR, options: AutoFixOptions = {}): A
       }
     }
 
+    // Step 2b: Strip dangling material texture refs & prune orphan animation channels
+    const texIds = new Set((draft.textures ?? []).map((t) => t.id));
+    const texSlots = [
+      'albedoTextureId',
+      'normalTextureId',
+      'metallicRoughnessTextureId',
+      'emissiveTextureId',
+      'anisotropyTextureId',
+    ] as const;
+    for (const mat of draft.materials) {
+      for (const slot of texSlots) {
+        const ref = mat[slot];
+        if (ref && !texIds.has(ref)) {
+          delete mat[slot];
+          changed = true;
+        }
+      }
+    }
+    if (Array.isArray(draft.animations) && draft.animations.length > 0) {
+      let animChanged = false;
+      const cleanedClips = [];
+      for (const clip of draft.animations) {
+        const validChannels = Array.isArray(clip.channels)
+          ? clip.channels.filter((ch) => nodeById.has(ch.nodeId))
+          : [];
+        if (validChannels.length !== (clip.channels?.length ?? 0)) {
+          animChanged = true;
+        }
+        if (validChannels.length > 0) {
+          cleanedClips.push({ ...clip, channels: validChannels });
+        } else if (Array.isArray(clip.channels) && clip.channels.length > 0) {
+          animChanged = true;
+        }
+      }
+      if (animChanged) {
+        draft.animations = cleanedClips.length > 0 ? cleanedClips : undefined;
+        changed = true;
+      }
+    }
+
     for (const node of draft.nodes) {
       if (!Array.isArray(node.position) || node.position.length !== 3 || !node.position.every(Number.isFinite)) {
         node.position = [

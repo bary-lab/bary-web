@@ -716,5 +716,63 @@ describe('bary v2.2.0 — BarySceneIR v1, verify-3d, HTML exporter & MCP server'
       expect(parser.detectedMode).toBe('content-length');
       expect(parsedMsgs).toEqual([body]);
     });
+
+    it('detects & auto-repairs dangling material textures and orphan animation targets, and honors physical HDRI domes (v2.4.74)', () => {
+      const ir = generateDemoSceneIR('clean');
+      const png1x1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
+      ir.textures = [{ id: 'tex_valid', name: 'ValidMap', width: 4, height: 4, srgb: true, dataUri: png1x1 }];
+      ir.materials[0].albedoTextureId = 'tex_valid';
+      ir.materials[0].normalTextureId = 'tex_missing_norm';
+      ir.materials[0].anisotropyTextureId = 'tex_missing_aniso';
+      ir.animations = [
+        {
+          id: 'anim_orphan',
+          name: 'MixedClip',
+          duration: 1.0,
+          channels: [
+            { nodeId: 'node_deleted_ghost', path: 'translation', times: [0, 1], values: [0, 0, 0, 1, 0, 0] },
+            { nodeId: ir.nodes[1].id, path: 'translation', times: [0, 1], values: [0, 0, 0, 0, 0.2, 0] },
+          ],
+        },
+        {
+          id: 'anim_all_dead',
+          name: 'DeadClip',
+          duration: 1.0,
+          channels: [
+            { nodeId: 'node_gone', path: 'scale', times: [0, 1], values: [1, 1, 1, 2, 2, 2] },
+          ],
+        },
+      ];
+
+      const before = verifySceneIR(ir);
+      expect(before.passed).toBe(false);
+      expect(before.issues.filter((i) => i.code === 'DANGLING_TEXTURE')).toHaveLength(2);
+      expect(before.issues.filter((i) => i.code === 'DANGLING_ANIMATION_NODE')).toHaveLength(2);
+
+      const fix = autoFixSceneIR(ir);
+      expect(fix.fixed).toBe(true);
+      expect(fix.after.passed).toBe(true);
+      expect(fix.after.score).toBe(100);
+      expect(fix.ir.materials[0].albedoTextureId).toBe('tex_valid');
+      expect(fix.ir.materials[0].normalTextureId).toBeUndefined();
+      expect(fix.ir.materials[0].anisotropyTextureId).toBeUndefined();
+      expect(fix.ir.animations).toHaveLength(1);
+      expect(fix.ir.animations![0].channels).toHaveLength(1);
+      expect(fix.ir.animations![0].channels[0].nodeId).toBe(ir.nodes[1].id);
+      expect(safeParseSceneIR(fix.ir).ok).toBe(true);
+
+      // Physical HDRI domes (studio_softbox_dome or explicit .hdr map) illuminate zero-light scenes
+      const domeIR = generateDemoSceneIR('clean');
+      domeIR.lights = [];
+      domeIR.environment.hdriPreset = 'studio_softbox_dome';
+      domeIR.environment.ambientIntensity = 0.6;
+      expect(verifySceneIR(domeIR).issues.some((i) => i.code === 'DARK_SCENE')).toBe(false);
+
+      domeIR.environment.hdriPreset = 'assets/studio_4k.hdr';
+      expect(verifySceneIR(domeIR).issues.some((i) => i.code === 'DARK_SCENE')).toBe(false);
+
+      domeIR.environment.ambientIntensity = 0.04; // too dim even with dome -> still flags DARK_SCENE
+      expect(verifySceneIR(domeIR).issues.some((i) => i.code === 'DARK_SCENE')).toBe(true);
+    });
   });
 });

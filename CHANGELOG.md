@@ -2,6 +2,14 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.74] - 2026-12-29
+
+### Fixed & Added — `verify-3d` / `autoFixSceneIR` Dangling Texture & Orphan Animation Repair + Physical HDRI Dome Lighting Awareness (`0 B` WASM Growth)
+- **Deterministic Scene Audit & Repair Hardening (`packages/engine/src/verify/{verify3d,autofix}.ts`, `ir-verify-mcp.test.ts`)**:
+  - Added `DANGLING_TEXTURE` detection (across all 5 PBR texture slots with exact `remove` JSON patch ops) and automatic repair in `autoFixSceneIR()`, preventing broken material texture references from silently slipping past `verify-3d` into `parseSceneIR()` failures.
+  - Added `DANGLING_ANIMATION_NODE` detection and automatic orphan channel / empty clip pruning in `autoFixSceneIR()`.
+  - Fixed false-positive `DARK_SCENE` errors on zero-light scenes illuminated by physical HDRI domes (`studio_softbox_dome`, `night_city_glow`, or explicit `.hdr`/`.exr`/URL maps with `ambientIntensity >= 0.15`), achieving 1:1 parity with native `bary` `ai_audit_scene` (**0 B WASM growth**).
+
 ## [2.4.73] - 2026-12-29
 
 ### Fixed & Added — glTF 2.0 `normalTexture.scale` & Subsurface `.glb` Import, Hierarchical `GLBInstance.setNodeVisible` & `bary/three` SSS/NormalScale Parity (`0 B` WASM Growth)
