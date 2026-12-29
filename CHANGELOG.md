@@ -2,6 +2,14 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.69] - 2026-12-29
+
+### Fixed & Added — `bary/three` Live `Group` Transform Flushing, Hierarchical Visibility, Live Reparenting, `scene.remove()` Sync & Material `clone()`/`copy()` (`0 B` WASM Growth)
+- **Complete Dynamic Scene-Graph Sync in `WebGPURenderer.render()` (`packages/engine/src/compat/three.ts`, `compat-three.test.ts`)**:
+  - Fixed a real runtime bug where animating `Group` / plain `Object3D` pivot transforms (`position`, `rotation`, `scale`) on frame 2+ never flushed into Rust WASM SoA memory (`syncedGroups` now flushes directly alongside meshes/instances).
+  - Propagated hierarchical `visible` state from parent `Group` nodes to descendant `Mesh` and `InstancedMesh` entities (`effVis = parentVisible && node.visible`), synced live reparenting (`Object3D.add` / `attach` -> `EntityHandle.setParent`), and automatically hid detached nodes after `remove()` / `removeFromParent()` / `clear()` while seamlessly restoring them if re-added later.
+  - Added full `copy()` and subclass-preserving `clone()` on `MeshStandardMaterial`, `MeshPhysicalMaterial`, and `MeshBasicMaterial` (**0 B WASM growth**).
+
 ## [2.4.68] - 2026-12-28
 
 ### Fixed — Pixel-Accurate `ALPHA_MASK` Cutout Shadows Across Static & Skinned WebGPU Batches (`0 B` WASM Growth)

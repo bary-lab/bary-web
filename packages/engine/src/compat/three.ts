@@ -1383,6 +1383,26 @@ export class MeshStandardMaterial {
     }
   }
 
+  copy(source: MeshStandardMaterial): this {
+    this.color.copy(source.color);
+    this.metalness = source.metalness;
+    this.roughness = source.roughness;
+    this.emissive.copy(source.emissive);
+    this.emissiveIntensity = source.emissiveIntensity;
+    this.opacity = source.opacity;
+    this.transparent = source.transparent;
+    this.alphaTest = source.alphaTest;
+    this.alphaMode = source.alphaMode;
+    this.side = source.side;
+    this.flatShading = source.flatShading;
+    this.needsUpdate = true;
+    return this;
+  }
+
+  clone(): MeshStandardMaterial {
+    return new MeshStandardMaterial().copy(this);
+  }
+
   dispose(): void {
     if (this._disposed) return;
     this._disposed = true;
@@ -1498,6 +1518,37 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
       dispersion: this.dispersion,
     };
   }
+  override copy(source: MeshStandardMaterial): this {
+    super.copy(source);
+    if (source instanceof MeshPhysicalMaterial) {
+      this.transmission = source.transmission;
+      this.ior = source.ior;
+      this.thickness = source.thickness;
+      this.clearcoat = source.clearcoat;
+      this.clearcoatRoughness = source.clearcoatRoughness;
+      this.sheen = source.sheen;
+      this.sheenColor.copy(source.sheenColor);
+      this.sheenRoughness = source.sheenRoughness;
+      this.specularIntensity = source.specularIntensity;
+      this.specularColor.copy(source.specularColor);
+      this.iridescence = source.iridescence;
+      this.iridescenceIOR = source.iridescenceIOR;
+      this.iridescenceThicknessRange = [
+        source.iridescenceThicknessRange[0],
+        source.iridescenceThicknessRange[1],
+      ];
+      this.anisotropy = source.anisotropy;
+      this.anisotropyRotation = source.anisotropyRotation;
+      this.attenuationDistance = source.attenuationDistance;
+      this.attenuationColor.copy(source.attenuationColor);
+      this.dispersion = source.dispersion;
+    }
+    return this;
+  }
+
+  override clone(): MeshPhysicalMaterial {
+    return new MeshPhysicalMaterial().copy(this);
+  }
 }
 
 export interface MeshBasicMaterialParameters {
@@ -1529,6 +1580,10 @@ export class MeshBasicMaterial extends MeshStandardMaterial {
       ...super.toBaryDescriptor(tintColor),
       unlit: true,
     };
+  }
+
+  override clone(): MeshBasicMaterial {
+    return new MeshBasicMaterial().copy(this) as MeshBasicMaterial;
   }
 }
 
@@ -1598,9 +1653,13 @@ export class Object3D {
   add(...objects: Object3D[]): this {
     for (const obj of objects) {
       if (obj === this) continue;
-      if (obj.parent) obj.parent.remove(obj);
+      if (obj.parent) {
+        const idx = obj.parent.children.indexOf(obj);
+        if (idx >= 0) obj.parent.children.splice(idx, 1);
+      }
       obj.parent = this;
       this.children.push(obj);
+      obj._dirtyTransform = true;
     }
     return this;
   }
@@ -1641,7 +1700,8 @@ export class Object3D {
     object.updateWorldMatrix(true, false);
     const localMat = this.matrixWorld.clone().invert().multiply(object.matrixWorld);
     if (object.parent) {
-      object.parent.remove(object);
+      const idx = object.parent.children.indexOf(object);
+      if (idx >= 0) object.parent.children.splice(idx, 1);
     }
     localMat.decompose(object.position, object.quaternion, object.scale);
     object._dirtyTransform = true;
@@ -1863,7 +1923,9 @@ export class Object3D {
   /** @internal */
   _detachFromEngine(): void {
     if (this._entityHandle) {
-      this._entityHandle.destroy();
+      if (typeof this._entityHandle.destroy === 'function') {
+        this._entityHandle.destroy();
+      }
       this._entityHandle = null;
     }
     this._boundEngine = null;
@@ -2742,8 +2804,12 @@ export class WebGPURenderer {
   private initPromise: Promise<BaryEngine> | null = null;
   private syncedMeshes: Mesh[] = [];
   private syncedInstanced: InstancedMesh[] = [];
+  private syncedGroups: Object3D[] = [];
   private syncedMaterials = new Set<MeshStandardMaterial>();
   private syncedSet = new WeakSet<Object3D>();
+  private syncedParent = new WeakMap<Object3D, EntityHandle | null>();
+  private syncedEffVisible = new WeakMap<Object3D, boolean>();
+  private visitedNodes = new Set<Object3D>();
   private disposed = false;
 
   constructor(params: WebGLRendererParameters = {}) {
@@ -2902,7 +2968,31 @@ export class WebGPURenderer {
       return [acc.elements[12], acc.elements[13], acc.elements[14]];
     };
 
-    const visit = (node: Object3D, parentHandle?: EntityHandle, parentWorld: Matrix4 = identityMat) => {
+    const visited = this.visitedNodes;
+    visited.clear();
+    const syncParentAndVis = (node: Object3D, parentHandle: EntityHandle | undefined, effVis: boolean) => {
+      visited.add(node);
+      const nextParent = parentHandle ?? null;
+      if (this.syncedParent.get(node) !== nextParent) {
+        this.syncedParent.set(node, nextParent);
+        if (node._entityHandle && typeof node._entityHandle.setParent === 'function') {
+          node._entityHandle.setParent(nextParent);
+        }
+        node._dirtyTransform = true;
+      }
+      if (this.syncedEffVisible.get(node) !== effVis) {
+        this.syncedEffVisible.set(node, effVis);
+        node._dirtyFlags = true;
+      }
+    };
+
+    const visit = (
+      node: Object3D,
+      parentHandle?: EntityHandle,
+      parentWorld: Matrix4 = identityMat,
+      parentVisible = true,
+    ) => {
+      const effVis = parentVisible && node.visible;
       const nodeWorld =
         node === scene
           ? identityMat
@@ -2922,6 +3012,10 @@ export class WebGPURenderer {
           node._entityHandle = groupHandle;
           node._boundEngine = eng;
           node._dirtyTransform = false;
+          node._dirtyFlags = false;
+          this.syncedParent.set(node, parentHandle ?? null);
+          this.syncedEffVisible.set(node, effVis);
+          visited.add(node);
           const baseMatId = node.material._ensureRegistered(eng);
           this.syncedMaterials.add(node.material);
           node._instanceHandles.length = 0;
@@ -2941,7 +3035,7 @@ export class WebGPURenderer {
               rotation: [tmpQuat.x, tmpQuat.y, tmpQuat.z, tmpQuat.w],
               scale: [tmpScale.x, tmpScale.y, tmpScale.z],
               castShadow: node.castShadow,
-              visible: node.visible && i < node.count,
+              visible: effVis && i < node.count,
               parent: groupHandle,
             });
             node._instanceHandles.push(h);
@@ -2949,6 +3043,8 @@ export class WebGPURenderer {
           node.instanceMatrix.needsUpdate = false;
           if (node.instanceColor) node.instanceColor.needsUpdate = false;
           this.syncedInstanced.push(node);
+        } else {
+          syncParentAndVis(node, parentHandle, effVis);
         }
       } else if (node instanceof Mesh) {
         if (!this.syncedSet.has(node) || node._boundEngine !== eng) {
@@ -2962,14 +3058,19 @@ export class WebGPURenderer {
             rotation: [node.quaternion.x, node.quaternion.y, node.quaternion.z, node.quaternion.w],
             scale: [node.scale.x, node.scale.y, node.scale.z],
             castShadow: node.castShadow,
-            visible: node.visible,
+            visible: effVis,
             parent: parentHandle,
           });
           node._entityHandle = handle;
           node._boundEngine = eng;
           node._dirtyTransform = false;
           node._dirtyFlags = false;
+          this.syncedParent.set(node, parentHandle ?? null);
+          this.syncedEffVisible.set(node, effVis);
+          visited.add(node);
           this.syncedMeshes.push(node);
+        } else {
+          syncParentAndVis(node, parentHandle, effVis);
         }
       } else if (node instanceof DirectionalLight) {
         const wp = worldPosOf(node, parentWorld);
@@ -3039,42 +3140,90 @@ export class WebGPURenderer {
             range: node.distance > 0 ? node.distance : 60,
           });
         }
-      } else if (node !== scene && (!this.syncedSet.has(node) || node._boundEngine !== eng)) {
-        this.syncedSet.add(node);
-        const grp = eng.scene.spawnGroup({
-          position: [node.position.x, node.position.y, node.position.z],
-          rotation: [node.quaternion.x, node.quaternion.y, node.quaternion.z, node.quaternion.w],
-          scale: [node.scale.x, node.scale.y, node.scale.z],
-          parent: parentHandle,
-        });
-        node._entityHandle = grp;
-        node._boundEngine = eng;
-        node._dirtyTransform = false;
+      } else if (node !== scene) {
+        if (!this.syncedSet.has(node) || node._boundEngine !== eng) {
+          this.syncedSet.add(node);
+          const grp = eng.scene.spawnGroup({
+            position: [node.position.x, node.position.y, node.position.z],
+            rotation: [node.quaternion.x, node.quaternion.y, node.quaternion.z, node.quaternion.w],
+            scale: [node.scale.x, node.scale.y, node.scale.z],
+            parent: parentHandle,
+          });
+          node._entityHandle = grp;
+          node._boundEngine = eng;
+          node._dirtyTransform = false;
+          node._dirtyFlags = false;
+          this.syncedParent.set(node, parentHandle ?? null);
+          this.syncedEffVisible.set(node, effVis);
+          visited.add(node);
+          this.syncedGroups.push(node);
+        } else {
+          syncParentAndVis(node, parentHandle, effVis);
+        }
       }
 
       const nextParent = node === scene ? undefined : node._entityHandle ?? parentHandle;
       for (let i = 0; i < node.children.length; i++) {
-        visit(node.children[i], nextParent, nodeWorld);
+        visit(node.children[i], nextParent, nodeWorld, effVis);
       }
     };
     visit(scene);
 
-    // 4. Ultra-fast zero-GC flush of dirty OOP mesh transforms directly into Rust WASM SoA memory!
+    // 4. Ultra-fast zero-GC flush of dirty OOP group & mesh transforms directly into Rust WASM SoA memory!
     const views = eng.world.views();
     const posArr = views.positions;
     const rotArr = views.rotations;
     const sclArr = views.scales;
     const world = eng.world;
-    const meshes = this.syncedMeshes;
 
+    // 4a. Flush dirty Group / plain Object3D pivot transforms so animated parent rigs update live!
+    let grpWrite = 0;
+    for (let i = 0; i < this.syncedGroups.length; i++) {
+      const g = this.syncedGroups[i];
+      if (!g._entityHandle || !g._entityHandle.alive) continue;
+      this.syncedGroups[grpWrite++] = g;
+      if (!visited.has(g)) {
+        if (this.syncedEffVisible.get(g) !== false) {
+          this.syncedEffVisible.set(g, false);
+        }
+        continue;
+      }
+      if (!g._dirtyTransform) continue;
+      g._dirtyTransform = false;
+      const slot = g._entityHandle.slot;
+      const p4 = slot * 4;
+      posArr[p4] = g.position.x;
+      posArr[p4 + 1] = g.position.y;
+      posArr[p4 + 2] = g.position.z;
+      rotArr[p4] = g.quaternion.x;
+      rotArr[p4 + 1] = g.quaternion.y;
+      rotArr[p4 + 2] = g.quaternion.z;
+      rotArr[p4 + 3] = g.quaternion.w;
+      sclArr[p4] = g.scale.x;
+      sclArr[p4 + 1] = g.scale.y;
+      sclArr[p4 + 2] = g.scale.z;
+      world.markSlotDirty(slot);
+    }
+    this.syncedGroups.length = grpWrite;
+
+    const meshes = this.syncedMeshes;
     let writeIdx = 0;
     for (let i = 0; i < meshes.length; i++) {
       const m = meshes[i];
       if (!m._entityHandle || !m._entityHandle.alive) continue;
       meshes[writeIdx++] = m;
+      const inScene = visited.has(m);
+      if (!inScene) {
+        if (this.syncedEffVisible.get(m) !== false) {
+          this.syncedEffVisible.set(m, false);
+          m._entityHandle.setVisible(false);
+        }
+        continue;
+      }
+      const effVis = this.syncedEffVisible.get(m) ?? m.visible;
       if (m._dirtyFlags) {
         m._dirtyFlags = false;
-        m._entityHandle.setVisible(m.visible);
+        m._entityHandle.setVisible(effVis);
         m._entityHandle.setCastShadow(m.castShadow);
       }
       if (!m._dirtyTransform) continue;
@@ -3105,6 +3254,19 @@ export class WebGPURenderer {
       if (!inst._entityHandle || !inst._entityHandle.alive) continue;
       this.syncedInstanced[instWrite++] = inst;
 
+      const inScene = visited.has(inst);
+      if (!inScene) {
+        if (this.syncedEffVisible.get(inst) !== false) {
+          this.syncedEffVisible.set(inst, false);
+          for (let k = 0; k < inst._instanceHandles.length; k++) {
+            const h = inst._instanceHandles[k];
+            if (h.alive) h.setVisible(false);
+          }
+        }
+        continue;
+      }
+      const effVis = this.syncedEffVisible.get(inst) ?? inst.visible;
+
       if (inst._dirtyTransform) {
         inst._dirtyTransform = false;
         const slot = inst._entityHandle.slot;
@@ -3127,7 +3289,7 @@ export class WebGPURenderer {
         for (let k = 0; k < inst._instanceHandles.length; k++) {
           const h = inst._instanceHandles[k];
           if (!h.alive) continue;
-          h.setVisible(inst.visible && k < inst.count);
+          h.setVisible(effVis && k < inst.count);
           h.setCastShadow(inst.castShadow);
         }
       }
@@ -3165,12 +3327,13 @@ export class WebGPURenderer {
           sclArr[p4] = tmpScale.x;
           sclArr[p4 + 1] = tmpScale.y;
           sclArr[p4 + 2] = tmpScale.z;
-          h.setVisible(inst.visible && k < inst.count);
+          h.setVisible(effVis && k < inst.count);
           world.markSlotDirty(slot);
         }
       }
     }
     this.syncedInstanced.length = instWrite;
+    visited.clear();
 
     // 6. Flush any live material mutations (`mat.needsUpdate = true`) into GPU material storage
     for (const mat of this.syncedMaterials) {
@@ -3196,7 +3359,9 @@ export class WebGPURenderer {
     this.disposed = true;
     this.syncedMeshes = [];
     this.syncedInstanced = [];
+    this.syncedGroups = [];
     this.syncedMaterials.clear();
+    this.visitedNodes.clear();
     this.engine?.dispose();
     this.engine = null;
   }

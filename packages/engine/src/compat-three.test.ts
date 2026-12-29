@@ -810,4 +810,191 @@ describe('bary/three — v2.4.0 Drop-In Three.js Compatibility Layer', () => {
     expect(scene.children).toHaveLength(0);
     expect(armA.parent).toBeNull();
   });
+
+  it('flushes live Group transforms, hierarchical visibility, reparenting, scene.remove/re-add, and Material.clone (v2.4.69)', () => {
+    let nextSlot = 0;
+    const positions = new Float32Array(32 * 4);
+    const rotations = new Float32Array(32 * 4);
+    const scales = new Float32Array(32 * 4);
+    const dirtySlots: number[] = [];
+    const visBySlot = new Map<number, boolean>();
+    const parentBySlot = new Map<number, number | null>();
+
+    const destroyedSlots: number[] = [];
+
+    const makeHandle = (slot: number, initVis: boolean, initParent?: { slot: number }) => {
+      visBySlot.set(slot, initVis);
+      parentBySlot.set(slot, initParent ? initParent.slot : null);
+      const handle = {
+        id: slot,
+        slot,
+        alive: true,
+        setVisible(v: boolean) {
+          visBySlot.set(slot, v);
+        },
+        setCastShadow() {},
+        setMaterial() {},
+        setParent(p: { slot: number } | null) {
+          parentBySlot.set(slot, p ? p.slot : null);
+        },
+        destroy() {
+          handle.alive = false;
+          destroyedSlots.push(slot);
+          return true;
+        },
+      };
+      return handle;
+    };
+
+    const fakeEng = {
+      world: {
+        views: () => ({ positions, rotations, scales }),
+        markSlotDirty(slot: number) {
+          dirtySlots.push(slot);
+        },
+      },
+      scene: {
+        camera: {
+          projection: 'perspective',
+          orthoHalfHeight: 5,
+          fov: 45,
+          near: 0.1,
+          far: 100,
+          shiftX: 0,
+          shiftY: 0,
+          aspect: 1,
+          setPosition() {},
+          lookAt() {},
+        },
+        lights: {
+          clearPointLights() {},
+          pointLights: [],
+          setDirectionalLight() {},
+          setHemisphereLight() {},
+        },
+        spawnGroup: (opts: { parent?: { slot: number } }) => makeHandle(nextSlot++, true, opts.parent),
+        spawn: (opts: { visible?: boolean; parent?: { slot: number } }) =>
+          makeHandle(nextSlot++, opts.visible !== false, opts.parent),
+        registerMaterial: () => 0,
+        updateMaterial() {},
+      },
+      renderer: {
+        shadowsEnabled: false,
+        exposure: 1,
+        toneMapping: 'aces',
+        skyHorizon: [0, 0, 0],
+        skyZenith: [0, 0, 0],
+        fogColor: [0, 0, 0],
+        fogDensity: 0,
+        fogHeightFalloff: 0,
+        fogBaseHeight: 0,
+        fogAnisotropy: 0,
+        backgroundBlurriness: 0,
+        backgroundIntensity: 1,
+        backgroundRotation: 0,
+        iblIntensity: 1,
+      },
+      render() {},
+      stats: { drawCalls: 1, frameCount: 1 },
+    };
+
+    const renderer = new THREE.WebGLRenderer({ canvas: { width: 320, height: 240 } as unknown as HTMLCanvasElement });
+    (renderer as unknown as { engine: typeof fakeEng }).engine = fakeEng;
+
+    const scene = new THREE.Scene();
+    const pivotA = new THREE.Group();
+    const pivotB = new THREE.Group();
+    const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1));
+    const inst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), undefined, 2);
+    pivotA.add(box, inst);
+    scene.add(pivotA, pivotB);
+    const cam = new THREE.PerspectiveCamera(45, 320 / 240, 0.1, 100);
+
+    // Frame 1: initial spawn
+    renderer.render(scene, cam);
+    const pivotASlot = pivotA._entityHandle!.slot;
+    const pivotBSlot = pivotB._entityHandle!.slot;
+    const boxSlot = box._entityHandle!.slot;
+    const inst0Slot = inst._instanceHandles[0].slot;
+    const inst1Slot = inst._instanceHandles[1].slot;
+    expect(parentBySlot.get(boxSlot)).toBe(pivotASlot);
+    expect(visBySlot.get(boxSlot)).toBe(true);
+    expect(visBySlot.get(inst0Slot)).toBe(true);
+
+    // Frame 2: animate pivotA Group transform -> MUST flush directly into SoA & markSlotDirty!
+    dirtySlots.length = 0;
+    pivotA.position.set(4, 2, -1);
+    pivotA.rotation.y = Math.PI / 2;
+    pivotA.scale.set(2, 2, 2);
+    renderer.render(scene, cam);
+    expect(dirtySlots).toContain(pivotASlot);
+    expect(positions[pivotASlot * 4]).toBeCloseTo(4, 5);
+    expect(positions[pivotASlot * 4 + 1]).toBeCloseTo(2, 5);
+    expect(positions[pivotASlot * 4 + 2]).toBeCloseTo(-1, 5);
+    expect(scales[pivotASlot * 4]).toBeCloseTo(2, 5);
+    expect(Math.abs(rotations[pivotASlot * 4 + 1])).toBeCloseTo(Math.SQRT1_2, 4);
+
+    // Frame 3: hiding parent Group MUST hide descendant Mesh & InstancedMesh instances!
+    pivotA.visible = false;
+    renderer.render(scene, cam);
+    expect(visBySlot.get(boxSlot)).toBe(false);
+    expect(visBySlot.get(inst0Slot)).toBe(false);
+    expect(visBySlot.get(inst1Slot)).toBe(false);
+
+    // Frame 4: live reparenting box under visible pivotB keeps the SAME WASM slot (zero destroy/respawn churn!),
+    // restores visibility & updates WASM parent!
+    pivotB.attach(box);
+    renderer.render(scene, cam);
+    expect(destroyedSlots).toHaveLength(0);
+    expect(box._entityHandle!.slot).toBe(boxSlot);
+    expect(parentBySlot.get(boxSlot)).toBe(pivotBSlot);
+    expect(visBySlot.get(boxSlot)).toBe(true);
+    expect(visBySlot.get(inst0Slot)).toBe(false); // still under hidden pivotA
+
+    // Frame 5: parent.remove detaches & destroys WASM handle; re-adding respawns cleanly at root!
+    pivotB.remove(box);
+    expect(destroyedSlots).toEqual([boxSlot]);
+    renderer.render(scene, cam);
+
+    scene.add(box);
+    renderer.render(scene, cam);
+    const respawnedSlot = box._entityHandle!.slot;
+    expect(respawnedSlot).not.toBe(boxSlot);
+    expect(parentBySlot.get(respawnedSlot)).toBeNull();
+    expect(visBySlot.get(respawnedSlot)).toBe(true);
+
+    // Material copy() & clone() preserve subclass & all physical optics independently
+    const origPhys = new THREE.MeshPhysicalMaterial({
+      color: 0x3366ff,
+      roughness: 0.15,
+      metalness: 0.2,
+      transmission: 0.85,
+      ior: 1.54,
+      clearcoat: 0.9,
+      sheen: 0.5,
+      sheenColor: 0xffaa88,
+      iridescence: 0.7,
+      iridescenceThicknessRange: [120, 480],
+      anisotropy: 0.6,
+      dispersion: 0.04,
+      side: THREE.DoubleSide,
+    });
+    const clonedPhys = origPhys.clone();
+    expect(clonedPhys).toBeInstanceOf(THREE.MeshPhysicalMaterial);
+    expect(clonedPhys.transmission).toBeCloseTo(0.85, 5);
+    expect(clonedPhys.ior).toBeCloseTo(1.54, 5);
+    expect(clonedPhys.clearcoat).toBeCloseTo(0.9, 5);
+    expect(clonedPhys.iridescenceThicknessRange).toEqual([120, 480]);
+    expect(clonedPhys.dispersion).toBeCloseTo(0.04, 5);
+    expect(clonedPhys.side).toBe(THREE.DoubleSide);
+    clonedPhys.color.set(0xff0000);
+    clonedPhys.iridescenceThicknessRange[1] = 900;
+    expect(origPhys.color.getHex()).toBe(0x3366ff);
+    expect(origPhys.iridescenceThicknessRange[1]).toBe(480);
+
+    const basicClone = new THREE.MeshBasicMaterial({ color: 0x00ff88, opacity: 0.4, transparent: true }).clone();
+    expect(basicClone).toBeInstanceOf(THREE.MeshBasicMaterial);
+    expect(basicClone.toBaryDescriptor().unlit).toBe(true);
+    expect(basicClone.opacity).toBeCloseTo(0.4, 5);
+  });
 });
