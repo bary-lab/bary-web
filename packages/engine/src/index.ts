@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.68';
+export const BARY_VERSION = '2.4.73';
 
 export {
   createEngine,
@@ -178,7 +178,9 @@ export {
   extractGlbNodeNames,
   convertSpecGlossToMetalRough,
   extractGlbSpecGlossMaterials,
+  extractGlbMaterialExtras,
   type ConvertedSpecGlossPBR,
+  type GLBMaterialExtras,
   type GLBInstance,
   type WorldBounds,
   type InstantiateGLBOptions,

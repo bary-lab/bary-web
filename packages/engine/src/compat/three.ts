@@ -1268,6 +1268,7 @@ export interface MeshStandardMaterialParameters {
   alphaMode?: AlphaModeInput;
   side?: number;
   flatShading?: boolean;
+  normalScale?: Vector2 | number | [number, number];
 }
 
 export class MeshStandardMaterial {
@@ -1282,6 +1283,7 @@ export class MeshStandardMaterial {
   alphaMode?: AlphaModeInput;
   side: number;
   flatShading: boolean;
+  readonly normalScale: Vector2;
   needsUpdate = false;
   /** @internal */
   _baryMatIds = new WeakMap<BaryEngine, number>();
@@ -1301,6 +1303,15 @@ export class MeshStandardMaterial {
     this.alphaMode = params.alphaMode;
     this.side = params.side ?? FrontSide;
     this.flatShading = params.flatShading ?? false;
+    if (params.normalScale instanceof Vector2) {
+      this.normalScale = params.normalScale.clone();
+    } else if (typeof params.normalScale === 'number' && Number.isFinite(params.normalScale)) {
+      this.normalScale = new Vector2(params.normalScale, params.normalScale);
+    } else if (Array.isArray(params.normalScale) && params.normalScale.length >= 2) {
+      this.normalScale = new Vector2(params.normalScale[0], params.normalScale[1]);
+    } else {
+      this.normalScale = new Vector2(1, 1);
+    }
   }
 
   get disposed(): boolean {
@@ -1325,6 +1336,7 @@ export class MeshStandardMaterial {
       alphaMode: resolvedAlphaMode,
       alphaCutoff: this.alphaTest > 0 ? this.alphaTest : 0.5,
       doubleSided: this.side === DoubleSide,
+      normalScale: (Math.abs(this.normalScale.x) + Math.abs(this.normalScale.y)) * 0.5,
     };
   }
 
@@ -1395,6 +1407,7 @@ export class MeshStandardMaterial {
     this.alphaMode = source.alphaMode;
     this.side = source.side;
     this.flatShading = source.flatShading;
+    this.normalScale.copy(source.normalScale);
     this.needsUpdate = true;
     return this;
   }
@@ -1430,6 +1443,12 @@ export interface MeshPhysicalMaterialParameters extends MeshStandardMaterialPara
   attenuationDistance?: number;
   attenuationColor?: number | string | Color;
   dispersion?: number;
+  /** Real-time wrap-diffuse & backlit subsurface scattering weight (`0..1`, default `0`). */
+  subsurface?: number;
+  /** Subsurface scatter tint color (default `0xffe0c7`). */
+  subsurfaceColor?: number | string | Color;
+  /** RGB mean-free-path scatter radius `[R, G, B]` (default `[1.0, 0.35, 0.18]`). */
+  subsurfaceRadius?: Vec3Tuple;
 }
 
 export class MeshPhysicalMaterial extends MeshStandardMaterial {
@@ -1451,6 +1470,9 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
   attenuationDistance: number;
   readonly attenuationColor: Color;
   dispersion: number;
+  subsurface: number;
+  readonly subsurfaceColor: Color;
+  subsurfaceRadius: Vec3Tuple;
 
   constructor(params: MeshPhysicalMaterialParameters = {}) {
     super(params);
@@ -1474,6 +1496,17 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
     this.attenuationDistance = params.attenuationDistance ?? Infinity;
     this.attenuationColor = new Color(params.attenuationColor ?? 0xffffff);
     this.dispersion = Number.isFinite(params.dispersion) ? Math.max(0, Math.min(20, params.dispersion!)) : 0.0;
+    this.subsurface = Number.isFinite(params.subsurface) ? Math.max(0, Math.min(1, params.subsurface!)) : 0.0;
+    this.subsurfaceColor = params.subsurfaceColor !== undefined
+      ? new Color(params.subsurfaceColor)
+      : new Color().setRGB(1.0, 0.88, 0.78);
+    this.subsurfaceRadius = params.subsurfaceRadius
+      ? [
+          Math.max(0, params.subsurfaceRadius[0]),
+          Math.max(0, params.subsurfaceRadius[1]),
+          Math.max(0, params.subsurfaceRadius[2]),
+        ]
+      : [1.0, 0.35, 0.18];
   }
 
   protected override _resolveAlphaMode(): number {
@@ -1516,6 +1549,13 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
       attenuationDistance: this.attenuationDistance,
       attenuationColor: ac,
       dispersion: this.dispersion,
+      subsurface: this.subsurface,
+      subsurfaceColor: this.subsurfaceColor.toLinearTuple(),
+      subsurfaceRadius: [
+        this.subsurfaceRadius[0],
+        this.subsurfaceRadius[1],
+        this.subsurfaceRadius[2],
+      ] as Vec3Tuple,
     };
   }
   override copy(source: MeshStandardMaterial): this {
@@ -1542,6 +1582,13 @@ export class MeshPhysicalMaterial extends MeshStandardMaterial {
       this.attenuationDistance = source.attenuationDistance;
       this.attenuationColor.copy(source.attenuationColor);
       this.dispersion = source.dispersion;
+      this.subsurface = source.subsurface;
+      this.subsurfaceColor.copy(source.subsurfaceColor);
+      this.subsurfaceRadius = [
+        source.subsurfaceRadius[0],
+        source.subsurfaceRadius[1],
+        source.subsurfaceRadius[2],
+      ];
     }
     return this;
   }

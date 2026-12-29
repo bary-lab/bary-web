@@ -131,6 +131,10 @@ export interface GLBInstance {
   getNodesByName(name: string): EntityHandle[];
   /** Overrides the material of every mesh primitive owned by the named glTF node; returns updated mesh count. */
   setNodeMaterial(name: string, materialId: number): number;
+  /** Restores original glTF PBR materials on every mesh primitive owned by the named node (and optional descendants). */
+  restoreNodeMaterial(name: string, recursive?: boolean): number;
+  /** Shows or hides every mesh primitive owned by the named glTF node (and optional descendants); returns updated mesh count. */
+  setNodeVisible(name: string, visible: boolean, recursive?: boolean): number;
   /** Computes the tight live world-space AABB across all alive mesh primitives in this instance (Arvo transform). */
   computeWorldBounds(): WorldBounds | null;
   /** Shows or hides all mesh entities in this GLB hierarchy. */
@@ -171,6 +175,18 @@ export interface ConvertedSpecGlossPBR {
   metallic: number;
   roughness: number;
   diffuseImageIndex: number;
+}
+
+/**
+ * Extra glTF 2.0 material metadata parsed directly from the binary `.glb` JSON chunk
+ * with zero WASM overhead: `normalTexture.scale` (glTF 2.0 §3.7.2.1) and optional
+ * Principled subsurface scattering parameters (`KHR_materials_subsurface` or `extras.bary` / `extras`).
+ */
+export interface GLBMaterialExtras {
+  normalScale?: number;
+  subsurface?: number;
+  subsurfaceColor?: [number, number, number];
+  subsurfaceRadius?: [number, number, number];
 }
 
 /**
@@ -277,6 +293,75 @@ export function extractGlbSpecGlossMaterials(bytes: Uint8Array): Map<number, Con
       }
     }
     out.set(i, { ...conv, diffuseImageIndex });
+  }
+  return out;
+}
+
+/**
+ * Zero-WASM extractor for glTF 2.0 `normalTexture.scale` and subsurface scattering material metadata
+ * (`KHR_materials_subsurface`, `extras.bary`, or top-level `extras` keys from `bary`/Blender exports).
+ */
+export function extractGlbMaterialExtras(bytes: Uint8Array): Map<number, GLBMaterialExtras> {
+  const out = new Map<number, GLBMaterialExtras>();
+  const parsed = parseGlbJsonChunk(bytes);
+  if (!parsed || !Array.isArray(parsed.materials)) return out;
+
+  const parseVec3 = (raw: unknown, clamp01: boolean): [number, number, number] | undefined => {
+    if (!Array.isArray(raw) || raw.length < 3) return undefined;
+    const a = raw[0], b = raw[1], c = raw[2];
+    if (
+      typeof a !== 'number' || !Number.isFinite(a) ||
+      typeof b !== 'number' || !Number.isFinite(b) ||
+      typeof c !== 'number' || !Number.isFinite(c)
+    ) {
+      return undefined;
+    }
+    return clamp01
+      ? [Math.max(0, Math.min(1, a)), Math.max(0, Math.min(1, b)), Math.max(0, Math.min(1, c))]
+      : [Math.max(0, a), Math.max(0, b), Math.max(0, c)];
+  };
+
+  for (let i = 0; i < parsed.materials.length; i++) {
+    const mat = parsed.materials[i] as {
+      normalTexture?: { scale?: unknown };
+      extensions?: Record<string, unknown>;
+      extras?: Record<string, unknown>;
+    } | undefined;
+    if (!mat || typeof mat !== 'object') continue;
+
+    const entry: GLBMaterialExtras = {};
+    let hasAny = false;
+
+    const ns = mat.normalTexture?.scale;
+    if (typeof ns === 'number' && Number.isFinite(ns) && ns >= 0) {
+      entry.normalScale = Math.min(10, ns);
+      hasAny = true;
+    }
+
+    const khrSss = mat.extensions?.KHR_materials_subsurface as Record<string, unknown> | undefined;
+    const baryExt = (mat.extras?.bary && typeof mat.extras.bary === 'object'
+      ? (mat.extras.bary as Record<string, unknown>)
+      : undefined);
+    const sssSrc = khrSss ?? baryExt ?? mat.extras;
+    if (sssSrc && typeof sssSrc === 'object') {
+      const s = sssSrc.subsurface ?? sssSrc.subsurfaceFactor;
+      if (typeof s === 'number' && Number.isFinite(s) && s > 0) {
+        entry.subsurface = Math.max(0, Math.min(1, s));
+        hasAny = true;
+      }
+      const sc = parseVec3(sssSrc.subsurfaceColor ?? sssSrc.subsurface_color, true);
+      if (sc) {
+        entry.subsurfaceColor = sc;
+        hasAny = true;
+      }
+      const sr = parseVec3(sssSrc.subsurfaceRadius ?? sssSrc.subsurface_radius, false);
+      if (sr) {
+        entry.subsurfaceRadius = sr;
+        hasAny = true;
+      }
+    }
+
+    if (hasAny) out.set(i, entry);
   }
   return out;
 }
@@ -624,6 +709,22 @@ export class GLBAsset {
       return ci;
     };
 
+    const expandNodeSubtree = (rootIndices: number[], recursive: boolean): Set<number> => {
+      const set = new Set<number>(rootIndices);
+      if (!recursive || set.size === 0) return set;
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (let i = 0; i < parsed.nodes.length; i++) {
+          if (!set.has(i) && set.has(parsed.nodes[i].parent)) {
+            set.add(i);
+            changed = true;
+          }
+        }
+      }
+      return set;
+    };
+
     const instance: GLBInstance = {
       root,
       entities,
@@ -649,6 +750,34 @@ export class GLBAsset {
           const b = meshBindings[i];
           if (matchSet.has(b.nodeIndex) && b.handle.alive) {
             b.handle.setMaterial(materialId);
+            updated++;
+          }
+        }
+        return updated;
+      },
+      restoreNodeMaterial(name: string, recursive = false): number {
+        const matches = findMatchingNodeIndices(name);
+        if (matches.length === 0) return 0;
+        const matchSet = expandNodeSubtree(matches, recursive);
+        let updated = 0;
+        for (let i = 0; i < meshBindings.length; i++) {
+          const b = meshBindings[i];
+          if (matchSet.has(b.nodeIndex) && b.handle.alive) {
+            b.handle.setMaterial(b.originalMaterialId);
+            updated++;
+          }
+        }
+        return updated;
+      },
+      setNodeVisible(name: string, visible: boolean, recursive = true): number {
+        const matches = findMatchingNodeIndices(name);
+        if (matches.length === 0) return 0;
+        const matchSet = expandNodeSubtree(matches, recursive);
+        let updated = 0;
+        for (let i = 0; i < meshBindings.length; i++) {
+          const b = meshBindings[i];
+          if (matchSet.has(b.nodeIndex) && b.handle.alive) {
+            b.handle.setVisible(visible);
             updated++;
           }
         }
@@ -844,6 +973,7 @@ export async function loadGLBAssetIntoScene(
   const parsed = scene.world.parseGLB(bytes, true);
   const nodeNames = extractGlbNodeNames(bytes);
   const specGlossOverrides = extractGlbSpecGlossMaterials(bytes);
+  const materialExtras = extractGlbMaterialExtras(bytes);
   for (const [matIdx, sg] of specGlossOverrides) {
     const m = parsed.materials[matIdx];
     if (!m) continue;
@@ -888,7 +1018,9 @@ export async function loadGLBAssetIntoScene(
   const materialIds: number[] = [];
   const texGroupCache = new Map<string, number>();
 
-  for (const m of parsed.materials) {
+  for (let matIdx = 0; matIdx < parsed.materials.length; matIdx++) {
+    const m = parsed.materials[matIdx];
+    const extra = materialExtras.get(matIdx);
     let texFlags = 0;
     const baseTex = m.baseColorImage >= 0 ? gpuTextureMap.get(`${m.baseColorImage}:1`) : undefined;
     const normTex = m.normalImage >= 0 ? gpuTextureMap.get(`${m.normalImage}:0`) : undefined;
@@ -949,6 +1081,10 @@ export async function loadGLBAssetIntoScene(
       alphaCutoff: m.alphaCutoff,
       doubleSided: m.doubleSided,
       occlusionTexCoord: m.occlusionTexCoord,
+      normalScale: extra?.normalScale,
+      subsurface: extra?.subsurface,
+      subsurfaceColor: extra?.subsurfaceColor,
+      subsurfaceRadius: extra?.subsurfaceRadius,
       texFlags,
       textureGroupId,
     });
@@ -1023,6 +1159,8 @@ export async function loadGLBIntoScene(
     getNodeByName: inst.getNodeByName,
     getNodesByName: inst.getNodesByName,
     setNodeMaterial: inst.setNodeMaterial,
+    restoreNodeMaterial: inst.restoreNodeMaterial,
+    setNodeVisible: inst.setNodeVisible,
     computeWorldBounds: inst.computeWorldBounds,
     setVisible: inst.setVisible,
     setCastShadow: inst.setCastShadow,

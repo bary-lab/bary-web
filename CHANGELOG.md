@@ -2,6 +2,17 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.73] - 2026-12-29
+
+### Fixed & Added — glTF 2.0 `normalTexture.scale` & Subsurface `.glb` Import, Hierarchical `GLBInstance.setNodeVisible` & `bary/three` SSS/NormalScale Parity (`0 B` WASM Growth)
+- **glTF 2.0 `.glb` Material & Hierarchy Fidelity (`packages/engine/src/scene/gltf.ts`, `glb-ergonomics.test.ts`)**:
+  - Fixed a real glTF 2.0 fidelity bug where `materials[i].normalTexture.scale` was dropped during `loadGLBAssetIntoScene()` instead of forwarding `normalScale` to `MaterialTable`.
+  - Added zero-WASM `extractGlbMaterialExtras()` parsing `normalTexture.scale`, `KHR_materials_subsurface`, and `extras.bary` / `extras` subsurface properties (`subsurface`, `subsurfaceColor`, `subsurfaceRadius`) directly from `.glb` JSON chunks into WebGPU PBR materials.
+  - Added `GLBInstance.setNodeVisible(name, visible, recursive?)` and `GLBInstance.restoreNodeMaterial(name, recursive?)` so hiding or restoring multi-primitive nodes and parent groups reliably updates all owned and descendant mesh primitives.
+- **`bary/three` Parity & Version Constant Sync (`packages/engine/src/{compat/three.ts,index.ts,mcp/server.ts}`, `compat-three.test.ts`)**:
+  - Added `normalScale` (`Vector2`, Three.js-compatible) on `MeshStandardMaterial` and `subsurface`, `subsurfaceColor`, and `subsurfaceRadius` on `MeshPhysicalMaterial` (with `toBaryDescriptor()`, `copy()`, and `clone()`).
+  - Synced stale `BARY_VERSION` (`2.4.68 -> 2.4.73`) and `BARY_MCP_SERVER_VERSION` (`2.4.73`) (**0 B WASM growth**).
+
 ## [2.4.72] - 2026-12-29
 
 ### Added — Real-Time WebGPU Subsurface Scattering (`subsurface`, `subsurfaceColor`, `subsurfaceRadius`) & `BarySceneIR v1` Parity (`0 B` WASM Growth)

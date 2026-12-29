@@ -996,5 +996,29 @@ describe('bary/three — v2.4.0 Drop-In Three.js Compatibility Layer', () => {
     expect(basicClone).toBeInstanceOf(THREE.MeshBasicMaterial);
     expect(basicClone.toBaryDescriptor().unlit).toBe(true);
     expect(basicClone.opacity).toBeCloseTo(0.4, 5);
+
+    // normalScale & real-time Subsurface Scattering (subsurface, subsurfaceColor, subsurfaceRadius) parity
+    const jade = new THREE.MeshPhysicalMaterial({
+      color: 0x33aa66,
+      roughness: 0.25,
+      normalScale: new THREE.Vector2(1.5, 2.5),
+      subsurface: 0.8,
+      subsurfaceColor: 0x44ee88,
+      subsurfaceRadius: [0.35, 1.0, 0.4],
+    });
+    const jadeDesc = jade.toBaryDescriptor();
+    expect(jadeDesc.normalScale).toBeCloseTo(2.0, 5);
+    expect(jadeDesc.subsurface).toBeCloseTo(0.8, 5);
+    expect(jadeDesc.subsurfaceColor[1]).toBeGreaterThan(jadeDesc.subsurfaceColor[0]);
+    expect(jadeDesc.subsurfaceRadius).toEqual([0.35, 1.0, 0.4]);
+
+    const jadeClone = jade.clone();
+    expect(jadeClone.normalScale.x).toBeCloseTo(1.5, 5);
+    expect(jadeClone.normalScale.y).toBeCloseTo(2.5, 5);
+    expect(jadeClone.subsurface).toBeCloseTo(0.8, 5);
+    jadeClone.normalScale.set(0.2, 0.2);
+    jadeClone.subsurfaceRadius[0] = 9.0;
+    expect(jade.normalScale.x).toBeCloseTo(1.5, 5);
+    expect(jade.subsurfaceRadius[0]).toBeCloseTo(0.35, 5);
   });
 });
