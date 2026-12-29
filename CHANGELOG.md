@@ -2,6 +2,18 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.85] - 2026-12-29
+
+### Added — Official 85th-Patch Release: Standalone HTML 2-Finger Touch Pinch/Pan & Synchronous PNG Snapshot (`v2.4.81 → v2.4.85` Milestone, `0 B` WASM Growth)
+- **Mobile Multi-Touch & Instant PNG Capture (`packages/engine/src/export/htmlExporter.ts`, `ortho-camera.test.ts`)**:
+  - Upgraded the zero-CDN `<40 KB` standalone HTML viewer from single-pointer drag to full multi-pointer tracking (`Map`), enabling smooth 2-finger pinch-zoom (both perspective distance and orthographic half-height) and 2-finger camera-basis pan on iOS/Android/touch devices plus clean `pointercancel` cleanup.
+  - Added synchronous post-render PNG screenshot capture (`PNG` toolbar button & hotkey `S`) triggered right after `dev.queue.submit()` (WebGPU) and `ctx.fill()` (Canvas3D fallback) so WebGPU canvases never export blank frames — achieving 1:1 parity with native `bary v2.5.85` (`0` CDN, **0 B WASM growth**).
+- **Cumulative `v2.4.81 → v2.4.85` Official 85th-Patch Release Highlights**:
+  - **`BarySceneIR` Inline Normal/Tangent Synthesis & `BufferGeometry` Bounds Fix (`v2.4.81`)**: Area-weighted normal synthesis for `meshInline` omitting `normals`, unit orthonormal tangents (`dot(N,T)=0`), OOB index filtering, and `applyMatrix4()` `boundingSphere` invalidation.
+  - **`bary/three` Math & Coordinate Parity (`v2.4.82`)**: `MathUtils`, `Spherical`, `Cylindrical`, `Vector3.setFromSpherical*`/`setFromCylindrical*`, and unlit `MeshBasicMaterial.map`.
+  - **`Color(r,g,b)`/CSS/HSL, Full `Vector2` Algebra & `TextureLoader` (`v2.4.83`)**: Fixed 3-arg `Color(r,g,b)`, added `#rgb`/`rgb()`/named CSS colors, HSL ops, full `Vector2` methods, and `TextureLoader`.
+  - **`EventDispatcher`, `Box2`, `Line3`, `Triangle` & `Ray.intersectTriangle()` (`v2.4.84`)**: Wired `EventDispatcher` (`'change'`) on `THREE.OrbitControls`, added `Box2`, `Line3`, `Triangle`, Möller–Trumbore `Ray.intersectTriangle()`, and fixed `BufferGeometry.setAttribute('position')` `boundingSphere` invalidation.
+
 ## [2.4.84] - 2026-12-29
 
 ### Fixed & Added — `bary/three` `EventDispatcher` (`OrbitControls` `'change'`), `Box2`, `Line3`, `Triangle` & Möller–Trumbore `Ray.intersectTriangle()` (`0 B` WASM Growth)

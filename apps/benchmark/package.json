@@ -1,6 +1,6 @@
 {
   "name": "@bary/benchmark",
-  "version": "2.4.80",
+  "version": "2.4.85",
   "private": true,
   "type": "module",
   "scripts": {
