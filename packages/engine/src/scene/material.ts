@@ -1,7 +1,7 @@
-import type { ColorRGB, ColorRGBA } from '../math/types.js';
+import type { ColorRGB, ColorRGBA, Vec3Tuple } from '../math/types.js';
 import { ALPHA_BLEND, ALPHA_MASK, ALPHA_OPAQUE } from '../wasm/kernel.js';
 
-export const MATERIAL_FLOATS = 40; // 160 bytes = 10 x vec4f (16-byte WGSL aligned)
+export const MATERIAL_FLOATS = 44; // 176 bytes = 11 x vec4f (16-byte WGSL aligned)
 export const MATERIAL_STRIDE_BYTES = MATERIAL_FLOATS * 4;
 export const MAX_MATERIALS = 4096;
 
@@ -79,6 +79,12 @@ export interface PBRMaterialDescriptor {
   attenuationColor?: ColorRGB;
   /** `KHR_materials_dispersion` chromatic glass dispersion (`20 / Abbe`, default `0`). */
   dispersion?: number;
+  /** Real-time wrap-diffuse & backlit subsurface scattering weight (`0..1`, default `0`). */
+  subsurface?: number;
+  /** Linear subsurface scatter tint color (default `[1, 0.88, 0.78]`). */
+  subsurfaceColor?: ColorRGB;
+  /** RGB mean-free-path scatter radius ratio (default `[1.0, 0.35, 0.18]`). */
+  subsurfaceRadius?: Vec3Tuple;
   normalScale?: number;
   aoStrength?: number;
   /** `'opaque' | 'mask' | 'blend'` or numeric `0 = OPAQUE, 1 = MASK, 2 = BLEND`. */
@@ -146,6 +152,8 @@ export class MaterialTable {
   private readonly thicknesses = new Float32Array(MAX_MATERIALS);
   private readonly attenuationDistances = new Float32Array(MAX_MATERIALS);
   private readonly anisotropyRotations = new Float32Array(MAX_MATERIALS);
+  private readonly subsurfaceColors = new Float32Array(MAX_MATERIALS * 3);
+  private readonly subsurfaceRadii = new Float32Array(MAX_MATERIALS * 3);
   private count = 0;
   dirty = true;
 
@@ -284,6 +292,29 @@ export class MaterialTable {
       this.buffer[o + 37] = Math.min(1.0, Math.max(0.0, desc.attenuationColor[1]));
       this.buffer[o + 38] = Math.min(1.0, Math.max(0.0, desc.attenuationColor[2]));
     }
+    if (desc.subsurface !== undefined || desc.subsurfaceColor || desc.subsurfaceRadius) {
+      const s3 = id * 3;
+      if (desc.subsurfaceColor) {
+        this.subsurfaceColors[s3] = Math.min(1.0, Math.max(0.0, desc.subsurfaceColor[0]));
+        this.subsurfaceColors[s3 + 1] = Math.min(1.0, Math.max(0.0, desc.subsurfaceColor[1]));
+        this.subsurfaceColors[s3 + 2] = Math.min(1.0, Math.max(0.0, desc.subsurfaceColor[2]));
+      }
+      if (desc.subsurfaceRadius) {
+        this.subsurfaceRadii[s3] = Math.max(0.0, desc.subsurfaceRadius[0]);
+        this.subsurfaceRadii[s3 + 1] = Math.max(0.0, desc.subsurfaceRadius[1]);
+        this.subsurfaceRadii[s3 + 2] = Math.max(0.0, desc.subsurfaceRadius[2]);
+      }
+      if (desc.subsurface !== undefined) {
+        this.buffer[o + 43] = Number.isFinite(desc.subsurface) ? Math.min(1.0, Math.max(0.0, desc.subsurface)) : 0.0;
+      }
+      const r0 = this.subsurfaceRadii[s3];
+      const r1 = this.subsurfaceRadii[s3 + 1];
+      const r2 = this.subsurfaceRadii[s3 + 2];
+      const maxR = Math.max(r0, r1, r2, 1e-4);
+      this.buffer[o + 40] = this.subsurfaceColors[s3] * (r0 / maxR);
+      this.buffer[o + 41] = this.subsurfaceColors[s3 + 1] * (r1 / maxR);
+      this.buffer[o + 42] = this.subsurfaceColors[s3 + 2] * (r2 / maxR);
+    }
     if (desc.thicknessFactor !== undefined || desc.attenuationDistance !== undefined) {
       if (desc.thicknessFactor !== undefined) {
         this.thicknesses[id] = Number.isFinite(desc.thicknessFactor) ? Math.max(0.0, desc.thicknessFactor) : 0.0;
@@ -404,6 +435,22 @@ export class MaterialTable {
     return [this.buffer[o], this.buffer[o + 1], this.buffer[o + 2]];
   }
 
+  subsurfaceOf(id: number): number {
+    return id >= 0 && id < this.count ? this.buffer[id * MATERIAL_FLOATS + 43] : 0.0;
+  }
+
+  subsurfaceColorOf(id: number): ColorRGB {
+    if (id < 0 || id >= this.count) return [1, 0.88, 0.78];
+    const s3 = id * 3;
+    return [this.subsurfaceColors[s3], this.subsurfaceColors[s3 + 1], this.subsurfaceColors[s3 + 2]];
+  }
+
+  subsurfaceRadiusOf(id: number): Vec3Tuple {
+    if (id < 0 || id >= this.count) return [1.0, 0.35, 0.18];
+    const s3 = id * 3;
+    return [this.subsurfaceRadii[s3], this.subsurfaceRadii[s3 + 1], this.subsurfaceRadii[s3 + 2]];
+  }
+
   private write(id: number, desc: PBRMaterialDescriptor): void {
     const o = id * MATERIAL_FLOATS;
     const bc = desc.baseColor ?? [1, 1, 1, 1];
@@ -511,6 +558,25 @@ export class MaterialTable {
     this.buffer[o + 39] = thickness > 0 && Number.isFinite(attDist) && attDist > 0 ? thickness / attDist : 0.0;
     this.thicknesses[id] = thickness;
     this.attenuationDistances[id] = attDist;
+
+    const sss =
+      desc.subsurface !== undefined && Number.isFinite(desc.subsurface)
+        ? Math.min(1.0, Math.max(0.0, desc.subsurface))
+        : 0.0;
+    const scSss = desc.subsurfaceColor ?? [1.0, 0.88, 0.78];
+    const srSss = desc.subsurfaceRadius ?? [1.0, 0.35, 0.18];
+    const s3 = id * 3;
+    this.subsurfaceColors[s3] = Math.min(1.0, Math.max(0.0, scSss[0]));
+    this.subsurfaceColors[s3 + 1] = Math.min(1.0, Math.max(0.0, scSss[1]));
+    this.subsurfaceColors[s3 + 2] = Math.min(1.0, Math.max(0.0, scSss[2]));
+    this.subsurfaceRadii[s3] = Math.max(0.0, srSss[0]);
+    this.subsurfaceRadii[s3 + 1] = Math.max(0.0, srSss[1]);
+    this.subsurfaceRadii[s3 + 2] = Math.max(0.0, srSss[2]);
+    const maxR = Math.max(this.subsurfaceRadii[s3], this.subsurfaceRadii[s3 + 1], this.subsurfaceRadii[s3 + 2], 1e-4);
+    this.buffer[o + 40] = this.subsurfaceColors[s3] * (this.subsurfaceRadii[s3] / maxR);
+    this.buffer[o + 41] = this.subsurfaceColors[s3 + 1] * (this.subsurfaceRadii[s3 + 1] / maxR);
+    this.buffer[o + 42] = this.subsurfaceColors[s3 + 2] * (this.subsurfaceRadii[s3 + 2] / maxR);
+    this.buffer[o + 43] = sss;
 
     this.textureGroups[id] = (desc.textureGroupId ?? 0) >>> 0;
     this.alphaModes[id] = alphaMode;

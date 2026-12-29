@@ -2,6 +2,14 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.72] - 2026-12-29
+
+### Added — Real-Time WebGPU Subsurface Scattering (`subsurface`, `subsurfaceColor`, `subsurfaceRadius`) & `BarySceneIR v1` Parity (`0 B` WASM Growth)
+- **Principled Subsurface Scattering Across HDR & Direct-SDR WebGPU Shaders (`packages/engine/src/{scene/material.ts,renderer/shaders.ts,ir/schema.ts,ir/bridge.ts}`, `khr-materials.test.ts`)**:
+  - Extended `MaterialTable` (`MATERIAL_FLOATS = 44`, `176 B` 16-byte WGSL-aligned `MaterialGPU`) with MFP-weighted `sssParams` (`subsurface`, `subsurfaceColor`, `subsurfaceRadius`) and live `update()` / getter APIs.
+  - Added energy-conserving wrap-diffuse + view-dependent backlit translucency (`evaluateSubsurface`) across directional, point, and spot lights plus back-hemisphere IBL scatter in both HDR PMREM and Direct-SDR pipelines, matching native `bary v2.5.71` 1:1.
+  - Wired `subsurface`, `subsurfaceColor`, and `subsurfaceRadius` validation and lossless round-trip into `BarySceneIR v1` (**0 B WASM growth**).
+
 ## [2.4.71] - 2026-12-29
 
 ### Fixed & Added — MCP `bary_inspect_scene` Tool, `resources/list` + `resources/read` & Multi-Header `Content-Length` Framing Fix (`0 B` WASM Growth)

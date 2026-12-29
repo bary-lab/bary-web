@@ -305,6 +305,9 @@ function materialToDescriptor(mat: IRMaterial): PBRMaterialDescriptor {
     attenuationDistance: mat.attenuationDistance,
     attenuationColor: mat.attenuationColor ? ([...mat.attenuationColor] as ColorRGB) : undefined,
     dispersion: mat.dispersion,
+    subsurface: mat.subsurface,
+    subsurfaceColor: mat.subsurfaceColor ? ([...mat.subsurfaceColor] as ColorRGB) : undefined,
+    subsurfaceRadius: mat.subsurfaceRadius ? ([...mat.subsurfaceRadius] as Vec3Tuple) : undefined,
     normalScale: mat.normalScale,
     alphaMode: alphaModeToNumber(mat.alphaMode),
     alphaCutoff: mat.alphaCutoff ?? 0.5,
@@ -957,6 +960,9 @@ export function exportSceneIR(
       const attCol = scene.materials.attenuationColorOf(numericId);
       const hasAttCol = attCol[0] < 0.999 || attCol[1] < 0.999 || attCol[2] < 0.999;
       const disp = roundClean(scene.materials.dispersionOf(numericId));
+      const sss = roundClean(scene.materials.subsurfaceOf(numericId));
+      const sssCol = scene.materials.subsurfaceColorOf(numericId);
+      const sssRad = scene.materials.subsurfaceRadiusOf(numericId);
       const nScale = roundClean(matData[o + 7]);
       return {
         ...orig,
@@ -1003,6 +1009,13 @@ export function exportSceneIR(
         ...(Number.isFinite(attDist) && attDist > 0 ? { attenuationDistance: roundClean(attDist) } : {}),
         ...(hasAttCol ? { attenuationColor: [roundClean(attCol[0]), roundClean(attCol[1]), roundClean(attCol[2])] as ColorRGB } : {}),
         ...(disp > 0 ? { dispersion: disp } : {}),
+        ...(sss > 0
+          ? {
+              subsurface: sss,
+              subsurfaceColor: [roundClean(sssCol[0]), roundClean(sssCol[1]), roundClean(sssCol[2])] as ColorRGB,
+              subsurfaceRadius: [roundClean(sssRad[0]), roundClean(sssRad[1]), roundClean(sssRad[2])] as Vec3Tuple,
+            }
+          : {}),
         ...(Math.abs(nScale - 1.0) > 1e-4 ? { normalScale: nScale } : {}),
         alphaCutoff: roundClean(matData[o + 12]),
         alphaMode: numberToAlphaMode(scene.materials.alphaModeOf(numericId)),
@@ -1026,6 +1039,9 @@ export function exportSceneIR(
       const attCol = scene.materials.attenuationColorOf(i);
       const hasAttCol = attCol[0] < 0.999 || attCol[1] < 0.999 || attCol[2] < 0.999;
       const disp = roundClean(scene.materials.dispersionOf(i));
+      const sss = roundClean(scene.materials.subsurfaceOf(i));
+      const sssCol = scene.materials.subsurfaceColorOf(i);
+      const sssRad = scene.materials.subsurfaceRadiusOf(i);
       const nScale = roundClean(matData[o + 7]);
       materials.push({
         id: `mat_${i}`,
@@ -1069,6 +1085,13 @@ export function exportSceneIR(
         ...(Number.isFinite(attDist) && attDist > 0 ? { attenuationDistance: roundClean(attDist) } : {}),
         ...(hasAttCol ? { attenuationColor: [roundClean(attCol[0]), roundClean(attCol[1]), roundClean(attCol[2])] as ColorRGB } : {}),
         ...(disp > 0 ? { dispersion: disp } : {}),
+        ...(sss > 0
+          ? {
+              subsurface: sss,
+              subsurfaceColor: [roundClean(sssCol[0]), roundClean(sssCol[1]), roundClean(sssCol[2])] as ColorRGB,
+              subsurfaceRadius: [roundClean(sssRad[0]), roundClean(sssRad[1]), roundClean(sssRad[2])] as Vec3Tuple,
+            }
+          : {}),
         ...(Math.abs(nScale - 1.0) > 1e-4 ? { normalScale: nScale } : {}),
         alphaMode: numberToAlphaMode(scene.materials.alphaModeOf(i)),
         alphaCutoff: roundClean(matData[o + 12]),

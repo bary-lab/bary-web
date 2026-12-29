@@ -141,7 +141,7 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
     });
 
     const data = table.dataView();
-    expect(MATERIAL_FLOATS).toBe(40);
+    expect(MATERIAL_FLOATS).toBe(44);
     expect(data[id * MATERIAL_FLOATS + 14]).toBe(1.0); // doubleSided preserved at offset 14
     expect(data[id * MATERIAL_FLOATS + 16]).toBeCloseTo(2.1, 5);
     expect(data[id * MATERIAL_FLOATS + 17]).toBeCloseTo(9.5, 5);
@@ -312,6 +312,8 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
       expect(src).toContain('iridescenceParams: vec4<f32>');
       expect(src).toContain('anisotropyParams: vec4<f32>');
       expect(src).toContain('volumeParams: vec4<f32>');
+      expect(src).toContain('sssParams: vec4<f32>');
+      expect(src).toContain('fn evaluateSubsurface(');
       expect(src).toContain('fn distributionGGXAniso(');
       expect(src).toContain('fn visibilityGGXAniso(');
       expect(src).toContain('fn anisoBentReflect(');
@@ -330,5 +332,33 @@ describe('glTF 2.0 KHR_materials_emissive_strength, KHR_materials_ior & KHR_mate
       expect(src).toContain('mat.extParams.y');
       expect(src).toContain('isUnlit');
     }
+  });
+
+  it('packs subsurface scattering (weight, color, mfp radius) into MaterialTable and round-trips through BarySceneIR v1 (v2.4.72)', async () => {
+    const mats = new MaterialTable();
+    const waxId = mats.register({
+      baseColor: [0.9, 0.85, 0.8, 1],
+      roughness: 0.35,
+      subsurface: 0.85,
+      subsurfaceColor: [1.0, 0.3, 0.15],
+      subsurfaceRadius: [1.0, 0.4, 0.2],
+    });
+    expect(mats.subsurfaceOf(waxId)).toBeCloseTo(0.85, 5);
+    expect(mats.subsurfaceColorOf(waxId)[1]).toBeCloseTo(0.3, 5);
+    expect(mats.subsurfaceRadiusOf(waxId)[2]).toBeCloseTo(0.2, 5);
+    const data = mats.dataView();
+    const o = waxId * MATERIAL_FLOATS;
+    // Normalized MFP-weighted RGB in offsets 40..42, weight in offset 43
+    expect(data[o + 40]).toBeCloseTo(1.0, 5);
+    expect(data[o + 41]).toBeCloseTo(0.3 * 0.4, 5);
+    expect(data[o + 42]).toBeCloseTo(0.15 * 0.2, 5);
+    expect(data[o + 43]).toBeCloseTo(0.85, 5);
+
+    // Live update mutation updates normalized MFP channels cleanly
+    mats.update(waxId, { subsurface: 0.5, subsurfaceRadius: [0.5, 1.0, 0.25] });
+    expect(mats.subsurfaceOf(waxId)).toBeCloseTo(0.5, 5);
+    expect(data[o + 40]).toBeCloseTo(1.0 * 0.5, 5);
+    expect(data[o + 41]).toBeCloseTo(0.3 * 1.0, 5);
+    expect(data[o + 43]).toBeCloseTo(0.5, 5);
   });
 });

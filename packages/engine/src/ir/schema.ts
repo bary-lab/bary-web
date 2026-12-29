@@ -158,6 +158,9 @@ export interface IRMaterial {
   attenuationDistance?: number;
   attenuationColor?: ColorRGB;
   dispersion?: number;
+  subsurface?: number;
+  subsurfaceColor?: ColorRGB;
+  subsurfaceRadius?: Vec3Tuple;
   normalScale?: number;
   alphaMode?: IRAlphaMode;
   alphaCutoff?: number;
@@ -900,6 +903,17 @@ export function validateSceneIR(input: unknown): IRParseResult {
       if (mat.attenuationColor !== undefined) checkTuple(mat.attenuationColor, 3, `${base}.attenuationColor`, errors);
       if (mat.dispersion !== undefined && (!isFiniteNumber(mat.dispersion) || mat.dispersion < 0 || mat.dispersion > 20)) {
         errors.push({ path: `${base}.dispersion`, code: 'INVALID_DISPERSION', message: 'Material dispersion must be in [0, 20].', severity: 'error' });
+      }
+      if (mat.subsurface !== undefined && (!isFiniteNumber(mat.subsurface) || mat.subsurface < 0 || mat.subsurface > 1)) {
+        errors.push({ path: `${base}.subsurface`, code: 'INVALID_SUBSURFACE', message: 'Material subsurface must be in [0, 1].', severity: 'error' });
+      }
+      if (mat.subsurfaceColor !== undefined) checkTuple(mat.subsurfaceColor, 3, `${base}.subsurfaceColor`, errors);
+      if (mat.subsurfaceRadius !== undefined) {
+        if (checkTuple(mat.subsurfaceRadius, 3, `${base}.subsurfaceRadius`, errors)) {
+          if (mat.subsurfaceRadius[0] < 0 || mat.subsurfaceRadius[1] < 0 || mat.subsurfaceRadius[2] < 0) {
+            errors.push({ path: `${base}.subsurfaceRadius`, code: 'INVALID_SUBSURFACE_RADIUS', message: 'Material subsurfaceRadius components must be >= 0.', severity: 'error' });
+          }
+        }
       }
       if (mat.normalScale !== undefined && (!isFiniteNumber(mat.normalScale) || mat.normalScale < 0 || mat.normalScale > 10)) {
         errors.push({ path: `${base}.normalScale`, code: 'INVALID_NORMAL_SCALE', message: 'Material normalScale must be in [0, 10].', severity: 'error' });
