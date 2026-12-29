@@ -1062,4 +1062,43 @@ describe('bary/three — v2.4.0 Drop-In Three.js Compatibility Layer', () => {
       frustum.intersectsBox(new THREE.Box3(new THREE.Vector3(40, 40, 40), new THREE.Vector3(42, 42, 42))),
     ).toBe(false);
   });
+
+  it('supports CapsuleGeometry, CircleGeometry, RingGeometry, BufferGeometry.computeBoundingSphere & mergeGeometries (v2.4.77)', async () => {
+    const { Geometries, mergeGeometries } = await import('./geometry/primitives.js');
+
+    const cap = new THREE.CapsuleGeometry(0.5, 2.0, 8, 16);
+    const capBox = cap.computeBoundingBox();
+    // Capsule total height = length (2.0) + 2*radius (1.0) = 3.0 -> [-1.5, +1.5]
+    expect(capBox.min.y).toBeCloseTo(-1.5, 3);
+    expect(capBox.max.y).toBeCloseTo(1.5, 3);
+    expect(capBox.max.x).toBeCloseTo(0.5, 3);
+    const capSphere = cap.computeBoundingSphere();
+    expect(capSphere.radius).toBeCloseTo(1.5, 2);
+
+    const circle = new THREE.CircleGeometry(2.0, 24);
+    expect(circle.computeBoundingSphere().radius).toBeCloseTo(2.0, 3);
+
+    const ring = new THREE.RingGeometry(1.0, 3.0, 24);
+    expect(ring.computeBoundingBox().max.x).toBeCloseTo(3.0, 3);
+
+    // mergeGeometries combines colored and uncolored meshes cleanly into one GPU buffer
+    const g1 = Geometries.box(1, 1, 1);
+    const colors1 = new Float32Array(g1.vertexCount * 4);
+    for (let i = 0; i < g1.vertexCount; i++) {
+      colors1[i * 4] = 0.9;
+      colors1[i * 4 + 1] = 0.2;
+      colors1[i * 4 + 2] = 0.1;
+      colors1[i * 4 + 3] = 1.0;
+    }
+    g1.colors = colors1;
+    const g2 = Geometries.cone(0.5, 1.5, 12);
+    const merged = mergeGeometries([g1, g2]);
+    expect(merged.vertexCount).toBe(g1.vertexCount + g2.vertexCount);
+    expect(merged.indexCount).toBe(g1.indexCount + g2.indexCount);
+    expect(merged.colors).toBeDefined();
+    expect(merged.colors![0]).toBeCloseTo(0.9, 4);
+    // Uncolored second mesh is padded to opaque white [1,1,1,1]
+    expect(merged.colors![g1.vertexCount * 4]).toBeCloseTo(1.0, 4);
+    expect(merged.colors![g1.vertexCount * 4 + 1]).toBeCloseTo(1.0, 4);
+  });
 });

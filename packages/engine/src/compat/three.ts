@@ -1312,6 +1312,7 @@ export class BufferGeometry {
   attributes: Record<string, BufferAttribute> = {};
   index: BufferAttribute | null = null;
   boundingBox: Box3 | null = null;
+  boundingSphere: Sphere | null = null;
   private _disposed = false;
 
   constructor(geo?: GeometryData) {
@@ -1562,6 +1563,16 @@ export class BufferGeometry {
     return this.boundingBox;
   }
 
+  computeBoundingSphere(): Sphere {
+    const [cx, cy, cz, r] = computeBoundingSphereFromVertices(this._baryGeo.vertices);
+    if (!this.boundingSphere) {
+      this.boundingSphere = new Sphere();
+    }
+    this.boundingSphere.center.set(cx, cy, cz);
+    this.boundingSphere.radius = this._baryGeo.vertexCount > 0 ? r : -1;
+    return this.boundingSphere;
+  }
+
   /** Attaches linear per-vertex `COLOR_0` attributes (3-component RGB or 4-component RGBA per vertex). */
   setVertexColors(colors: Float32Array | ArrayLike<number>): this {
     const vCount = this._baryGeo.vertexCount;
@@ -1589,6 +1600,7 @@ export class BufferGeometry {
     if (this._disposed) return;
     this._disposed = true;
     this.boundingBox = null;
+    this.boundingSphere = null;
   }
 }
 
@@ -1631,6 +1643,24 @@ export class TorusGeometry extends BufferGeometry {
 export class IcosahedronGeometry extends BufferGeometry {
   constructor(radius = 1, detail = 0) {
     super(Geometries.icosahedron(radius, detail));
+  }
+}
+
+export class CapsuleGeometry extends BufferGeometry {
+  constructor(radius = 1, length = 1, capSegments = 8, radialSegments = 24) {
+    super(Geometries.capsule(radius, length, capSegments, radialSegments));
+  }
+}
+
+export class CircleGeometry extends BufferGeometry {
+  constructor(radius = 1, segments = 32) {
+    super(Geometries.circle(radius, segments));
+  }
+}
+
+export class RingGeometry extends BufferGeometry {
+  constructor(innerRadius = 0.5, outerRadius = 1, thetaSegments = 32) {
+    super(Geometries.ring(innerRadius, outerRadius, thetaSegments));
   }
 }
 

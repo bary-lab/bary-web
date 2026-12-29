@@ -2,6 +2,13 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.77] - 2026-12-29
+
+### Added — `Geometries.capsule`/`cone`/`circle`/`ring`, `mergeGeometries()` & `bary/three` `CapsuleGeometry`/`CircleGeometry`/`RingGeometry`/`computeBoundingSphere()` (`0 B` WASM Growth)
+- **Procedural Primitives & Static Batching (`packages/engine/src/{geometry/primitives.ts,compat/three.ts,index.ts}`, `compat-three.test.ts`)**:
+  - Added watertight `Geometries.capsule()`, `Geometries.cone()`, `Geometries.circle()`, `Geometries.ring()`, and `mergeGeometries()` (preserving & white-padding optional `COLOR_0` per-vertex colors across merged meshes for single-draw-call static batching).
+  - Added `CapsuleGeometry`, `CircleGeometry`, `RingGeometry`, and `BufferGeometry.boundingSphere` / `computeBoundingSphere()` in `bary/three` (**0 B WASM growth**).
+
 ## [2.4.76] - 2026-12-29
 
 ### Fixed & Added — `bary/three` `Sphere`, `Plane`, `Ray`, `Frustum` & Real `Raycaster.ray` + CI MCP Smoke Gate Fix (`0 B` WASM Growth)

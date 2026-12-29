@@ -359,4 +359,168 @@ export const Geometries = {
     }
     return finalizeGeometry(verts, indices);
   },
+
+  cone(radius = 0.5, height = 1, radialSegments = 24): GeometryData {
+    return this.cylinder(0, radius, height, radialSegments);
+  },
+
+  /** Watertight smooth capsule along +Y (`totalHeight = length + 2 * radius`) with UVs & MikkTSpace tangents. */
+  capsule(radius = 0.35, length = 0.8, capSegments = 8, radialSegments = 24): GeometryData {
+    const r = Math.max(1e-4, radius);
+    const halfLen = Math.max(0, length) * 0.5;
+    const cs = Math.max(2, Math.floor(capSegments));
+    const rs = Math.max(3, Math.floor(radialSegments));
+    const verts: number[] = [];
+    const indices: number[] = [];
+
+    // Profile rings from top pole (+Y) to bottom pole (-Y)
+    const rings: Array<{ y: number; rad: number; ny: number; nr: number; v: number }> = [];
+    const arcLen = Math.PI * r;
+    const totalLen = Math.max(arcLen + length, 1e-4);
+    for (let i = 0; i <= cs; i++) {
+      const a = (i / cs) * (Math.PI * 0.5);
+      rings.push({
+        y: halfLen + Math.cos(a) * r,
+        rad: Math.sin(a) * r,
+        ny: Math.cos(a),
+        nr: Math.sin(a),
+        v: ((i / cs) * (arcLen * 0.5)) / totalLen,
+      });
+    }
+    for (let i = 0; i <= cs; i++) {
+      const a = (i / cs) * (Math.PI * 0.5);
+      rings.push({
+        y: -halfLen - Math.sin(a) * r,
+        rad: Math.cos(a) * r,
+        ny: -Math.sin(a),
+        nr: Math.cos(a),
+        v: (arcLen * 0.5 + length + (i / cs) * (arcLen * 0.5)) / totalLen,
+      });
+    }
+
+    for (const ring of rings) {
+      for (let x = 0; x <= rs; x++) {
+        const u = x / rs;
+        const phi = u * Math.PI * 2;
+        const s = Math.sin(phi);
+        const c = Math.cos(phi);
+        pushVertex(
+          verts,
+          ring.rad * s, ring.y, ring.rad * c,
+          ring.nr * s, ring.ny, ring.nr * c,
+          u, ring.v,
+          c, 0, -s, 1,
+        );
+      }
+    }
+
+    const row = rs + 1;
+    for (let y = 0; y < rings.length - 1; y++) {
+      for (let x = 0; x < rs; x++) {
+        const a = y * row + x;
+        const b = a + row;
+        const c = b + 1;
+        const d = a + 1;
+        if (y > 0) indices.push(a, b, d);
+        if (y < rings.length - 2) indices.push(b, c, d);
+      }
+    }
+    return finalizeGeometry(verts, indices);
+  },
+
+  /** Flat circular disk in the XZ plane facing +Y. */
+  circle(radius = 0.5, segments = 32): GeometryData {
+    const r = Math.max(1e-4, radius);
+    const segs = Math.max(3, Math.floor(segments));
+    const verts: number[] = [];
+    const indices: number[] = [];
+    pushVertex(verts, 0, 0, 0, 0, 1, 0, 0.5, 0.5, 1, 0, 0, 1);
+    for (let i = 0; i <= segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      const s = Math.sin(a);
+      const c = Math.cos(a);
+      pushVertex(verts, r * s, 0, r * c, 0, 1, 0, s * 0.5 + 0.5, c * 0.5 + 0.5, 1, 0, 0, 1);
+    }
+    for (let i = 0; i < segs; i++) {
+      indices.push(0, 1 + i, 2 + i);
+    }
+    return finalizeGeometry(verts, indices);
+  },
+
+  /** Flat annular ring in the XZ plane facing +Y. */
+  ring(innerRadius = 0.35, outerRadius = 0.7, thetaSegments = 32): GeometryData {
+    const rIn = Math.max(0, Math.min(innerRadius, outerRadius));
+    const rOut = Math.max(rIn + 1e-4, outerRadius);
+    const segs = Math.max(3, Math.floor(thetaSegments));
+    const verts: number[] = [];
+    const indices: number[] = [];
+    for (let i = 0; i <= segs; i++) {
+      const u = i / segs;
+      const a = u * Math.PI * 2;
+      const s = Math.sin(a);
+      const c = Math.cos(a);
+      pushVertex(verts, rIn * s, 0, rIn * c, 0, 1, 0, (rIn / rOut) * s * 0.5 + 0.5, (rIn / rOut) * c * 0.5 + 0.5, 1, 0, 0, 1);
+      pushVertex(verts, rOut * s, 0, rOut * c, 0, 1, 0, s * 0.5 + 0.5, c * 0.5 + 0.5, 1, 0, 0, 1);
+    }
+    for (let i = 0; i < segs; i++) {
+      const a = i * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      indices.push(a, b, d, a, d, c);
+    }
+    return finalizeGeometry(verts, indices);
+  },
 };
+
+/**
+ * Merges multiple `GeometryData` meshes into one unified GPU vertex/index buffer for single-draw-call batching,
+ * preserving optional `COLOR_0` per-vertex colors (padding uncolored parts with `[1, 1, 1, 1]`).
+ */
+export function mergeGeometries(geometries: readonly GeometryData[]): GeometryData {
+  let totalVerts = 0;
+  let totalIndices = 0;
+  let anyColors = false;
+  for (const g of geometries) {
+    totalVerts += g.vertexCount;
+    totalIndices += g.indexCount;
+    if (g.colors && g.colors.length >= g.vertexCount * 3) anyColors = true;
+  }
+  const vertices = new Float32Array(totalVerts * VERTEX_FLOATS);
+  const indices = new Uint32Array(totalIndices);
+  const colors = anyColors ? new Float32Array(totalVerts * 4) : undefined;
+
+  let vOffset = 0;
+  let iOffset = 0;
+  for (const g of geometries) {
+    vertices.set(g.vertices.subarray(0, g.vertexCount * VERTEX_FLOATS), vOffset * VERTEX_FLOATS);
+    for (let k = 0; k < g.indexCount; k++) {
+      indices[iOffset + k] = g.indices[k] + vOffset;
+    }
+    if (colors) {
+      const dstBase = vOffset * 4;
+      if (g.colors && g.colors.length >= g.vertexCount * 4) {
+        colors.set(g.colors.subarray(0, g.vertexCount * 4), dstBase);
+      } else if (g.colors && g.colors.length >= g.vertexCount * 3) {
+        for (let v = 0; v < g.vertexCount; v++) {
+          colors[dstBase + v * 4] = g.colors[v * 3];
+          colors[dstBase + v * 4 + 1] = g.colors[v * 3 + 1];
+          colors[dstBase + v * 4 + 2] = g.colors[v * 3 + 2];
+          colors[dstBase + v * 4 + 3] = 1.0;
+        }
+      } else {
+        colors.fill(1.0, dstBase, dstBase + g.vertexCount * 4);
+      }
+    }
+    vOffset += g.vertexCount;
+    iOffset += g.indexCount;
+  }
+  return {
+    vertices,
+    indices,
+    bounds: computeBoundingSphereFromVertices(vertices),
+    vertexCount: totalVerts,
+    indexCount: totalIndices,
+    ...(colors ? { colors } : {}),
+  };
+}

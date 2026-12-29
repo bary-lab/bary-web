@@ -1,4 +1,4 @@
-export const BARY_VERSION = '2.4.76';
+export const BARY_VERSION = '2.4.77';
 
 export {
   createEngine,
@@ -21,6 +21,7 @@ export {
   VERTEX_FLOATS,
   VERTEX_STRIDE_BYTES,
   computeBoundingSphereFromVertices,
+  mergeGeometries,
   packVertexColorsUnorm8,
   type GeometryData,
 } from './geometry/primitives.js';
