@@ -20,7 +20,7 @@ import { verifySceneIR, type VerifyOptions } from '../verify/verify3d.js';
 
 export const BARY_MCP_PROTOCOL_VERSION = '2024-11-05' as const;
 export const BARY_MCP_SERVER_NAME = 'bary-mcp' as const;
-export const BARY_MCP_SERVER_VERSION = '2.4.78' as const;
+export const BARY_MCP_SERVER_VERSION = '2.4.79' as const;
 
 export interface JsonRpcRequest {
   jsonrpc: '2.0';

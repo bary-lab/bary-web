@@ -37,7 +37,16 @@ import {
   type Vec3Tuple,
 } from '../math/types.js';
 import type { EntityHandle } from '../scene/entity.js';
-import { normalizeAlphaMode, type AlphaModeInput } from '../scene/material.js';
+import {
+  MAT_TEX_BASE_COLOR,
+  MAT_TEX_EMISSIVE,
+  MAT_TEX_METALLIC_ROUGHNESS,
+  MAT_TEX_NORMAL,
+  MAT_TEX_OCCLUSION,
+  normalizeAlphaMode,
+  type AlphaModeInput,
+} from '../scene/material.js';
+import type { PBRTextureSemantic, TextureManager } from '../renderer/textures.js';
 import type { ToneMappingMode } from '../renderer/tonemap.js';
 import { ALPHA_BLEND, ALPHA_MASK, ALPHA_OPAQUE } from '../wasm/kernel.js';
 
@@ -1672,6 +1681,160 @@ export class RingGeometry extends BufferGeometry {
   }
 }
 
+export type ThreeTextureImage =
+  | ImageBitmap
+  | HTMLCanvasElement
+  | OffscreenCanvas
+  | HTMLImageElement
+  | ImageData
+  | { data: Uint8Array | Uint8ClampedArray; width: number; height: number }
+  | null;
+
+/** Three.js-compatible base `Texture` (`new THREE.Texture(image)`). */
+export class Texture {
+  readonly isTexture = true;
+  image: ThreeTextureImage;
+  colorSpace: string = NoColorSpace;
+  flipY = true;
+  generateMipmaps = true;
+  version = 0;
+  private _needsUpdate = false;
+  private _disposed = false;
+  /** @internal Cached GPU textures keyed by TextureManager + semantic + version. */
+  _gpuCache = new WeakMap<TextureManager, Map<string, { version: number; tex: GPUTexture }>>();
+
+  constructor(image: ThreeTextureImage = null) {
+    this.image = image;
+  }
+
+  get needsUpdate(): boolean {
+    return this._needsUpdate;
+  }
+
+  set needsUpdate(v: boolean) {
+    if (v) {
+      this._needsUpdate = true;
+      this.version += 1;
+    }
+  }
+
+  get disposed(): boolean {
+    return this._disposed;
+  }
+
+  /** @internal Uploads or retrieves the cached `GPUTexture` for the requested PBR semantic. */
+  _upload(textures: TextureManager, semantic: PBRTextureSemantic): GPUTexture | undefined {
+    if (this._disposed || !this.image) return undefined;
+    let bySem = this._gpuCache.get(textures);
+    if (!bySem) {
+      bySem = new Map();
+      this._gpuCache.set(textures, bySem);
+    }
+    const cached = bySem.get(semantic);
+    if (cached && cached.version === this.version) {
+      return cached.tex;
+    }
+    let gpuTex: GPUTexture | undefined;
+    if ('data' in this.image && (this.image.data instanceof Uint8Array || this.image.data instanceof Uint8ClampedArray)) {
+      if (typeof textures.createTextureFromData === 'function') {
+        gpuTex = textures.createTextureFromData(
+          this.image.data,
+          this.image.width,
+          this.image.height,
+          semantic,
+        );
+      }
+    } else if (typeof textures.createTextureFromSource === 'function') {
+      gpuTex = textures.createTextureFromSource(
+        this.image as ImageBitmap | HTMLCanvasElement | OffscreenCanvas | HTMLImageElement,
+        semantic,
+      );
+    }
+    if (gpuTex) {
+      bySem.set(semantic, { version: this.version, tex: gpuTex });
+      this._needsUpdate = false;
+    }
+    return gpuTex;
+  }
+
+  clone(): Texture {
+    const out = new Texture(this.image);
+    out.colorSpace = this.colorSpace;
+    out.flipY = this.flipY;
+    out.generateMipmaps = this.generateMipmaps;
+    return out;
+  }
+
+  dispose(): void {
+    this._disposed = true;
+    this._gpuCache = new WeakMap();
+  }
+}
+
+/** Three.js-compatible procedural raw-pixel `DataTexture` (`new THREE.DataTexture(data, width, height)`). */
+export class DataTexture extends Texture {
+  readonly isDataTexture = true;
+
+  constructor(
+    data: Uint8Array | Uint8ClampedArray | null = null,
+    width = 1,
+    height = 1,
+  ) {
+    super(data ? { data, width, height } : null);
+    this.flipY = false;
+  }
+
+  override clone(): DataTexture {
+    const img = this.image as { data: Uint8Array | Uint8ClampedArray; width: number; height: number } | null;
+    const out = new DataTexture(img ? img.data : null, img?.width ?? 1, img?.height ?? 1);
+    out.colorSpace = this.colorSpace;
+    out.flipY = this.flipY;
+    out.generateMipmaps = this.generateMipmaps;
+    return out;
+  }
+}
+
+/** Three.js-compatible live 2D `CanvasTexture` (`new THREE.CanvasTexture(canvas)`). */
+export class CanvasTexture extends Texture {
+  readonly isCanvasTexture = true;
+
+  constructor(canvas: HTMLCanvasElement | OffscreenCanvas) {
+    super(canvas);
+    this.colorSpace = SRGBColorSpace;
+    this.needsUpdate = true;
+  }
+
+  override clone(): CanvasTexture {
+    const out = new CanvasTexture(this.image as HTMLCanvasElement | OffscreenCanvas);
+    out.colorSpace = this.colorSpace;
+    out.flipY = this.flipY;
+    out.generateMipmaps = this.generateMipmaps;
+    return out;
+  }
+}
+
+/** Packs separate Three.js `roughnessMap` (G) and `metalnessMap` (B) raw pixel buffers into glTF ORM layout. */
+function packRoughnessMetalnessData(
+  roughImg: { data: Uint8Array | Uint8ClampedArray; width: number; height: number },
+  metalImg: { data: Uint8Array | Uint8ClampedArray; width: number; height: number },
+): { data: Uint8Array; width: number; height: number } | null {
+  if (roughImg.width !== metalImg.width || roughImg.height !== metalImg.height) return null;
+  const w = roughImg.width;
+  const h = roughImg.height;
+  const n = w * h;
+  const rStride = roughImg.data.byteLength >= n * 4 ? 4 : roughImg.data.byteLength >= n * 3 ? 3 : 0;
+  const mStride = metalImg.data.byteLength >= n * 4 ? 4 : metalImg.data.byteLength >= n * 3 ? 3 : 0;
+  if (rStride === 0 || mStride === 0) return null;
+  const out = new Uint8Array(n * 4);
+  for (let i = 0; i < n; i++) {
+    out[i * 4] = 255;
+    out[i * 4 + 1] = roughImg.data[i * rStride + 1];
+    out[i * 4 + 2] = metalImg.data[i * mStride + 2];
+    out[i * 4 + 3] = 255;
+  }
+  return { data: out, width: w, height: h };
+}
+
 export interface MeshStandardMaterialParameters {
   color?: number | string | Color;
   metalness?: number;
@@ -1685,6 +1848,13 @@ export interface MeshStandardMaterialParameters {
   side?: number;
   flatShading?: boolean;
   normalScale?: Vector2 | number | [number, number];
+  map?: Texture | null;
+  normalMap?: Texture | null;
+  roughnessMap?: Texture | null;
+  metalnessMap?: Texture | null;
+  aoMap?: Texture | null;
+  aoMapIntensity?: number;
+  emissiveMap?: Texture | null;
 }
 
 export class MeshStandardMaterial {
@@ -1700,11 +1870,20 @@ export class MeshStandardMaterial {
   side: number;
   flatShading: boolean;
   readonly normalScale: Vector2;
+  map: Texture | null;
+  normalMap: Texture | null;
+  roughnessMap: Texture | null;
+  metalnessMap: Texture | null;
+  aoMap: Texture | null;
+  aoMapIntensity: number;
+  emissiveMap: Texture | null;
   needsUpdate = false;
   /** @internal */
   _baryMatIds = new WeakMap<BaryEngine, number>();
   /** @internal Quantized RGB tint cache so 10k colored instances reuse GPU material slots. */
   _tintedMatIds = new WeakMap<BaryEngine, Map<string, { id: number; color: Color }>>();
+  /** @internal Cached resolved texture binding (signature -> groupId + texFlags) per engine. */
+  _texBindingCache = new WeakMap<BaryEngine, { sig: string; textureGroupId: number; texFlags: number }>();
   private _disposed = false;
 
   constructor(params: MeshStandardMaterialParameters = {}) {
@@ -1719,6 +1898,13 @@ export class MeshStandardMaterial {
     this.alphaMode = params.alphaMode;
     this.side = params.side ?? FrontSide;
     this.flatShading = params.flatShading ?? false;
+    this.map = params.map ?? null;
+    this.normalMap = params.normalMap ?? null;
+    this.roughnessMap = params.roughnessMap ?? null;
+    this.metalnessMap = params.metalnessMap ?? null;
+    this.aoMap = params.aoMap ?? null;
+    this.aoMapIntensity = params.aoMapIntensity ?? 1.0;
+    this.emissiveMap = params.emissiveMap ?? null;
     if (params.normalScale instanceof Vector2) {
       this.normalScale = params.normalScale.clone();
     } else if (typeof params.normalScale === 'number' && Number.isFinite(params.normalScale)) {
@@ -1753,7 +1939,103 @@ export class MeshStandardMaterial {
       alphaCutoff: this.alphaTest > 0 ? this.alphaTest : 0.5,
       doubleSided: this.side === DoubleSide,
       normalScale: (Math.abs(this.normalScale.x) + Math.abs(this.normalScale.y)) * 0.5,
+      aoStrength: Math.max(0, Math.min(1, Number.isFinite(this.aoMapIntensity) ? this.aoMapIntensity : 1.0)),
     };
+  }
+
+  /** @internal Uploads attached Three.js PBR textures into `engine.renderer.textures` if present. */
+  private _resolveTextureBinding(engine: BaryEngine): { textureGroupId: number; texFlags: number } | null {
+    const texMgr = (engine.renderer as { textures?: TextureManager } | undefined)?.textures;
+    if (!texMgr || typeof texMgr.registerTextureGroup !== 'function') return null;
+    if (!this.map && !this.normalMap && !this.roughnessMap && !this.metalnessMap && !this.aoMap && !this.emissiveMap) {
+      return { textureGroupId: 0, texFlags: 0 };
+    }
+    const sig = [
+      this.map ? `m:${this.map.version}` : '-',
+      this.normalMap ? `n:${this.normalMap.version}` : '-',
+      this.roughnessMap ? `r:${this.roughnessMap.version}` : '-',
+      this.metalnessMap ? `k:${this.metalnessMap.version}` : '-',
+      this.aoMap ? `a:${this.aoMap.version}` : '-',
+      this.emissiveMap ? `e:${this.emissiveMap.version}` : '-',
+    ].join('|');
+    const prev = this._texBindingCache.get(engine);
+    if (prev && prev.sig === sig) {
+      return { textureGroupId: prev.textureGroupId, texFlags: prev.texFlags };
+    }
+
+    let texFlags = 0;
+    const baseColor = this.map?._upload(texMgr, 'baseColor');
+    if (baseColor) texFlags |= MAT_TEX_BASE_COLOR;
+    const normal = this.normalMap?._upload(texMgr, 'normal');
+    if (normal) texFlags |= MAT_TEX_NORMAL;
+
+    let metallicRoughness: GPUTexture | undefined;
+    if (this.roughnessMap && this.metalnessMap && this.roughnessMap !== this.metalnessMap) {
+      const rImg = this.roughnessMap.image;
+      const mImg = this.metalnessMap.image;
+      if (
+        rImg &&
+        mImg &&
+        'data' in rImg &&
+        'data' in mImg &&
+        (rImg.data instanceof Uint8Array || rImg.data instanceof Uint8ClampedArray) &&
+        (mImg.data instanceof Uint8Array || mImg.data instanceof Uint8ClampedArray) &&
+        typeof texMgr.createTextureFromData === 'function'
+      ) {
+        const packed = packRoughnessMetalnessData(rImg, mImg);
+        if (packed) {
+          metallicRoughness = texMgr.createTextureFromData(
+            packed.data,
+            packed.width,
+            packed.height,
+            'metallicRoughness',
+          );
+        }
+      }
+      if (!metallicRoughness) {
+        metallicRoughness = this.roughnessMap._upload(texMgr, 'metallicRoughness');
+      }
+    } else if (this.roughnessMap) {
+      metallicRoughness = this.roughnessMap._upload(texMgr, 'metallicRoughness');
+    } else if (this.metalnessMap) {
+      metallicRoughness = this.metalnessMap._upload(texMgr, 'metallicRoughness');
+    }
+    if (metallicRoughness) texFlags |= MAT_TEX_METALLIC_ROUGHNESS;
+
+    const occlusion = this.aoMap?._upload(texMgr, 'occlusion');
+    if (occlusion) texFlags |= MAT_TEX_OCCLUSION;
+    const emissive = this.emissiveMap?._upload(texMgr, 'emissive');
+    if (emissive) texFlags |= MAT_TEX_EMISSIVE;
+
+    const textureGroupId =
+      texFlags !== 0
+        ? texMgr.registerTextureGroup({ baseColor, normal, metallicRoughness, occlusion, emissive })
+        : 0;
+    this._texBindingCache.set(engine, { sig, textureGroupId, texFlags });
+    return { textureGroupId, texFlags };
+  }
+
+  private _hasDirtyTexture(engine: BaryEngine): boolean {
+    if (!this.map && !this.normalMap && !this.roughnessMap && !this.metalnessMap && !this.aoMap && !this.emissiveMap) {
+      return false;
+    }
+    const prev = this._texBindingCache.get(engine);
+    if (!prev) return true;
+    const sig = [
+      this.map ? `m:${this.map.version}` : '-',
+      this.normalMap ? `n:${this.normalMap.version}` : '-',
+      this.roughnessMap ? `r:${this.roughnessMap.version}` : '-',
+      this.metalnessMap ? `k:${this.metalnessMap.version}` : '-',
+      this.aoMap ? `a:${this.aoMap.version}` : '-',
+      this.emissiveMap ? `e:${this.emissiveMap.version}` : '-',
+    ].join('|');
+    return prev.sig !== sig;
+  }
+
+  private _descriptorWithTextures(engine: BaryEngine, tintColor?: Color) {
+    const desc = this.toBaryDescriptor(tintColor);
+    const texBinding = this._resolveTextureBinding(engine);
+    return texBinding ? { ...desc, ...texBinding } : desc;
   }
 
   protected _resolveAlphaMode(): number {
@@ -1771,7 +2053,7 @@ export class MeshStandardMaterial {
   _ensureRegistered(engine: BaryEngine): number {
     let id = this._baryMatIds.get(engine);
     if (id !== undefined) return id;
-    id = engine.scene.registerMaterial(this.toBaryDescriptor());
+    id = engine.scene.registerMaterial(this._descriptorWithTextures(engine));
     this._baryMatIds.set(engine, id);
     return id;
   }
@@ -1790,23 +2072,23 @@ export class MeshStandardMaterial {
     const existing = cache.get(key);
     if (existing !== undefined) return existing.id;
     const saved = tintColor.clone();
-    const id = engine.scene.registerMaterial(this.toBaryDescriptor(saved));
+    const id = engine.scene.registerMaterial(this._descriptorWithTextures(engine, saved));
     cache.set(key, { id, color: saved });
     return id;
   }
 
-  /** @internal Flushes live property mutations (`needsUpdate = true`) into the GPU material table. */
+  /** @internal Flushes live property or texture mutations (`needsUpdate = true`) into the GPU material table. */
   _flushUpdate(engine: BaryEngine): void {
-    if (!this.needsUpdate) return;
+    if (!this.needsUpdate && !this._hasDirtyTexture(engine)) return;
     this.needsUpdate = false;
     const baseId = this._baryMatIds.get(engine);
     if (baseId !== undefined && typeof engine.scene.updateMaterial === 'function') {
-      engine.scene.updateMaterial(baseId, this.toBaryDescriptor());
+      engine.scene.updateMaterial(baseId, this._descriptorWithTextures(engine));
     }
     const cache = this._tintedMatIds.get(engine);
     if (cache && typeof engine.scene.updateMaterial === 'function') {
       for (const entry of cache.values()) {
-        engine.scene.updateMaterial(entry.id, this.toBaryDescriptor(entry.color));
+        engine.scene.updateMaterial(entry.id, this._descriptorWithTextures(engine, entry.color));
       }
     }
   }
@@ -1824,6 +2106,13 @@ export class MeshStandardMaterial {
     this.side = source.side;
     this.flatShading = source.flatShading;
     this.normalScale.copy(source.normalScale);
+    this.map = source.map;
+    this.normalMap = source.normalMap;
+    this.roughnessMap = source.roughnessMap;
+    this.metalnessMap = source.metalnessMap;
+    this.aoMap = source.aoMap;
+    this.aoMapIntensity = source.aoMapIntensity;
+    this.emissiveMap = source.emissiveMap;
     this.needsUpdate = true;
     return this;
   }
@@ -1837,6 +2126,7 @@ export class MeshStandardMaterial {
     this._disposed = true;
     this._baryMatIds = new WeakMap<BaryEngine, number>();
     this._tintedMatIds = new WeakMap<BaryEngine, Map<string, { id: number; color: Color }>>();
+    this._texBindingCache = new WeakMap();
   }
 }
 
@@ -3846,7 +4136,7 @@ export class WebGPURenderer {
     for (const mat of this.syncedMaterials) {
       if (mat.disposed) {
         this.syncedMaterials.delete(mat);
-      } else if (mat.needsUpdate) {
+      } else {
         mat._flushUpdate(eng);
       }
     }

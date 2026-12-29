@@ -152,6 +152,140 @@ export class TextureManager {
     return tex;
   }
 
+  private resolveFormat(srgbOrSemantic: boolean | PBRTextureSemantic): GPUTextureFormat {
+    return typeof srgbOrSemantic === 'string'
+      ? resolveTextureFormatForSemantic(srgbOrSemantic)
+      : srgbOrSemantic
+        ? 'rgba8unorm-srgb'
+        : 'rgba8unorm';
+  }
+
+  private generateMipmaps(tex: GPUTexture, format: GPUTextureFormat, mipLevelCount: number): void {
+    if (mipLevelCount <= 1) return;
+    const pipe = this.getMipPipeline(format);
+    const enc = this.device.createCommandEncoder();
+    for (let level = 1; level < mipLevelCount; level++) {
+      const bg = this.device.createBindGroup({
+        layout: this.mipLayout,
+        entries: [
+          { binding: 0, resource: tex.createView({ baseMipLevel: level - 1, mipLevelCount: 1 }) },
+          { binding: 1, resource: this.mipSampler },
+        ],
+      });
+      const pass = enc.beginRenderPass({
+        colorAttachments: [
+          {
+            view: tex.createView({ baseMipLevel: level, mipLevelCount: 1 }),
+            loadOp: 'clear',
+            storeOp: 'store',
+          },
+        ],
+      });
+      pass.setPipeline(pipe);
+      pass.setBindGroup(0, bg);
+      pass.draw(3);
+      pass.end();
+    }
+    this.device.queue.submit([enc.finish()]);
+  }
+
+  /**
+   * Uploads raw procedural RGBA8 (or RGB8, auto-expanded to opaque RGBA8) pixel data to a GPU texture
+   * with a full mipmap chain and strict semantic sRGB/linear format selection.
+   */
+  createTextureFromData(
+    data: Uint8Array | Uint8ClampedArray,
+    width: number,
+    height: number,
+    srgbOrSemantic: boolean | PBRTextureSemantic = false,
+  ): GPUTexture {
+    const w = Math.max(1, Math.floor(width));
+    const h = Math.max(1, Math.floor(height));
+    const pixelCount = w * h;
+    let rgba: Uint8Array;
+    if (data.byteLength >= pixelCount * 4) {
+      rgba = new Uint8Array(data.buffer, data.byteOffset, pixelCount * 4);
+    } else if (data.byteLength >= pixelCount * 3) {
+      rgba = new Uint8Array(pixelCount * 4);
+      for (let i = 0; i < pixelCount; i++) {
+        rgba[i * 4] = data[i * 3];
+        rgba[i * 4 + 1] = data[i * 3 + 1];
+        rgba[i * 4 + 2] = data[i * 3 + 2];
+        rgba[i * 4 + 3] = 255;
+      }
+    } else {
+      throw new Error(
+        `createTextureFromData expected at least ${pixelCount * 3} bytes for ${w}x${h}, got ${data.byteLength}`,
+      );
+    }
+
+    const format = this.resolveFormat(srgbOrSemantic);
+    const mipLevelCount = Math.floor(Math.log2(Math.max(w, h))) + 1;
+    const tex = this.device.createTexture({
+      size: [w, h, 1],
+      mipLevelCount,
+      format,
+      usage:
+        GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.COPY_DST |
+        GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    this.device.queue.writeTexture(
+      { texture: tex, mipLevel: 0 },
+      rgba as Uint8Array<ArrayBuffer>,
+      { bytesPerRow: w * 4, rowsPerImage: h },
+      { width: w, height: h, depthOrArrayLayers: 1 },
+    );
+    this.generateMipmaps(tex, format, mipLevelCount);
+    this.ownedTextures.add(tex);
+    return tex;
+  }
+
+  /**
+   * Uploads an `ImageBitmap`, `HTMLCanvasElement`, `OffscreenCanvas`, `HTMLImageElement`, or `ImageData`
+   * directly to a GPU texture with full mipmap generation.
+   */
+  createTextureFromSource(
+    source: ImageBitmap | HTMLCanvasElement | OffscreenCanvas | HTMLImageElement | ImageData,
+    srgbOrSemantic: boolean | PBRTextureSemantic = true,
+  ): GPUTexture {
+    if ('data' in source && source.data instanceof Uint8ClampedArray) {
+      return this.createTextureFromData(source.data, source.width, source.height, srgbOrSemantic);
+    }
+    const imgSource = source as ImageBitmap | HTMLCanvasElement | OffscreenCanvas | HTMLImageElement;
+    const w = Math.max(
+      1,
+      Math.floor(
+        ('naturalWidth' in imgSource && imgSource.naturalWidth > 0 ? imgSource.naturalWidth : imgSource.width) || 1,
+      ),
+    );
+    const h = Math.max(
+      1,
+      Math.floor(
+        ('naturalHeight' in imgSource && imgSource.naturalHeight > 0 ? imgSource.naturalHeight : imgSource.height) || 1,
+      ),
+    );
+    const format = this.resolveFormat(srgbOrSemantic);
+    const mipLevelCount = Math.floor(Math.log2(Math.max(w, h))) + 1;
+    const tex = this.device.createTexture({
+      size: [w, h, 1],
+      mipLevelCount,
+      format,
+      usage:
+        GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.COPY_DST |
+        GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    this.device.queue.copyExternalImageToTexture(
+      { source: imgSource as GPUCopyExternalImageSource },
+      { texture: tex, mipLevel: 0 },
+      [w, h],
+    );
+    this.generateMipmaps(tex, format, mipLevelCount);
+    this.ownedTextures.add(tex);
+    return tex;
+  }
+
   /**
    * Decodes PNG/JPEG/WebP bytes with strict semantic color-space enforcement:
    * `'baseColor' | 'albedo' | 'emissive'` -> `rgba8unorm-srgb`,
@@ -174,12 +308,7 @@ export class TextureManager {
     mimeType: string,
     srgbOrSemantic: boolean | PBRTextureSemantic = false,
   ): Promise<GPUTexture> {
-    const format: GPUTextureFormat =
-      typeof srgbOrSemantic === 'string'
-        ? resolveTextureFormatForSemantic(srgbOrSemantic)
-        : srgbOrSemantic
-          ? 'rgba8unorm-srgb'
-          : 'rgba8unorm';
+    const format = this.resolveFormat(srgbOrSemantic);
     const blob = new Blob([bytes], { type: mimeType || 'image/png' });
     const bitmap = await createImageBitmap(blob, { colorSpaceConversion: 'none' });
     try {
@@ -200,35 +329,7 @@ export class TextureManager {
         { texture: tex, mipLevel: 0 },
         [w, h],
       );
-
-      if (mipLevelCount > 1) {
-        const pipe = this.getMipPipeline(format);
-        const enc = this.device.createCommandEncoder();
-        for (let level = 1; level < mipLevelCount; level++) {
-          const bg = this.device.createBindGroup({
-            layout: this.mipLayout,
-            entries: [
-              { binding: 0, resource: tex.createView({ baseMipLevel: level - 1, mipLevelCount: 1 }) },
-              { binding: 1, resource: this.mipSampler },
-            ],
-          });
-          const pass = enc.beginRenderPass({
-            colorAttachments: [
-              {
-                view: tex.createView({ baseMipLevel: level, mipLevelCount: 1 }),
-                loadOp: 'clear',
-                storeOp: 'store',
-              },
-            ],
-          });
-          pass.setPipeline(pipe);
-          pass.setBindGroup(0, bg);
-          pass.draw(3);
-          pass.end();
-        }
-        this.device.queue.submit([enc.finish()]);
-      }
-
+      this.generateMipmaps(tex, format, mipLevelCount);
       this.ownedTextures.add(tex);
       return tex;
     } finally {

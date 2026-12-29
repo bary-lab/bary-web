@@ -2,6 +2,14 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.79] - 2026-12-29
+
+### Added — `TextureManager` Procedural/Canvas Uploads & `bary/three` `Texture`/`DataTexture`/`CanvasTexture` PBR Maps (`0 B` WASM Growth)
+- **Procedural & Live-Canvas GPU Texture Uploads (`packages/engine/src/renderer/textures.ts`)**:
+  - Added `TextureManager.createTextureFromData(data, width, height, srgbOrSemantic)` (supporting RGBA8 and automatic 3-channel RGB8 -> RGBA8 expansion with full GPU mipmap chain generation) and `TextureManager.createTextureFromSource(source, srgbOrSemantic)` for `HTMLCanvasElement`, `OffscreenCanvas`, `ImageBitmap`, `HTMLImageElement`, and `ImageData`.
+- **`bary/three` PBR Texture Maps (`packages/engine/src/compat/three.ts`, `compat-three.test.ts`)**:
+  - Added `Texture`, `DataTexture`, and `CanvasTexture` classes plus full PBR texture-slot wiring (`map`, `normalMap`, `roughnessMap`, `metalnessMap`, `aoMap`, `aoMapIntensity`, `emissiveMap`) on `MeshStandardMaterial` & `MeshPhysicalMaterial`, including automatic G/B channel packing when separate `roughnessMap` + `metalnessMap` buffers are supplied and strict sRGB/linear semantic uploads (**0 B WASM growth**).
+
 ## [2.4.78] - 2026-12-29
 
 ### Added — `OrbitControls` CAD Zoom-to-Cursor, Keyboard Navigation, Inspection Getters & `bary/three` `OrbitControls` Adapter (`0 B` WASM Growth)

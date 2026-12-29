@@ -1151,4 +1151,162 @@ describe('bary/three — v2.4.0 Drop-In Three.js Compatibility Layer', () => {
     controls.dispose();
     orthoCtrl.dispose();
   });
+
+  it('uploads THREE.DataTexture & CanvasTexture PBR maps with semantic formats and G/B MR packing (v2.4.79)', async () => {
+    const {
+      MAT_TEX_BASE_COLOR,
+      MAT_TEX_EMISSIVE,
+      MAT_TEX_METALLIC_ROUGHNESS,
+      MAT_TEX_NORMAL,
+      MAT_TEX_OCCLUSION,
+    } = await import('./scene/material.js');
+
+    const dataUploads: Array<{ data: Uint8Array; width: number; height: number; sem: unknown }> = [];
+    const sourceUploads: Array<{ source: unknown; sem: unknown }> = [];
+    const groups: Array<Record<string, unknown>> = [];
+    const registeredMats: Array<Record<string, unknown>> = [];
+    const updatedMats: Array<{ id: number; desc: Record<string, unknown> }> = [];
+
+    const fakeTexMgr = {
+      createTextureFromData(data: Uint8Array | Uint8ClampedArray, width: number, height: number, sem: unknown) {
+        const copy = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+        dataUploads.push({ data: new Uint8Array(copy), width, height, sem });
+        return { kind: 'data', sem, idx: dataUploads.length };
+      },
+      createTextureFromSource(source: unknown, sem: unknown) {
+        sourceUploads.push({ source, sem });
+        return { kind: 'source', sem, idx: sourceUploads.length };
+      },
+      registerTextureGroup(textures: Record<string, unknown>) {
+        groups.push(textures);
+        return groups.length;
+      },
+    };
+
+    const fakeEng = {
+      scene: {
+        registerMaterial(desc: Record<string, unknown>) {
+          registeredMats.push(desc);
+          return registeredMats.length;
+        },
+        updateMaterial(id: number, desc: Record<string, unknown>) {
+          updatedMats.push({ id, desc });
+        },
+        registerMesh() { return 1; },
+        spawn() {
+          return {
+            slot: 0,
+            setPosition() {},
+            setQuaternion() {},
+            setScale() {},
+            setVisible() {},
+            setMaterial() {},
+            setParent() {},
+            dispose() {},
+          };
+        },
+        camera: {
+          projection: 'perspective',
+          fov: 45,
+          near: 0.1,
+          far: 100,
+          shiftX: 0,
+          shiftY: 0,
+          aspect: 1,
+          orthoHalfHeight: 5,
+          up: [0, 1, 0],
+          setPosition() {},
+          lookAt() {},
+        },
+        lights: {
+          clearPointLights() {},
+          setDirectionalLight() {},
+          setAmbient() {},
+          setHemisphere() {},
+        },
+      },
+      world: {
+        views() {
+          return {
+            positions: new Float32Array(32),
+            rotations: new Float32Array(32),
+            scales: new Float32Array(32),
+          };
+        },
+        markDirty() {},
+      },
+      renderer: {
+        textures: fakeTexMgr,
+        shadowsEnabled: false,
+        exposure: 1,
+        toneMapping: 'agx-punchy',
+        skyHorizon: [0, 0, 0],
+        skyZenith: [0, 0, 0],
+        fogColor: [0, 0, 0],
+        fogDensity: 0,
+        fogHeightFalloff: 0,
+        fogBaseHeight: 0,
+        fogAnisotropy: 0,
+        backgroundBlurriness: 0,
+        backgroundIntensity: 1,
+        backgroundRotation: 0,
+        iblIntensity: 1,
+      },
+      render() {},
+      stats: { drawCalls: 1, frameCount: 1 },
+    };
+
+    const fakeCanvas = { width: 64, height: 64 } as unknown as HTMLCanvasElement;
+    const albedoTex = new THREE.CanvasTexture(fakeCanvas);
+    const normalTex = new THREE.DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1);
+    // Separate roughness (G=180) and metalness (B=220) textures must pack into G=180, B=220!
+    const roughTex = new THREE.DataTexture(new Uint8Array([0, 180, 0, 255]), 1, 1);
+    const metalTex = new THREE.DataTexture(new Uint8Array([0, 0, 220, 255]), 1, 1);
+    const aoTex = new THREE.DataTexture(new Uint8Array([200, 200, 200, 255]), 1, 1);
+    const emissiveTex = new THREE.DataTexture(new Uint8Array([255, 64, 0, 255]), 1, 1);
+
+    const mat = new THREE.MeshStandardMaterial({
+      map: albedoTex,
+      normalMap: normalTex,
+      roughnessMap: roughTex,
+      metalnessMap: metalTex,
+      aoMap: aoTex,
+      aoMapIntensity: 0.75,
+      emissiveMap: emissiveTex,
+    });
+
+    const renderer = new THREE.WebGLRenderer({ canvas: { width: 320, height: 240 } as unknown as HTMLCanvasElement });
+    (renderer as unknown as { engine: typeof fakeEng }).engine = fakeEng;
+
+    const scene = new THREE.Scene();
+    scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat));
+    const cam = new THREE.PerspectiveCamera(45, 320 / 240, 0.1, 100);
+    renderer.render(scene, cam);
+
+    expect(sourceUploads.length).toBe(1);
+    expect(sourceUploads[0].sem).toBe('baseColor');
+    expect(groups.length).toBe(1);
+    expect(registeredMats.length).toBe(1);
+    const expectedFlags =
+      MAT_TEX_BASE_COLOR |
+      MAT_TEX_NORMAL |
+      MAT_TEX_METALLIC_ROUGHNESS |
+      MAT_TEX_OCCLUSION |
+      MAT_TEX_EMISSIVE;
+    expect(registeredMats[0].texFlags).toBe(expectedFlags);
+    expect(registeredMats[0].textureGroupId).toBe(1);
+    expect(registeredMats[0].aoStrength).toBeCloseTo(0.75, 4);
+
+    // Verify packed G/B metallicRoughness upload
+    const mrUpload = dataUploads.find((u) => u.sem === 'metallicRoughness')!;
+    expect(mrUpload.data[1]).toBe(180);
+    expect(mrUpload.data[2]).toBe(220);
+
+    // Live CanvasTexture update (`needsUpdate = true`) re-uploads and refreshes GPU material group!
+    albedoTex.needsUpdate = true;
+    renderer.render(scene, cam);
+    expect(sourceUploads.length).toBe(2);
+    expect(updatedMats.length).toBe(1);
+    expect(updatedMats[0].desc.textureGroupId).toBe(2);
+  });
 });
