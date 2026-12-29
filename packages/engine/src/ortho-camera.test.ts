@@ -87,6 +87,9 @@ describe('Orthographic Camera Projection & HTML Area Lights (v2.4.29)', () => {
     expect(html.html).toContain("l.kind==='rectArea'||l.kind==='diskArea'");
     expect(html.html).toContain('id="btn-proj"');
     expect(html.html).toContain('const ortho=');
+    // Top-down camera-basis pan & CAD ViewCube hotkeys (v2.4.80)
+    expect(html.html).toContain('cm.t[1]+=dy*cp*sc');
+    expect(html.html).toContain("k==='0'");
     // Validate exported viewer JavaScript compiles cleanly with zero syntax errors
     const scriptMatch = html.html.match(/<script>\(\(\)=>\{[\s\S]*?<\/script>/);
     expect(scriptMatch).toBeTruthy();

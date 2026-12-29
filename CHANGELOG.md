@@ -2,6 +2,18 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.80] - 2026-12-29
+
+### Fixed & Added — Official 80th-Patch Release: Standalone HTML Camera-Basis Top-Down Pan & CAD ViewCube Hotkeys (`v2.4.76 → v2.4.80` Milestone, `0 B` WASM Growth)
+- **Standalone `<40 KB` HTML Viewer Camera Ergonomics (`packages/engine/src/export/htmlExporter.ts`, `ortho-camera.test.ts`)**:
+  - Fixed top-down pan bug in the offline single-file HTML viewer where vertical Shift/Right-drag pan moved world `+Y` instead of the camera's true screen-up axis (`[-sin(pt)*sin(yw), cos(pt), -sin(pt)*cos(yw)]`), enabling smooth XZ floor-plane panning from Top view.
+  - Added standard CAD ViewCube keyboard hotkeys (`1` Front, `2` Right, `3` Top, `0` Isometric, `P` Persp/Ortho, `T` Tone Mapper, `O` Auto-Orbit, `R` Reset, `Space` Play/Pause), achieving 1:1 parity with native `bary v2.5.80` HTML export while staying well under `40 KB` raw (`0` CDN, **0 B WASM growth**).
+- **Cumulative `v2.4.76 → v2.4.80` Official 80th-Patch Release Highlights**:
+  - **Three.js Spatial Math & CI MCP Gate (`v2.4.76`)**: Added `Sphere`, `Plane`, `Ray`, WebGPU `[0, 1]` `Frustum`, real `Raycaster.ray`, real camera projection/inverse matrices, and fixed CI MCP stdio smoke check for 8 tools + `resources/list`.
+  - **Procedural Primitives & Static Batching (`v2.4.77`)**: Added `Geometries.capsule()`, `cone()`, `circle()`, `ring()`, `mergeGeometries()` (with `COLOR_0` preservation), plus `CapsuleGeometry`, `CircleGeometry`, `RingGeometry`, and `BufferGeometry.computeBoundingSphere()` in `bary/three`.
+  - **CAD `OrbitControls` & `THREE.OrbitControls` (`v2.4.78`)**: Added CAD `zoomToCursor` in perspective & orthographic modes, keyboard navigation (`listenToKeyEvents`/`stopListenToKeyEvents`), `getPolarAngle()`/`getAzimuthalAngle()`/`getDistance()`, `enableDamping`/`dampingFactor`, and drop-in `THREE.OrbitControls`.
+  - **Procedural/Canvas Textures & `THREE.Texture` PBR Maps (`v2.4.79`)**: Added `TextureManager.createTextureFromData()` & `createTextureFromSource()` plus `Texture`, `DataTexture`, `CanvasTexture`, and full 5-slot PBR texture wiring (`map`, `normalMap`, `roughnessMap`, `metalnessMap`, `aoMap`, `emissiveMap`) with automatic G/B ORM channel packing & live `texture.needsUpdate` sync in `bary/three`.
+
 ## [2.4.79] - 2026-12-29
 
 ### Added — `TextureManager` Procedural/Canvas Uploads & `bary/three` `Texture`/`DataTexture`/`CanvasTexture` PBR Maps (`0 B` WASM Growth)
