@@ -490,6 +490,146 @@ export class Vector2 {
   }
 }
 
+export interface BaseEvent {
+  type: string;
+  target?: unknown;
+  [key: string]: unknown;
+}
+
+export type EventListener<E extends BaseEvent = BaseEvent> = (event: E) => void;
+
+/**
+ * Three.js-compatible `EventDispatcher` (`addEventListener` / `removeEventListener` / `dispatchEvent`),
+ * used by `OrbitControls` (`'change'`), custom controllers, and scene event buses.
+ */
+export class EventDispatcher {
+  private _listeners?: Record<string, Array<EventListener<BaseEvent>>>;
+
+  addEventListener<E extends BaseEvent = BaseEvent>(type: string, listener: EventListener<E>): void {
+    if (!this._listeners) this._listeners = {};
+    const list = this._listeners[type] ?? (this._listeners[type] = []);
+    if (!list.includes(listener as EventListener<BaseEvent>)) {
+      list.push(listener as EventListener<BaseEvent>);
+    }
+  }
+
+  hasEventListener<E extends BaseEvent = BaseEvent>(type: string, listener: EventListener<E>): boolean {
+    return !!this._listeners?.[type]?.includes(listener as EventListener<BaseEvent>);
+  }
+
+  removeEventListener<E extends BaseEvent = BaseEvent>(type: string, listener: EventListener<E>): void {
+    const list = this._listeners?.[type];
+    if (!list) return;
+    const idx = list.indexOf(listener as EventListener<BaseEvent>);
+    if (idx !== -1) list.splice(idx, 1);
+  }
+
+  dispatchEvent<E extends BaseEvent>(event: E): void {
+    const list = this._listeners?.[event.type];
+    if (!list || list.length === 0) return;
+    const snapshot = list.slice();
+    const payload = { ...event, target: this };
+    for (let i = 0; i < snapshot.length; i++) {
+      snapshot[i].call(this, payload);
+    }
+  }
+}
+
+export class Box2 {
+  readonly min: Vector2;
+  readonly max: Vector2;
+
+  constructor(
+    min = new Vector2(Infinity, Infinity),
+    max = new Vector2(-Infinity, -Infinity),
+  ) {
+    this.min = min.clone();
+    this.max = max.clone();
+  }
+
+  set(min: Vector2, max: Vector2): this {
+    this.min.copy(min);
+    this.max.copy(max);
+    return this;
+  }
+
+  setFromPoints(points: Vector2[]): this {
+    this.makeEmpty();
+    for (let i = 0; i < points.length; i++) this.expandByPoint(points[i]);
+    return this;
+  }
+
+  makeEmpty(): this {
+    this.min.set(Infinity, Infinity);
+    this.max.set(-Infinity, -Infinity);
+    return this;
+  }
+
+  isEmpty(): boolean {
+    return this.max.x < this.min.x || this.max.y < this.min.y;
+  }
+
+  copy(box: Box2): this {
+    this.min.copy(box.min);
+    this.max.copy(box.max);
+    return this;
+  }
+
+  clone(): Box2 {
+    return new Box2(this.min, this.max);
+  }
+
+  expandByPoint(point: Vector2): this {
+    this.min.x = Math.min(this.min.x, point.x);
+    this.min.y = Math.min(this.min.y, point.y);
+    this.max.x = Math.max(this.max.x, point.x);
+    this.max.y = Math.max(this.max.y, point.y);
+    return this;
+  }
+
+  union(box: Box2): this {
+    this.min.x = Math.min(this.min.x, box.min.x);
+    this.min.y = Math.min(this.min.y, box.min.y);
+    this.max.x = Math.max(this.max.x, box.max.x);
+    this.max.y = Math.max(this.max.y, box.max.y);
+    return this;
+  }
+
+  containsPoint(point: Vector2): boolean {
+    if (this.isEmpty()) return false;
+    return point.x >= this.min.x && point.x <= this.max.x && point.y >= this.min.y && point.y <= this.max.y;
+  }
+
+  intersectsBox(box: Box2): boolean {
+    if (this.isEmpty() || box.isEmpty()) return false;
+    return !(box.max.x < this.min.x || box.min.x > this.max.x || box.max.y < this.min.y || box.min.y > this.max.y);
+  }
+
+  clampPoint(point: Vector2, target = new Vector2()): Vector2 {
+    return target.set(
+      MathUtils.clamp(point.x, this.min.x, this.max.x),
+      MathUtils.clamp(point.y, this.min.y, this.max.y),
+    );
+  }
+
+  distanceToPoint(point: Vector2): number {
+    if (this.isEmpty()) return Infinity;
+    return this.clampPoint(point, new Vector2()).distanceTo(point);
+  }
+
+  getCenter(target = new Vector2()): Vector2 {
+    return this.isEmpty()
+      ? target.set(0, 0)
+      : target.set((this.min.x + this.max.x) * 0.5, (this.min.y + this.max.y) * 0.5);
+  }
+
+  getSize(target = new Vector2()): Vector2 {
+    return this.isEmpty()
+      ? target.set(0, 0)
+      : target.set(this.max.x - this.min.x, this.max.y - this.min.y);
+  }
+}
+
 export class Vector3 {
   private _x: number;
   private _y: number;
@@ -1602,6 +1742,232 @@ export class Ray {
   intersectsBox(box: Box3): boolean {
     return this.intersectBox(box, _tmpVec3) !== null;
   }
+
+  /** Exact Möller–Trumbore ray-triangle intersection (returns hit point or `null`). */
+  intersectTriangle(
+    a: Vector3,
+    b: Vector3,
+    c: Vector3,
+    backfaceCulling = false,
+    target = new Vector3(),
+  ): Vector3 | null {
+    const e1x = b.x - a.x, e1y = b.y - a.y, e1z = b.z - a.z;
+    const e2x = c.x - a.x, e2y = c.y - a.y, e2z = c.z - a.z;
+    const dx = this.direction.x, dy = this.direction.y, dz = this.direction.z;
+    // pvec = direction x e2
+    const px = dy * e2z - dz * e2y;
+    const py = dz * e2x - dx * e2z;
+    const pz = dx * e2y - dy * e2x;
+    const det = e1x * px + e1y * py + e1z * pz;
+    if (backfaceCulling) {
+      if (det < 1e-10) return null;
+    } else if (Math.abs(det) < 1e-10) {
+      return null;
+    }
+    const invDet = 1 / det;
+    const tx = this.origin.x - a.x, ty = this.origin.y - a.y, tz = this.origin.z - a.z;
+    const u = (tx * px + ty * py + tz * pz) * invDet;
+    if (u < 0 || u > 1) return null;
+    // qvec = tvec x e1
+    const qx = ty * e1z - tz * e1y;
+    const qy = tz * e1x - tx * e1z;
+    const qz = tx * e1y - ty * e1x;
+    const v = (dx * qx + dy * qy + dz * qz) * invDet;
+    if (v < 0 || u + v > 1) return null;
+    const t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+    if (t < 0) return null;
+    return this.at(t, target);
+  }
+}
+
+export class Line3 {
+  readonly start: Vector3;
+  readonly end: Vector3;
+
+  constructor(start = new Vector3(), end = new Vector3()) {
+    this.start = start.clone();
+    this.end = end.clone();
+  }
+
+  set(start: Vector3, end: Vector3): this {
+    this.start.copy(start);
+    this.end.copy(end);
+    return this;
+  }
+
+  copy(line: Line3): this {
+    this.start.copy(line.start);
+    this.end.copy(line.end);
+    return this;
+  }
+
+  clone(): Line3 {
+    return new Line3(this.start, this.end);
+  }
+
+  getCenter(target = new Vector3()): Vector3 {
+    return target.addVectors(this.start, this.end).multiplyScalar(0.5);
+  }
+
+  delta(target = new Vector3()): Vector3 {
+    return target.subVectors(this.end, this.start);
+  }
+
+  distanceSq(): number {
+    return this.start.distanceToSquared(this.end);
+  }
+
+  distance(): number {
+    return this.start.distanceTo(this.end);
+  }
+
+  at(t: number, target = new Vector3()): Vector3 {
+    return this.delta(target).multiplyScalar(t).add(this.start);
+  }
+
+  closestPointToPointParameter(point: Vector3, clampToLine = false): number {
+    const sx = point.x - this.start.x, sy = point.y - this.start.y, sz = point.z - this.start.z;
+    const ex = this.end.x - this.start.x, ey = this.end.y - this.start.y, ez = this.end.z - this.start.z;
+    const lenSq = ex * ex + ey * ey + ez * ez;
+    let t = lenSq > 1e-12 ? (sx * ex + sy * ey + sz * ez) / lenSq : 0;
+    if (clampToLine) t = MathUtils.clamp(t, 0, 1);
+    return t;
+  }
+
+  closestPointToPoint(point: Vector3, clampToLine = false, target = new Vector3()): Vector3 {
+    return this.at(this.closestPointToPointParameter(point, clampToLine), target);
+  }
+
+  applyMatrix4(matrix: Matrix4): this {
+    this.start.applyMatrix4(matrix);
+    this.end.applyMatrix4(matrix);
+    return this;
+  }
+}
+
+export class Triangle {
+  readonly a: Vector3;
+  readonly b: Vector3;
+  readonly c: Vector3;
+
+  constructor(a = new Vector3(), b = new Vector3(), c = new Vector3()) {
+    this.a = a.clone();
+    this.b = b.clone();
+    this.c = c.clone();
+  }
+
+  set(a: Vector3, b: Vector3, c: Vector3): this {
+    this.a.copy(a);
+    this.b.copy(b);
+    this.c.copy(c);
+    return this;
+  }
+
+  copy(tri: Triangle): this {
+    this.a.copy(tri.a);
+    this.b.copy(tri.b);
+    this.c.copy(tri.c);
+    return this;
+  }
+
+  clone(): Triangle {
+    return new Triangle(this.a, this.b, this.c);
+  }
+
+  getArea(): number {
+    const e1x = this.b.x - this.a.x, e1y = this.b.y - this.a.y, e1z = this.b.z - this.a.z;
+    const e2x = this.c.x - this.a.x, e2y = this.c.y - this.a.y, e2z = this.c.z - this.a.z;
+    const cx = e1y * e2z - e1z * e2y;
+    const cy = e1z * e2x - e1x * e2z;
+    const cz = e1x * e2y - e1y * e2x;
+    return 0.5 * Math.hypot(cx, cy, cz);
+  }
+
+  getMidpoint(target = new Vector3()): Vector3 {
+    return target.set(
+      (this.a.x + this.b.x + this.c.x) / 3,
+      (this.a.y + this.b.y + this.c.y) / 3,
+      (this.a.z + this.b.z + this.c.z) / 3,
+    );
+  }
+
+  getNormal(target = new Vector3()): Vector3 {
+    const e1x = this.b.x - this.a.x, e1y = this.b.y - this.a.y, e1z = this.b.z - this.a.z;
+    const e2x = this.c.x - this.a.x, e2y = this.c.y - this.a.y, e2z = this.c.z - this.a.z;
+    target.set(
+      e1y * e2z - e1z * e2y,
+      e1z * e2x - e1x * e2z,
+      e1x * e2y - e1y * e2x,
+    );
+    const len = target.length();
+    return len > 1e-10 ? target.multiplyScalar(1 / len) : target.set(0, 0, 0);
+  }
+
+  getBarycoord(point: Vector3, target = new Vector3()): Vector3 | null {
+    const v0x = this.c.x - this.a.x, v0y = this.c.y - this.a.y, v0z = this.c.z - this.a.z;
+    const v1x = this.b.x - this.a.x, v1y = this.b.y - this.a.y, v1z = this.b.z - this.a.z;
+    const v2x = point.x - this.a.x, v2y = point.y - this.a.y, v2z = point.z - this.a.z;
+    const dot00 = v0x * v0x + v0y * v0y + v0z * v0z;
+    const dot01 = v0x * v1x + v0y * v1y + v0z * v1z;
+    const dot02 = v0x * v2x + v0y * v2y + v0z * v2z;
+    const dot11 = v1x * v1x + v1y * v1y + v1z * v1z;
+    const dot12 = v1x * v2x + v1y * v2y + v1z * v2z;
+    const denom = dot00 * dot11 - dot01 * dot01;
+    if (Math.abs(denom) < 1e-12) return null;
+    const inv = 1 / denom;
+    const u = (dot11 * dot02 - dot01 * dot12) * inv; // weight for c
+    const v = (dot00 * dot12 - dot01 * dot02) * inv; // weight for b
+    return target.set(1 - u - v, v, u);
+  }
+
+  containsPoint(point: Vector3): boolean {
+    const bary = this.getBarycoord(point, _tmpVec3);
+    if (!bary) return false;
+    return bary.x >= -1e-6 && bary.y >= -1e-6 && bary.z >= -1e-6 && bary.x + bary.y + bary.z <= 1 + 1e-6;
+  }
+
+  closestPointToPoint(point: Vector3, target = new Vector3()): Vector3 {
+    const a = this.a, b = this.b, c = this.c;
+    const abx = b.x - a.x, aby = b.y - a.y, abz = b.z - a.z;
+    const acx = c.x - a.x, acy = c.y - a.y, acz = c.z - a.z;
+    const apx = point.x - a.x, apy = point.y - a.y, apz = point.z - a.z;
+    const d1 = abx * apx + aby * apy + abz * apz;
+    const d2 = acx * apx + acy * apy + acz * apz;
+    if (d1 <= 0 && d2 <= 0) return target.copy(a);
+
+    const bpx = point.x - b.x, bpy = point.y - b.y, bpz = point.z - b.z;
+    const d3 = abx * bpx + aby * bpy + abz * bpz;
+    const d4 = acx * bpx + acy * bpy + acz * bpz;
+    if (d3 >= 0 && d4 <= d3) return target.copy(b);
+
+    const vc = d1 * d4 - d3 * d2;
+    if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+      const v = d1 / (d1 - d3);
+      return target.set(a.x + v * abx, a.y + v * aby, a.z + v * abz);
+    }
+
+    const cpx = point.x - c.x, cpy = point.y - c.y, cpz = point.z - c.z;
+    const d5 = abx * cpx + aby * cpy + abz * cpz;
+    const d6 = acx * cpx + acy * cpy + acz * cpz;
+    if (d6 >= 0 && d5 <= d6) return target.copy(c);
+
+    const vb = d5 * d2 - d1 * d6;
+    if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+      const w = d2 / (d2 - d6);
+      return target.set(a.x + w * acx, a.y + w * acy, a.z + w * acz);
+    }
+
+    const va = d3 * d6 - d5 * d4;
+    if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+      const w = (d4 - d3) / (d4 - d3 + (d5 - d6));
+      return target.set(b.x + w * (c.x - b.x), b.y + w * (c.y - b.y), b.z + w * (c.z - b.z));
+    }
+
+    const denom = 1 / (va + vb + vc);
+    const v = vb * denom;
+    const w = vc * denom;
+    return target.set(a.x + abx * v + acx * w, a.y + aby * v + acy * w, a.z + abz * v + acz * w);
+  }
 }
 
 export class Frustum {
@@ -1796,6 +2162,7 @@ export class BufferGeometry {
       }
       this._baryGeo.bounds = computeBoundingSphereFromVertices(verts);
       this.boundingBox = null;
+      this.boundingSphere = null;
     } else if (name === 'normal') {
       if (this._baryGeo.vertexCount < vCount) this._ensureVertexCount(vCount);
       const verts = this._baryGeo.vertices;
@@ -5014,7 +5381,7 @@ export class Clock {
  * powered directly by Bary's spherical orbit controller with CAD zoom-to-cursor, ViewCube presets,
  * keyboard panning, and both `PerspectiveCamera` & `OrthographicCamera` support.
  */
-export class OrbitControls {
+export class OrbitControls extends EventDispatcher {
   readonly object: PerspectiveCamera | OrthographicCamera;
   readonly domElement: HTMLElement;
   readonly target = new Vector3();
@@ -5028,6 +5395,7 @@ export class OrbitControls {
     domElement: HTMLElement,
     options: OrbitControlsOptions = {},
   ) {
+    super();
     this.object = object;
     this.domElement = domElement;
     const isOrtho = object instanceof OrthographicCamera;
@@ -5046,7 +5414,14 @@ export class OrbitControls {
       projection: isOrtho ? 'orthographic' : 'perspective',
       orthoHalfHeight: halfH,
     });
-    this.inner = new EngineOrbitControls(this.engineCam, domElement, options);
+    const userOnChange = options.onChange;
+    this.inner = new EngineOrbitControls(this.engineCam, domElement, {
+      ...options,
+      onChange: () => {
+        userOnChange?.();
+        this.dispatchEvent({ type: 'change' });
+      },
+    });
     this.target._onChange = () => {
       this.targetDirty = true;
     };

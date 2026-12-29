@@ -1394,4 +1394,85 @@ describe('bary/three — v2.4.0 Drop-In Three.js Compatibility Layer', () => {
       g.createImageBitmap = prevBitmap;
     }
   });
+
+  it('provides EventDispatcher on OrbitControls, Box2, Line3, Triangle & Ray.intersectTriangle (v2.4.84)', () => {
+    // EventDispatcher standalone + OrbitControls 'change' event wiring
+    const listeners = new Map<string, Array<(e: unknown) => void>>();
+    const mockEl = {
+      addEventListener(type: string, fn: (e: unknown) => void) {
+        (listeners.get(type) ?? (listeners.set(type, []), listeners.get(type)!)).push(fn);
+      },
+      removeEventListener() {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+    };
+    const cam = new THREE.PerspectiveCamera(45, 4 / 3, 0.1, 100);
+    cam.position.set(0, 0, 10);
+    const controls = new THREE.OrbitControls(cam, mockEl as unknown as HTMLElement, { enableDamping: false });
+    let changeCount = 0;
+    const onChange = (ev: THREE.BaseEvent) => {
+      expect(ev.type).toBe('change');
+      expect(ev.target).toBe(controls);
+      changeCount++;
+    };
+    controls.addEventListener('change', onChange);
+    expect(controls.hasEventListener('change', onChange)).toBe(true);
+    controls.setViewPreset('top', { durationSec: 0, radius: 10 });
+    controls.update(1 / 60);
+    expect(changeCount).toBeGreaterThanOrEqual(1);
+    const beforeRemove = changeCount;
+    controls.removeEventListener('change', onChange);
+    expect(controls.hasEventListener('change', onChange)).toBe(false);
+    controls.setViewPreset('front', { durationSec: 0, radius: 10 });
+    controls.update(1 / 60);
+    expect(changeCount).toBe(beforeRemove);
+    controls.dispose();
+
+    // Box2
+    const b2 = new THREE.Box2().setFromPoints([new THREE.Vector2(-2, 1), new THREE.Vector2(4, 5)]);
+    expect(b2.getCenter().toArray()).toEqual([1, 3]);
+    expect(b2.getSize().toArray()).toEqual([6, 4]);
+    expect(b2.containsPoint(new THREE.Vector2(0, 2))).toBe(true);
+    expect(b2.distanceToPoint(new THREE.Vector2(7, 5))).toBeCloseTo(3, 5);
+
+    // Line3
+    const line = new THREE.Line3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(10, 0, 0));
+    expect(line.distance()).toBeCloseTo(10, 5);
+    expect(line.getCenter().x).toBeCloseTo(5, 5);
+    const closestOnLine = line.closestPointToPoint(new THREE.Vector3(3, 4, 0), true);
+    expect(closestOnLine.x).toBeCloseTo(3, 5);
+    expect(closestOnLine.y).toBeCloseTo(0, 5);
+
+    // Triangle & Möller–Trumbore Ray.intersectTriangle
+    const a = new THREE.Vector3(0, 0, 0);
+    const b = new THREE.Vector3(4, 0, 0);
+    const c = new THREE.Vector3(0, 4, 0);
+    const tri = new THREE.Triangle(a, b, c);
+    expect(tri.getArea()).toBeCloseTo(8, 5);
+    expect(tri.getNormal().z).toBeCloseTo(1, 5);
+    expect(tri.containsPoint(new THREE.Vector3(1, 1, 0))).toBe(true);
+    expect(tri.containsPoint(new THREE.Vector3(3, 3, 0))).toBe(false);
+    const clampedTri = tri.closestPointToPoint(new THREE.Vector3(3, 3, 2));
+    expect(clampedTri.x).toBeCloseTo(2, 4);
+    expect(clampedTri.y).toBeCloseTo(2, 4);
+    expect(clampedTri.z).toBeCloseTo(0, 4);
+
+    // Front-facing ray hits at z=0, back-facing culled when backfaceCulling=true
+    const frontRay = new THREE.Ray(new THREE.Vector3(1, 1, 5), new THREE.Vector3(0, 0, -1));
+    const hit = frontRay.intersectTriangle(a, b, c, true);
+    expect(hit).not.toBeNull();
+    expect(hit!.x).toBeCloseTo(1, 5);
+    expect(hit!.y).toBeCloseTo(1, 5);
+    expect(hit!.z).toBeCloseTo(0, 5);
+    const backRay = new THREE.Ray(new THREE.Vector3(1, 1, -5), new THREE.Vector3(0, 0, 1));
+    expect(backRay.intersectTriangle(a, b, c, true)).toBeNull();
+    expect(backRay.intersectTriangle(a, b, c, false)).not.toBeNull();
+
+    // BufferGeometry.setAttribute('position', ...) invalidates cached boundingSphere
+    const bg = new THREE.BufferGeometry();
+    bg.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
+    expect(bg.computeBoundingSphere().radius).toBeLessThan(2);
+    bg.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 10, 0, 0, 0, 10, 0], 3));
+    expect(bg.boundingSphere).toBeNull();
+    expect(bg.computeBoundingSphere().radius).toBeGreaterThan(5);
+  });
 });

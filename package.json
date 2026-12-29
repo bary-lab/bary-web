@@ -1,6 +1,6 @@
 {
   "name": "bary-monorepo",
-  "version": "2.4.83",
+  "version": "2.4.84",
   "private": true,
   "type": "module",
   "workspaces": [

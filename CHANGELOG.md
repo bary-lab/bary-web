@@ -2,6 +2,16 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.84] - 2026-12-29
+
+### Fixed & Added — `bary/three` `EventDispatcher` (`OrbitControls` `'change'`), `Box2`, `Line3`, `Triangle` & Möller–Trumbore `Ray.intersectTriangle()` (`0 B` WASM Growth)
+- **Event System & Camera Controls (`packages/engine/src/compat/three.ts`, `compat-three.test.ts`)**:
+  - Added Three.js-compatible `EventDispatcher` (`addEventListener`, `hasEventListener`, `removeEventListener`, `dispatchEvent`) and extended `THREE.OrbitControls` from it so `controls.addEventListener('change', fn)` fires cleanly on camera pose updates for on-demand rendering and CAD HUDs.
+- **2D/3D Computational Geometry Primitives**:
+  - Added `Box2`, `Line3`, `Triangle` (`getArea`, `getMidpoint`, `getNormal`, `getBarycoord`, `containsPoint`, `closestPointToPoint`), and exact Möller–Trumbore `Ray.intersectTriangle(a, b, c, backfaceCulling, target)` with optional backface culling.
+- **Cached Bounds Fix**:
+  - Fixed `BufferGeometry.setAttribute('position', ...)` leaving a stale `boundingSphere` cached after dynamic vertex updates (**0 B WASM growth**).
+
 ## [2.4.83] - 2026-12-29
 
 ### Fixed & Added — `bary/three` `Color(r,g,b)`/HSL/CSS Parsing, Full `Vector2` Math & `TextureLoader` (`0 B` WASM Growth)
