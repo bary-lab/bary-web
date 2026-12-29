@@ -1343,4 +1343,55 @@ describe('bary/three — v2.4.0 Drop-In Three.js Compatibility Layer', () => {
     expect(basic.map).toBe(tex);
     expect(basic.toBaryDescriptor().unlit).toBe(true);
   });
+
+  it('supports Color(r,g,b)/#rgb/CSS/HSL, full Vector2 algebra & TextureLoader (v2.4.83)', async () => {
+    // 3-arg linear RGB constructor (must NOT treat r=1 as hex 0x000001!)
+    const cRgb = new THREE.Color(1, 0.5, 0.25);
+    expect(cRgb.r).toBeCloseTo(1, 5);
+    expect(cRgb.g).toBeCloseTo(0.5, 5);
+    expect(cRgb.b).toBeCloseTo(0.25, 5);
+
+    // 3-char hex shorthand, rgb() CSS string & named CSS color
+    const cShort = new THREE.Color('#f0a');
+    expect(cShort.getHexString()).toBe('ff00aa');
+    const cCss = new THREE.Color('rgb(255, 0, 0)');
+    expect(cCss.r).toBeCloseTo(1, 4);
+    expect(cCss.g).toBeCloseTo(0, 4);
+    const cNamed = new THREE.Color('gold');
+    expect(cNamed.getHexString()).toBe('ffd700');
+
+    // HSL round-trip & offsetHSL
+    const cHsl = new THREE.Color().setHSL(0.25, 0.8, 0.5);
+    const hslOut = cHsl.getHSL({ h: 0, s: 0, l: 0 });
+    expect(hslOut.h).toBeCloseTo(0.25, 4);
+    expect(hslOut.s).toBeCloseTo(0.8, 4);
+    expect(hslOut.l).toBeCloseTo(0.5, 4);
+    expect(cHsl.clone().multiplyScalar(0.5).r).toBeCloseTo(cHsl.r * 0.5, 5);
+
+    // Vector2 full algebra
+    const v2a = new THREE.Vector2(3, 4);
+    expect(v2a.length()).toBeCloseTo(5, 5);
+    expect(v2a.clone().normalize().length()).toBeCloseTo(1, 5);
+    expect(v2a.dot(new THREE.Vector2(1, 2))).toBe(11);
+    expect(v2a.cross(new THREE.Vector2(1, 2))).toBe(2);
+    expect(v2a.distanceTo(new THREE.Vector2(0, 0))).toBeCloseTo(5, 5);
+    expect(v2a.clone().lerp(new THREE.Vector2(13, 14), 0.5).toArray()).toEqual([8, 9]);
+
+    // TextureLoader with mocked fetch + createImageBitmap
+    const g = globalThis as unknown as Record<string, unknown>;
+    const prevFetch = g.fetch;
+    const prevBitmap = g.createImageBitmap;
+    const fakeBitmap = { width: 32, height: 32, close() {} };
+    g.fetch = async (url: string) => ({ ok: url === '/assets/wood.png', status: 200, blob: async () => new Blob() });
+    g.createImageBitmap = async () => fakeBitmap;
+    try {
+      const loader = new THREE.TextureLoader().setPath('/assets/');
+      const loaded = await loader.loadAsync('wood.png');
+      expect(loaded.image).toBe(fakeBitmap);
+      expect(loaded.version).toBeGreaterThan(0);
+    } finally {
+      g.fetch = prevFetch;
+      g.createImageBitmap = prevBitmap;
+    }
+  });
 });

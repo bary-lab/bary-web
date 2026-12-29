@@ -2,6 +2,15 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.83] - 2026-12-29
+
+### Fixed & Added — `bary/three` `Color(r,g,b)`/HSL/CSS Parsing, Full `Vector2` Math & `TextureLoader` (`0 B` WASM Growth)
+- **`THREE.Color` Drop-In Fix (`packages/engine/src/compat/three.ts`, `compat-three.test.ts`)**:
+  - Fixed `new THREE.Color(r, g, b)` 3-argument constructor (previously misinterpreted `r` as a packed hex integer), added 3-char `#rgb` shorthand, `rgb(...)` / named CSS colors, `setHSL()` / `getHSL()` / `offsetHSL()`, `setHex()`, `getHexString()`, `getStyle()`, `add()`, `multiply()`, `multiplyScalar()`, and `equals()`.
+- **`THREE.Vector2` & `THREE.TextureLoader`**:
+  - Completed `Vector2` algebra (`add`, `sub`, `multiply`, `multiplyScalar`, `divideScalar`, `dot`, `cross`, `length`, `lengthSq`, `distanceTo`, `distanceToSquared`, `normalize`, `negate`, `lerp`, `equals`, `setScalar`, `fromArray`, `toArray`).
+  - Added drop-in `TextureLoader` (`load()`, `loadAsync()`, `setPath()`, `setCrossOrigin()`) populating `THREE.Texture` with automatic `needsUpdate = true` refresh (**0 B WASM growth**).
+
 ## [2.4.82] - 2026-12-29
 
 ### Added — `bary/three` `MathUtils`, `Spherical`, `Cylindrical` & `MeshBasicMaterial.map` (`0 B` WASM Growth)

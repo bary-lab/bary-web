@@ -170,32 +170,84 @@ function linearToSrgb(c: number): number {
   return clamped <= 0.0031308 ? clamped * 12.92 : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
 }
 
+const CSS_COLOR_NAMES: Record<string, number> = {
+  black: 0x000000, white: 0xffffff, red: 0xff0000, green: 0x008000, blue: 0x0000ff,
+  yellow: 0xffff00, cyan: 0x00ffff, magenta: 0xff00ff, silver: 0xc0c0c0, gray: 0x808080,
+  grey: 0x808080, maroon: 0x800000, olive: 0x808000, lime: 0x00ff00, aqua: 0x00ffff,
+  teal: 0x008080, navy: 0x000080, fuchsia: 0xff00ff, purple: 0x800080, orange: 0xffa500,
+  gold: 0xffd700, coral: 0xff7f50, crimson: 0xdc143c, indigo: 0x4b0082, violet: 0xee82ee,
+  pink: 0xffc0cb, brown: 0xa52a2a, beige: 0xf5f5dc, ivory: 0xfffff0, skyblue: 0x87ceeb,
+  steelblue: 0x4682b4, slategray: 0x708090, darkgray: 0xa9a9a9, lightgray: 0xd3d3d3,
+};
+
+function hue2rgb(p: number, q: number, t: number): number {
+  let u = t;
+  if (u < 0) u += 1;
+  if (u > 1) u -= 1;
+  if (u < 1 / 6) return p + (q - p) * 6 * u;
+  if (u < 1 / 2) return q;
+  if (u < 2 / 3) return p + (q - p) * 6 * (2 / 3 - u);
+  return p;
+}
+
 export class Color {
   r = 1;
   g = 1;
   b = 1;
 
-  constructor(value?: number | string | Color) {
-    if (value !== undefined) this.set(value);
+  constructor(rOrValue?: number | string | Color, g?: number, b?: number) {
+    if (g !== undefined && b !== undefined && typeof rOrValue === 'number') {
+      this.setRGB(rOrValue, g, b);
+    } else if (rOrValue !== undefined) {
+      this.set(rOrValue);
+    }
   }
 
   set(value: number | string | Color): this {
     if (value instanceof Color) {
-      this.r = value.r;
-      this.g = value.g;
-      this.b = value.b;
-      return this;
+      return this.copy(value);
     }
     if (typeof value === 'number') {
-      const hex = value | 0;
-      this.r = srgbToLinear(((hex >> 16) & 255) / 255);
-      this.g = srgbToLinear(((hex >> 8) & 255) / 255);
-      this.b = srgbToLinear((hex & 255) / 255);
+      return this.setHex(value);
+    }
+    if (typeof value === 'string') {
+      return this.setStyle(value);
+    }
+    return this;
+  }
+
+  setHex(hex: number): this {
+    const h = Math.floor(hex);
+    this.r = srgbToLinear(((h >> 16) & 255) / 255);
+    this.g = srgbToLinear(((h >> 8) & 255) / 255);
+    this.b = srgbToLinear((h & 255) / 255);
+    return this;
+  }
+
+  setStyle(style: string): this {
+    const s = style.trim().toLowerCase();
+    if (s.startsWith('#')) {
+      const hexStr = s.slice(1);
+      if (hexStr.length === 3) {
+        const r = parseInt(hexStr[0] + hexStr[0], 16);
+        const g = parseInt(hexStr[1] + hexStr[1], 16);
+        const b = parseInt(hexStr[2] + hexStr[2], 16);
+        return this.setHex((r << 16) | (g << 8) | b);
+      }
+      if (hexStr.length >= 6) {
+        return this.setHex(parseInt(hexStr.slice(0, 6), 16));
+      }
       return this;
     }
-    if (typeof value === 'string' && value.startsWith('#')) {
-      const hex = parseInt(value.slice(1), 16);
-      return this.set(hex);
+    const rgbMatch = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/.exec(s);
+    if (rgbMatch) {
+      this.r = srgbToLinear(MathUtils.clamp(parseFloat(rgbMatch[1]) / 255, 0, 1));
+      this.g = srgbToLinear(MathUtils.clamp(parseFloat(rgbMatch[2]) / 255, 0, 1));
+      this.b = srgbToLinear(MathUtils.clamp(parseFloat(rgbMatch[3]) / 255, 0, 1));
+      return this;
+    }
+    if (s in CSS_COLOR_NAMES) {
+      return this.setHex(CSS_COLOR_NAMES[s]);
     }
     return this;
   }
@@ -205,6 +257,48 @@ export class Color {
     this.g = g;
     this.b = b;
     return this;
+  }
+
+  setHSL(h: number, s: number, l: number): this {
+    const hue = MathUtils.euclideanModulo(h, 1);
+    const sat = MathUtils.clamp(s, 0, 1);
+    const lig = MathUtils.clamp(l, 0, 1);
+    if (sat === 0) {
+      this.r = this.g = this.b = lig;
+    } else {
+      const p = lig <= 0.5 ? lig * (1 + sat) : lig + sat - lig * sat;
+      const q = 2 * lig - p;
+      this.r = hue2rgb(q, p, hue + 1 / 3);
+      this.g = hue2rgb(q, p, hue);
+      this.b = hue2rgb(q, p, hue - 1 / 3);
+    }
+    return this;
+  }
+
+  getHSL(target: { h: number; s: number; l: number }): { h: number; s: number; l: number } {
+    const r = this.r, g = this.g, b = this.b;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    let h = 0;
+    let s = 0;
+    const l = (min + max) * 0.5;
+    if (min !== max) {
+      const d = max - min;
+      s = l <= 0.5 ? d / (max + min) : d / (2 - max - min);
+      if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+      else if (max === g) h = (b - r) / d + 2;
+      else h = (r - g) / d + 4;
+      h /= 6;
+    }
+    target.h = h;
+    target.s = s;
+    target.l = l;
+    return target;
+  }
+
+  offsetHSL(h: number, s: number, l: number): this {
+    const hsl = this.getHSL({ h: 0, s: 0, l: 0 });
+    return this.setHSL(hsl.h + h, hsl.s + s, hsl.l + l);
   }
 
   copy(color: Color): this {
@@ -222,11 +316,47 @@ export class Color {
     return c;
   }
 
+  add(color: Color): this {
+    this.r += color.r;
+    this.g += color.g;
+    this.b += color.b;
+    return this;
+  }
+
+  multiply(color: Color): this {
+    this.r *= color.r;
+    this.g *= color.g;
+    this.b *= color.b;
+    return this;
+  }
+
+  multiplyScalar(s: number): this {
+    this.r *= s;
+    this.g *= s;
+    this.b *= s;
+    return this;
+  }
+
+  equals(c: Color): boolean {
+    return this.r === c.r && this.g === c.g && this.b === c.b;
+  }
+
   getHex(): number {
     const r = Math.round(linearToSrgb(this.r) * 255) & 255;
     const g = Math.round(linearToSrgb(this.g) * 255) & 255;
     const b = Math.round(linearToSrgb(this.b) * 255) & 255;
     return (r << 16) | (g << 8) | b;
+  }
+
+  getHexString(): string {
+    return this.getHex().toString(16).padStart(6, '0');
+  }
+
+  getStyle(): string {
+    const r = Math.round(linearToSrgb(this.r) * 255);
+    const g = Math.round(linearToSrgb(this.g) * 255);
+    const b = Math.round(linearToSrgb(this.b) * 255);
+    return `rgb(${r},${g},${b})`;
   }
 
   toLinearTuple(): ColorRGB {
@@ -256,6 +386,12 @@ export class Vector2 {
     return this;
   }
 
+  setScalar(s: number): this {
+    this.x = s;
+    this.y = s;
+    return this;
+  }
+
   copy(v: Vector2): this {
     this.x = v.x;
     this.y = v.y;
@@ -264,6 +400,93 @@ export class Vector2 {
 
   clone(): Vector2 {
     return new Vector2(this.x, this.y);
+  }
+
+  add(v: Vector2): this {
+    this.x += v.x;
+    this.y += v.y;
+    return this;
+  }
+
+  sub(v: Vector2): this {
+    this.x -= v.x;
+    this.y -= v.y;
+    return this;
+  }
+
+  multiply(v: Vector2): this {
+    this.x *= v.x;
+    this.y *= v.y;
+    return this;
+  }
+
+  multiplyScalar(s: number): this {
+    this.x *= s;
+    this.y *= s;
+    return this;
+  }
+
+  divideScalar(s: number): this {
+    return this.multiplyScalar(s !== 0 ? 1 / s : 0);
+  }
+
+  negate(): this {
+    this.x = -this.x;
+    this.y = -this.y;
+    return this;
+  }
+
+  dot(v: Vector2): number {
+    return this.x * v.x + this.y * v.y;
+  }
+
+  cross(v: Vector2): number {
+    return this.x * v.y - this.y * v.x;
+  }
+
+  lengthSq(): number {
+    return this.x * this.x + this.y * this.y;
+  }
+
+  length(): number {
+    return Math.hypot(this.x, this.y);
+  }
+
+  normalize(): this {
+    const l = this.length();
+    return l > 0 ? this.divideScalar(l) : this;
+  }
+
+  distanceToSquared(v: Vector2): number {
+    const dx = this.x - v.x;
+    const dy = this.y - v.y;
+    return dx * dx + dy * dy;
+  }
+
+  distanceTo(v: Vector2): number {
+    return Math.hypot(this.x - v.x, this.y - v.y);
+  }
+
+  lerp(v: Vector2, alpha: number): this {
+    this.x += (v.x - this.x) * alpha;
+    this.y += (v.y - this.y) * alpha;
+    return this;
+  }
+
+  equals(v: Vector2): boolean {
+    return this.x === v.x && this.y === v.y;
+  }
+
+  fromArray(arr: ArrayLike<number>, offset = 0): this {
+    this.x = arr[offset];
+    this.y = arr[offset + 1];
+    return this;
+  }
+
+  toArray(arr: number[] = [], offset = 0): number[] {
+    arr[offset] = this.x;
+    arr[offset + 1] = this.y;
+    return arr;
   }
 }
 
@@ -2004,6 +2227,62 @@ export class CanvasTexture extends Texture {
     out.flipY = this.flipY;
     out.generateMipmaps = this.generateMipmaps;
     return out;
+  }
+}
+
+/** Three.js-compatible asynchronous image URL loader (`new THREE.TextureLoader().load(url)`). */
+export class TextureLoader {
+  path = '';
+  crossOrigin = 'anonymous';
+
+  setPath(path: string): this {
+    this.path = path;
+    return this;
+  }
+
+  setCrossOrigin(crossOrigin: string): this {
+    this.crossOrigin = crossOrigin;
+    return this;
+  }
+
+  load(
+    url: string,
+    onLoad?: (texture: Texture) => void,
+    _onProgress?: (event: ProgressEvent) => void,
+    onError?: (err: unknown) => void,
+  ): Texture {
+    const texture = new Texture();
+    const resolved = this.path ? `${this.path}${url}` : url;
+    this.fetchImage(resolved)
+      .then((img) => {
+        texture.image = img;
+        texture.needsUpdate = true;
+        onLoad?.(texture);
+      })
+      .catch((err) => {
+        onError?.(err);
+      });
+    return texture;
+  }
+
+  async loadAsync(url: string): Promise<Texture> {
+    const resolved = this.path ? `${this.path}${url}` : url;
+    const texture = new Texture();
+    texture.image = await this.fetchImage(resolved);
+    texture.needsUpdate = true;
+    return texture;
+  }
+
+  private async fetchImage(url: string): Promise<ThreeTextureImage> {
+    const res = await fetch(url);
+    if (!res.ok) {
+      throw new Error(`TextureLoader failed to fetch "${url}" (HTTP ${res.status})`);
+    }
+    const blob = await res.blob();
+    if (typeof createImageBitmap === 'function') {
+      return createImageBitmap(blob, { colorSpaceConversion: 'none' });
+    }
+    throw new Error('TextureLoader requires createImageBitmap in the current runtime');
   }
 }
 
