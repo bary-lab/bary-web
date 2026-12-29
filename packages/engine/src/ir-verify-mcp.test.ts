@@ -435,6 +435,7 @@ describe('bary v2.2.0 — BarySceneIR v1, verify-3d, HTML exporter & MCP server'
         'bary_patch_ir',
         'bary_export_html',
         'bary_generate_demo_scene',
+        'bary_inspect_scene',
       ]);
 
       // 1. Generate broken demo scene
@@ -595,7 +596,7 @@ describe('bary v2.2.0 — BarySceneIR v1, verify-3d, HTML exporter & MCP server'
 
       expect(lines.length).toBe(6);
       expect(lines.map((r) => r.id)).toEqual([1, 2, 3, 4, 5, 6]);
-      expect((lines[1].result as { tools: unknown[] }).tools.length).toBe(7);
+      expect((lines[1].result as { tools: unknown[] }).tools.length).toBe(8);
       expect((lines[3].result as { structuredContent: { passed: boolean } }).structuredContent.passed).toBe(false);
       expect((lines[4].result as { structuredContent: { fixed: boolean; after: { score: number } } }).structuredContent.fixed).toBe(true);
       expect((lines[4].result as { structuredContent: { after: { score: number } } }).structuredContent.after.score).toBe(100);
@@ -644,6 +645,76 @@ describe('bary v2.2.0 — BarySceneIR v1, verify-3d, HTML exporter & MCP server'
       nishitaIR.environment.sunElevationDeg = -10; // below horizon -> dark night
       const nightAudit = verifySceneIR(nishitaIR);
       expect(nightAudit.issues.some((i) => i.code === 'DARK_SCENE')).toBe(true);
+    });
+
+    it('supports bary_inspect_scene, MCP resources/list & resources/read, and multi-header Content-Length framing (v2.4.71)', async () => {
+      const server = new BaryMcpServer();
+
+      // 1. resources/list & resources/read
+      const resList = await server.handleMessage({ jsonrpc: '2.0', id: 10, method: 'resources/list' });
+      const resources = (resList?.result as { resources: Array<{ uri: string }> }).resources;
+      expect(resources.map((r) => r.uri)).toEqual(['bary://server/info', 'bary://schema/ir-v1']);
+
+      const schemaRead = await server.handleMessage({
+        jsonrpc: '2.0',
+        id: 11,
+        method: 'resources/read',
+        params: { uri: 'bary://schema/ir-v1' },
+      });
+      const schemaContent = JSON.parse(
+        (schemaRead?.result as { contents: Array<{ text: string }> }).contents[0].text,
+      ) as { lightUnits: string[]; materialTextureSlots: string[] };
+      expect(schemaContent.lightUnits).toContain('watts');
+      expect(schemaContent.materialTextureSlots).toContain('anisotropyTextureId');
+
+      const missingRead = await server.handleMessage({
+        jsonrpc: '2.0',
+        id: 12,
+        method: 'resources/read',
+        params: { uri: 'bary://does/not/exist' },
+      });
+      expect(missingRead?.error?.code).toBe(-32002);
+
+      // 2. bary_inspect_scene tool returns accurate counts, worldBounds, activeCamera, lights & textures
+      const ir = generateDemoSceneIR('clean');
+      const png1x1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
+      ir.textures = [{ id: 'tex_0', name: 'Plate', width: 64, height: 64, srgb: true, dataUri: png1x1 }];
+      ir.materials[0].albedoTextureId = 'tex_0';
+      ir.lights[0].unit = 'lux';
+
+      const inspect = await server.handleMessage({
+        jsonrpc: '2.0',
+        id: 13,
+        method: 'tools/call',
+        params: { name: 'bary_inspect_scene', arguments: { ir } },
+      });
+      const manifest = (
+        inspect?.result as {
+          structuredContent: {
+            counts: { nodes: number; textures: number; materials: number; lights: number };
+            worldBounds: { min: number[]; max: number[] };
+            lights: Array<{ unit: string }>;
+            materials: Array<{ hasTextures: boolean }>;
+          };
+        }
+      ).structuredContent;
+      expect(manifest.counts.nodes).toBe(ir.nodes.length);
+      expect(manifest.counts.textures).toBe(1);
+      expect(manifest.worldBounds.max[1]).toBeGreaterThan(manifest.worldBounds.min[1]);
+      expect(manifest.lights[0].unit).toBe('lux');
+      expect(manifest.materials[0].hasTextures).toBe(true);
+
+      // 3. Multi-header LSP/MCP Content-Type + Content-Length framing parses cleanly across split chunks
+      const parser = new McpStreamFramingParser();
+      const body = JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'ping' });
+      const frame =
+        `Content-Type: application/vscode-jsonrpc; charset=utf-8\r\n` +
+        `Content-Length: ${Buffer.byteLength(body, 'utf8')}\r\n\r\n` +
+        body;
+      expect(parser.feed(frame.slice(0, 35))).toEqual([]);
+      const parsedMsgs = parser.feed(frame.slice(35));
+      expect(parser.detectedMode).toBe('content-length');
+      expect(parsedMsgs).toEqual([body]);
     });
   });
 });

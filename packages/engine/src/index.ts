@@ -287,6 +287,7 @@ export {
   type IRPhysics,
   type IRPhysicsBodyType,
   type IRSceneLike,
+  type IRTexture,
   type IRToneMapping,
   type IRValidationIssue,
   type SceneIRBinding,
@@ -321,6 +322,7 @@ export {
 } from './export/index.js';
 export {
   BARY_MCP_PROTOCOL_VERSION,
+  BARY_MCP_RESOURCES,
   BARY_MCP_SERVER_NAME,
   BARY_MCP_SERVER_VERSION,
   BARY_MCP_TOOLS,
@@ -332,6 +334,7 @@ export {
   type JsonRpcError,
   type JsonRpcRequest,
   type JsonRpcResponse,
+  type McpResourceDefinition,
   type McpToolCallResult,
   type McpToolDefinition,
 } from './mcp/index.js';

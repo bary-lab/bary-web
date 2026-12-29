@@ -2,6 +2,13 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.71] - 2026-12-29
+
+### Fixed & Added — MCP `bary_inspect_scene` Tool, `resources/list` + `resources/read` & Multi-Header `Content-Length` Framing Fix (`0 B` WASM Growth)
+- **MCP Server Ergonomics & Protocol Hardening (`packages/engine/src/mcp/{server,index}.ts`, `ir-verify-mcp.test.ts`)**:
+  - Fixed a real framing bug in `McpStreamFramingParser` where LSP/MCP clients sending `Content-Type: ...` before `Content-Length: N\r\n\r\n` failed header detection and fell through to line splitting.
+  - Added MCP `resources/list` and `resources/read` (`bary://server/info`, `bary://schema/ir-v1`) alongside the new `bary_inspect_scene` tool returning compact counts, world bounds, active camera, physical light units, and texture-binding summaries for LLM agents (**0 B WASM growth**).
+
 ## [2.4.70] - 2026-12-29
 
 ### Added — Official 70th-Patch Release: `BarySceneIR v1` Embedded PBR Textures & `normalScale` Wire Parity (`v2.4.66 → v2.4.70` Milestone, `0 B` WASM Growth)

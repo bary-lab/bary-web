@@ -6,18 +6,21 @@ import {
   type IRPatchOp,
 } from '../ir/bridge.js';
 import {
+  BARY_SCENE_IR_SCHEMA,
+  BARY_SCENE_IR_VERSION,
   parseSceneIR,
   safeParseSceneIR,
   serializeSceneIR,
   type BarySceneIR,
 } from '../ir/schema.js';
+import { computeWorldNodeGeometries } from '../verify/math3d.js';
 import { autoFixSceneIR, type AutoFixOptions } from '../verify/autofix.js';
 import { generateDemoSceneIR, type DemoSceneVariant } from '../verify/demoScene.js';
 import { verifySceneIR, type VerifyOptions } from '../verify/verify3d.js';
 
 export const BARY_MCP_PROTOCOL_VERSION = '2024-11-05' as const;
 export const BARY_MCP_SERVER_NAME = 'bary-mcp' as const;
-export const BARY_MCP_SERVER_VERSION = '2.4.6' as const;
+export const BARY_MCP_SERVER_VERSION = '2.4.71' as const;
 
 export interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -54,6 +57,28 @@ export interface McpToolCallResult {
   structuredContent?: unknown;
   isError?: boolean;
 }
+
+export interface McpResourceDefinition {
+  uri: string;
+  name: string;
+  description: string;
+  mimeType: string;
+}
+
+export const BARY_MCP_RESOURCES: McpResourceDefinition[] = [
+  {
+    uri: 'bary://server/info',
+    name: 'Bary MCP Server Info',
+    description: 'Runtime version, supported BarySceneIR schema, and registered MCP tool names.',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'bary://schema/ir-v1',
+    name: 'BarySceneIR v1 Schema Summary',
+    description: 'Canonical bary.scene.v1 collections, physical light units, PBR material fields, and embedded texture contract.',
+    mimeType: 'application/json',
+  },
+];
 
 export const BARY_MCP_TOOLS: McpToolDefinition[] = [
   {
@@ -160,6 +185,18 @@ export const BARY_MCP_TOOLS: McpToolDefinition[] = [
       },
     },
   },
+  {
+    name: 'bary_inspect_scene',
+    description:
+      'Return a compact LLM-friendly structural manifest of a BarySceneIR (node/material/texture/light/camera/animation counts, world bounds, active camera, physical light units, and quick health summary).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ir: { description: 'BarySceneIR JSON object or serialized JSON string.' },
+      },
+      required: ['ir'],
+    },
+  },
 ];
 
 function unwrapRawIR(input: unknown): BarySceneIR {
@@ -207,6 +244,58 @@ export class BaryMcpServer {
 
   listTools(): McpToolDefinition[] {
     return BARY_MCP_TOOLS;
+  }
+
+  listResources(): McpResourceDefinition[] {
+    return BARY_MCP_RESOURCES;
+  }
+
+  readResource(uri: string): { uri: string; mimeType: string; text: string } | null {
+    if (uri === 'bary://server/info') {
+      return {
+        uri,
+        mimeType: 'application/json',
+        text: JSON.stringify(
+          {
+            name: this.serverName,
+            version: this.serverVersion,
+            protocolVersion: BARY_MCP_PROTOCOL_VERSION,
+            sceneIrSchema: BARY_SCENE_IR_SCHEMA,
+            sceneIrVersion: BARY_SCENE_IR_VERSION,
+            tools: BARY_MCP_TOOLS.map((t) => t.name),
+          },
+          null,
+          2,
+        ),
+      };
+    }
+    if (uri === 'bary://schema/ir-v1') {
+      return {
+        uri,
+        mimeType: 'application/json',
+        text: JSON.stringify(
+          {
+            schema: BARY_SCENE_IR_SCHEMA,
+            version: BARY_SCENE_IR_VERSION,
+            collections: ['cameras', 'lights', 'materials', 'textures', 'nodes', 'animations'],
+            lightKinds: ['directional', 'point', 'spot', 'rectArea', 'diskArea'],
+            lightUnits: ['legacy', 'watts', 'candela', 'lux'],
+            alphaModes: ['opaque', 'mask', 'blend'],
+            toneMappings: ['agx-punchy', 'agx', 'aces', 'neutral'],
+            materialTextureSlots: [
+              'albedoTextureId',
+              'normalTextureId',
+              'metallicRoughnessTextureId',
+              'emissiveTextureId',
+              'anisotropyTextureId',
+            ],
+          },
+          null,
+          2,
+        ),
+      };
+    }
+    return null;
   }
 
   async callTool(name: string, args: Record<string, unknown> = {}): Promise<McpToolCallResult> {
@@ -306,6 +395,65 @@ export class BaryMcpServer {
           });
         }
 
+        case 'bary_inspect_scene': {
+          const ir = parseSceneIR(args.ir);
+          const worldGeos = computeWorldNodeGeometries(ir.nodes, new Set());
+          const bMin: [number, number, number] = [Infinity, Infinity, Infinity];
+          const bMax: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+          for (const g of worldGeos.values()) {
+            if (!g.node.visible || !g.node.geometry) continue;
+            for (let k = 0; k < 3; k++) {
+              if (g.aabbMin[k] < bMin[k]) bMin[k] = g.aabbMin[k];
+              if (g.aabbMax[k] > bMax[k]) bMax[k] = g.aabbMax[k];
+            }
+          }
+          const hasBounds = Number.isFinite(bMin[0]);
+          const activeCam = ir.cameras.find((c) => c.active) ?? ir.cameras[0] ?? null;
+          return okTool({
+            name: ir.meta.name,
+            schema: ir.schema,
+            version: ir.version,
+            generator: ir.meta.generator,
+            counts: {
+              nodes: ir.nodes.length,
+              visibleNodes: ir.nodes.filter((n) => n.visible).length,
+              materials: ir.materials.length,
+              textures: ir.textures?.length ?? 0,
+              lights: ir.lights.length,
+              cameras: ir.cameras.length,
+              animations: ir.animations?.length ?? 0,
+            },
+            worldBounds: hasBounds ? { min: bMin, max: bMax } : null,
+            activeCamera: activeCam
+              ? {
+                  id: activeCam.id,
+                  projection: activeCam.projection ?? 'perspective',
+                  position: activeCam.position,
+                  target: activeCam.target,
+                  fovDeg: activeCam.fovDeg,
+                }
+              : null,
+            lights: ir.lights.map((l) => ({
+              id: l.id,
+              kind: l.kind,
+              intensity: l.intensity,
+              unit: l.unit ?? 'legacy',
+            })),
+            materials: ir.materials.map((m) => ({
+              id: m.id,
+              name: m.name,
+              alphaMode: m.alphaMode ?? 'opaque',
+              hasTextures: Boolean(
+                m.albedoTextureId ||
+                  m.normalTextureId ||
+                  m.metallicRoughnessTextureId ||
+                  m.emissiveTextureId ||
+                  m.anisotropyTextureId,
+              ),
+            })),
+          });
+        }
+
         default:
           return errTool(`Unknown tool: "${name}".`);
       }
@@ -361,6 +509,7 @@ export class BaryMcpServer {
             protocolVersion: clientVersion || BARY_MCP_PROTOCOL_VERSION,
             capabilities: {
               tools: { listChanged: false },
+              resources: { subscribe: false, listChanged: false },
             },
             serverInfo: {
               name: this.serverName,
@@ -376,6 +525,45 @@ export class BaryMcpServer {
 
       case 'ping':
         return isNotification ? null : { jsonrpc: '2.0', id, result: {} };
+
+      case 'resources/list':
+        return isNotification
+          ? null
+          : {
+              jsonrpc: '2.0',
+              id,
+              result: { resources: this.listResources() },
+            };
+
+      case 'resources/read': {
+        const uri = req.params?.uri;
+        if (typeof uri !== 'string' || uri.length === 0) {
+          return isNotification
+            ? null
+            : {
+                jsonrpc: '2.0',
+                id,
+                error: { code: -32602, message: 'Missing required parameter `uri` in resources/read.' },
+              };
+        }
+        const resource = this.readResource(uri);
+        if (!resource) {
+          return isNotification
+            ? null
+            : {
+                jsonrpc: '2.0',
+                id,
+                error: { code: -32002, message: `Resource not found: ${uri}` },
+              };
+        }
+        return isNotification
+          ? null
+          : {
+              jsonrpc: '2.0',
+              id,
+              result: { contents: [resource] },
+            };
+      }
 
       case 'tools/list':
         return isNotification
@@ -435,7 +623,7 @@ export class McpStreamFramingParser {
         break;
       }
 
-      if (/^Content-Length\s*:/i.test(trimmedLead)) {
+      if (/^(?:Content-Length|Content-Type)\s*:/i.test(trimmedLead)) {
         this.detectedMode = 'content-length';
         this.buffer = trimmedLead;
         const headerEnd = this.buffer.indexOf('\r\n\r\n');
