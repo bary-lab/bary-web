@@ -1021,4 +1021,45 @@ describe('bary/three — v2.4.0 Drop-In Three.js Compatibility Layer', () => {
     expect(jade.normalScale.x).toBeCloseTo(1.5, 5);
     expect(jade.subsurfaceRadius[0]).toBeCloseTo(0.35, 5);
   });
+
+  it('provides Sphere, Plane, Ray, Frustum, Box3.getBoundingSphere & real Ray on Raycaster (v2.4.76)', () => {
+    const cam = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 100);
+    cam.position.set(0, 4, 8);
+    cam.lookAt(0, 0, 0);
+
+    // Raycaster.ray is a real THREE.Ray supporting ground-plane drag picking!
+    const rc = new THREE.Raycaster();
+    rc.setFromCamera({ x: 0, y: 0 }, cam);
+    expect(rc.ray).toBeInstanceOf(THREE.Ray);
+    const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const hitGround = rc.ray.intersectPlane(ground, new THREE.Vector3());
+    expect(hitGround).not.toBeNull();
+    expect(hitGround!.x).toBeCloseTo(0, 4);
+    expect(hitGround!.y).toBeCloseTo(0, 4);
+    expect(hitGround!.z).toBeCloseTo(0, 4);
+
+    // Box3 <-> Sphere & Ray intersection
+    const box = new THREE.Box3(new THREE.Vector3(-1, -1, -1), new THREE.Vector3(1, 1, 1));
+    const sphere = box.getBoundingSphere();
+    expect(sphere.center.length()).toBeCloseTo(0, 5);
+    expect(sphere.radius).toBeCloseTo(Math.sqrt(3), 4);
+    expect(sphere.intersectsBox(box)).toBe(true);
+    expect(sphere.intersectsPlane(ground)).toBe(true);
+    expect(rc.ray.intersectsSphere(sphere)).toBe(true);
+    expect(rc.ray.intersectsBox(box)).toBe(true);
+    const hitBox = rc.ray.intersectBox(box, new THREE.Vector3())!;
+    expect(hitBox.z).toBeCloseTo(1, 3);
+    expect(hitBox.y).toBeCloseTo(0.5, 3);
+
+    // Frustum extracted from camera projection*view matrix culls behind/outside points & boxes
+    cam.updateMatrixWorld();
+    const vp = new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    const frustum = new THREE.Frustum().setFromProjectionMatrix(vp);
+    expect(frustum.containsPoint(new THREE.Vector3(0, 0, 0))).toBe(true);
+    expect(frustum.containsPoint(new THREE.Vector3(0, 4, 20))).toBe(false);
+    expect(frustum.intersectsBox(box)).toBe(true);
+    expect(
+      frustum.intersectsBox(new THREE.Box3(new THREE.Vector3(40, 40, 40), new THREE.Vector3(42, 42, 42))),
+    ).toBe(false);
+  });
 });

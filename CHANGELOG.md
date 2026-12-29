@@ -2,6 +2,15 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.76] - 2026-12-29
+
+### Fixed & Added — `bary/three` `Sphere`, `Plane`, `Ray`, `Frustum` & Real `Raycaster.ray` + CI MCP Smoke Gate Fix (`0 B` WASM Growth)
+- **Three.js Spatial Math Primitives (`packages/engine/src/compat/three.ts`, `compat-three.test.ts`)**:
+  - Added `Sphere`, `Plane`, `Ray` (`at`, `intersectPlane`, `intersectSphere`, `intersectBox`, `distanceToPoint`), and WebGPU `[0, 1]` `Frustum` (`setFromProjectionMatrix`, `containsPoint`, `intersectsSphere`, `intersectsBox`), plus `Box3.getBoundingSphere()`, `clampPoint()`, `distanceToPoint()`, and `intersectsSphere()`.
+  - Upgraded `Raycaster.ray` from a plain `{ origin, direction }` literal to a full `Ray` instance so Three.js ground-plane drag picking (`raycaster.ray.intersectPlane(...)`) works drop-in, and implemented real `projectionMatrix`, `projectionMatrixInverse`, `matrixWorldInverse`, and `updateProjectionMatrix()` on `PerspectiveCamera` & `OrthographicCamera` (**0 B WASM growth**).
+- **CI MCP Smoke Test Fix (`.github/workflows/ci.yml`)**:
+  - Updated the hardcoded `tools.length !== 7` assertion in CI to validate `>= 8` tools including `bary_inspect_scene` and added a `resources/list` JSON-RPC stdio smoke check.
+
 ## [2.4.75] - 2026-12-29
 
 ### Added — Official 75th-Patch Release: Zero-Stride Subsurface Scattering in `<40 KB` Standalone HTML Viewer (`v2.4.71 → v2.4.75` Milestone, `0 B` WASM Growth)

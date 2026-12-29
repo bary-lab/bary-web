@@ -262,6 +262,25 @@ export class Vector3 {
     return Math.hypot(this._x - v._x, this._y - v._y, this._z - v._z);
   }
 
+  distanceToSquared(v: Vector3): number {
+    const dx = this._x - v._x;
+    const dy = this._y - v._y;
+    const dz = this._z - v._z;
+    return dx * dx + dy * dy + dz * dz;
+  }
+
+  addScaledVector(v: Vector3, s: number): this {
+    return this.set(this._x + v._x * s, this._y + v._y * s, this._z + v._z * s);
+  }
+
+  divideScalar(s: number): this {
+    return this.multiplyScalar(Math.abs(s) > 1e-12 ? 1 / s : 0);
+  }
+
+  negate(): this {
+    return this.set(-this._x, -this._y, -this._z);
+  }
+
   min(v: Vector3): this {
     return this.set(Math.min(this._x, v._x), Math.min(this._y, v._y), Math.min(this._z, v._z));
   }
@@ -863,6 +882,365 @@ export class Box3 {
     return this.isEmpty()
       ? target.set(0, 0, 0)
       : target.addVectors(this.min, this.max).multiplyScalar(0.5);
+  }
+
+  getBoundingSphere(target = new Sphere()): Sphere {
+    if (this.isEmpty()) {
+      target.makeEmpty();
+      return target;
+    }
+    this.getCenter(target.center);
+    target.radius = this.getSize(_tmpVec3).length() * 0.5;
+    return target;
+  }
+
+  clampPoint(point: Vector3, target = new Vector3()): Vector3 {
+    return target.set(
+      Math.max(this.min.x, Math.min(this.max.x, point.x)),
+      Math.max(this.min.y, Math.min(this.max.y, point.y)),
+      Math.max(this.min.z, Math.min(this.max.z, point.z)),
+    );
+  }
+
+  distanceToPoint(point: Vector3): number {
+    if (this.isEmpty()) return Infinity;
+    const clamped = this.clampPoint(point, _tmpVec3);
+    return clamped.distanceTo(point);
+  }
+
+  intersectsSphere(sphere: Sphere): boolean {
+    if (this.isEmpty() || sphere.isEmpty()) return false;
+    this.clampPoint(sphere.center, _tmpVec3);
+    return _tmpVec3.distanceToSquared(sphere.center) <= sphere.radius * sphere.radius;
+  }
+}
+
+export class Sphere {
+  readonly center: Vector3;
+  radius: number;
+
+  constructor(center = new Vector3(0, 0, 0), radius = -1) {
+    this.center = center.clone();
+    this.radius = radius;
+  }
+
+  set(center: Vector3, radius: number): this {
+    this.center.copy(center);
+    this.radius = radius;
+    return this;
+  }
+
+  makeEmpty(): this {
+    this.center.set(0, 0, 0);
+    this.radius = -1;
+    return this;
+  }
+
+  isEmpty(): boolean {
+    return this.radius < 0;
+  }
+
+  copy(sphere: Sphere): this {
+    this.center.copy(sphere.center);
+    this.radius = sphere.radius;
+    return this;
+  }
+
+  clone(): Sphere {
+    return new Sphere(this.center, this.radius);
+  }
+
+  containsPoint(point: Vector3): boolean {
+    if (this.isEmpty()) return false;
+    return point.distanceToSquared(this.center) <= this.radius * this.radius;
+  }
+
+  distanceToPoint(point: Vector3): number {
+    return point.distanceTo(this.center) - this.radius;
+  }
+
+  intersectsSphere(sphere: Sphere): boolean {
+    if (this.isEmpty() || sphere.isEmpty()) return false;
+    const r = this.radius + sphere.radius;
+    return sphere.center.distanceToSquared(this.center) <= r * r;
+  }
+
+  intersectsBox(box: Box3): boolean {
+    return box.intersectsSphere(this);
+  }
+
+  intersectsPlane(plane: Plane): boolean {
+    if (this.isEmpty()) return false;
+    return Math.abs(plane.distanceToPoint(this.center)) <= this.radius;
+  }
+
+  applyMatrix4(matrix: Matrix4): this {
+    this.center.applyMatrix4(matrix);
+    const e = matrix.elements;
+    const sx = Math.hypot(e[0], e[1], e[2]);
+    const sy = Math.hypot(e[4], e[5], e[6]);
+    const sz = Math.hypot(e[8], e[9], e[10]);
+    this.radius *= Math.max(sx, sy, sz);
+    return this;
+  }
+
+  getBoundingBox(target = new Box3()): Box3 {
+    if (this.isEmpty()) return target.makeEmpty();
+    target.min.set(this.center.x - this.radius, this.center.y - this.radius, this.center.z - this.radius);
+    target.max.set(this.center.x + this.radius, this.center.y + this.radius, this.center.z + this.radius);
+    return target;
+  }
+}
+
+export class Plane {
+  readonly normal: Vector3;
+  constant: number;
+
+  constructor(normal = new Vector3(1, 0, 0), constant = 0) {
+    this.normal = normal.clone();
+    this.constant = constant;
+  }
+
+  set(normal: Vector3, constant: number): this {
+    this.normal.copy(normal);
+    this.constant = constant;
+    return this;
+  }
+
+  setComponents(x: number, y: number, z: number, w: number): this {
+    this.normal.set(x, y, z);
+    this.constant = w;
+    return this;
+  }
+
+  setFromNormalAndCoplanarPoint(normal: Vector3, point: Vector3): this {
+    this.normal.copy(normal);
+    this.constant = -point.dot(this.normal);
+    return this;
+  }
+
+  normalize(): this {
+    const len = this.normal.length();
+    if (len > 1e-8) {
+      const inv = 1 / len;
+      this.normal.multiplyScalar(inv);
+      this.constant *= inv;
+    }
+    return this;
+  }
+
+  distanceToPoint(point: Vector3): number {
+    return this.normal.dot(point) + this.constant;
+  }
+
+  distanceToSphere(sphere: Sphere): number {
+    return this.distanceToPoint(sphere.center) - sphere.radius;
+  }
+
+  projectPoint(point: Vector3, target = new Vector3()): Vector3 {
+    return target.copy(point).addScaledVector(this.normal, -this.distanceToPoint(point));
+  }
+
+  copy(plane: Plane): this {
+    this.normal.copy(plane.normal);
+    this.constant = plane.constant;
+    return this;
+  }
+
+  clone(): Plane {
+    return new Plane(this.normal, this.constant);
+  }
+}
+
+export class Ray {
+  readonly origin: Vector3;
+  readonly direction: Vector3;
+
+  constructor(origin = new Vector3(0, 0, 0), direction = new Vector3(0, 0, -1)) {
+    this.origin = origin.clone();
+    this.direction = direction.clone();
+  }
+
+  set(origin: Vector3, direction: Vector3): this {
+    this.origin.copy(origin);
+    this.direction.copy(direction);
+    return this;
+  }
+
+  copy(ray: Ray): this {
+    this.origin.copy(ray.origin);
+    this.direction.copy(ray.direction);
+    return this;
+  }
+
+  clone(): Ray {
+    return new Ray(this.origin, this.direction);
+  }
+
+  at(t: number, target = new Vector3()): Vector3 {
+    return target.copy(this.origin).addScaledVector(this.direction, t);
+  }
+
+  distanceSqToPoint(point: Vector3): number {
+    const dx = point.x - this.origin.x;
+    const dy = point.y - this.origin.y;
+    const dz = point.z - this.origin.z;
+    const proj = dx * this.direction.x + dy * this.direction.y + dz * this.direction.z;
+    if (proj < 0) return dx * dx + dy * dy + dz * dz;
+    const px = this.origin.x + this.direction.x * proj - point.x;
+    const py = this.origin.y + this.direction.y * proj - point.y;
+    const pz = this.origin.z + this.direction.z * proj - point.z;
+    return px * px + py * py + pz * pz;
+  }
+
+  distanceToPoint(point: Vector3): number {
+    return Math.sqrt(this.distanceSqToPoint(point));
+  }
+
+  distanceToPlane(plane: Plane): number | null {
+    const denom = plane.normal.dot(this.direction);
+    if (Math.abs(denom) < 1e-8) {
+      return Math.abs(plane.distanceToPoint(this.origin)) < 1e-8 ? 0 : null;
+    }
+    const t = -(this.origin.dot(plane.normal) + plane.constant) / denom;
+    return t >= 0 ? t : null;
+  }
+
+  intersectPlane(plane: Plane, target = new Vector3()): Vector3 | null {
+    const t = this.distanceToPlane(plane);
+    return t === null ? null : this.at(t, target);
+  }
+
+  intersectsPlane(plane: Plane): boolean {
+    const dist = plane.distanceToPoint(this.origin);
+    if (Math.abs(dist) < 1e-8) return true;
+    return plane.normal.dot(this.direction) * dist < 0;
+  }
+
+  intersectSphere(sphere: Sphere, target = new Vector3()): Vector3 | null {
+    if (sphere.isEmpty()) return null;
+    const ocx = sphere.center.x - this.origin.x;
+    const ocy = sphere.center.y - this.origin.y;
+    const ocz = sphere.center.z - this.origin.z;
+    const tca = ocx * this.direction.x + ocy * this.direction.y + ocz * this.direction.z;
+    const d2 = ocx * ocx + ocy * ocy + ocz * ocz - tca * tca;
+    const r2 = sphere.radius * sphere.radius;
+    if (d2 > r2) return null;
+    const thc = Math.sqrt(r2 - d2);
+    const t0 = tca - thc;
+    const t1 = tca + thc;
+    if (t1 < 0) return null;
+    return this.at(t0 < 0 ? t1 : t0, target);
+  }
+
+  intersectsSphere(sphere: Sphere): boolean {
+    if (sphere.isEmpty()) return false;
+    return this.distanceSqToPoint(sphere.center) <= sphere.radius * sphere.radius;
+  }
+
+  intersectBox(box: Box3, target = new Vector3()): Vector3 | null {
+    if (box.isEmpty()) return null;
+    let tmin = -Infinity;
+    let tmax = Infinity;
+    const ox = this.origin.x, oy = this.origin.y, oz = this.origin.z;
+    const dx = this.direction.x, dy = this.direction.y, dz = this.direction.z;
+    const axes: Array<[number, number, number, number]> = [
+      [ox, dx, box.min.x, box.max.x],
+      [oy, dy, box.min.y, box.max.y],
+      [oz, dz, box.min.z, box.max.z],
+    ];
+    for (const [o, d, bMin, bMax] of axes) {
+      if (Math.abs(d) < 1e-10) {
+        if (o < bMin || o > bMax) return null;
+      } else {
+        const inv = 1 / d;
+        let t1 = (bMin - o) * inv;
+        let t2 = (bMax - o) * inv;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        if (t1 > tmin) tmin = t1;
+        if (t2 < tmax) tmax = t2;
+        if (tmin > tmax) return null;
+      }
+    }
+    if (tmax < 0) return null;
+    return this.at(tmin >= 0 ? tmin : tmax, target);
+  }
+
+  intersectsBox(box: Box3): boolean {
+    return this.intersectBox(box, _tmpVec3) !== null;
+  }
+}
+
+export class Frustum {
+  readonly planes: [Plane, Plane, Plane, Plane, Plane, Plane];
+
+  constructor(
+    p0 = new Plane(),
+    p1 = new Plane(),
+    p2 = new Plane(),
+    p3 = new Plane(),
+    p4 = new Plane(),
+    p5 = new Plane(),
+  ) {
+    this.planes = [p0, p1, p2, p3, p4, p5];
+  }
+
+  /** Extracts 6 normalized inward frustum planes from a WebGPU `[0, 1]` clip-space projection*view matrix. */
+  setFromProjectionMatrix(m: Matrix4): this {
+    const me = m.elements;
+    const me0 = me[0], me1 = me[1], me2 = me[2], me3 = me[3];
+    const me4 = me[4], me5 = me[5], me6 = me[6], me7 = me[7];
+    const me8 = me[8], me9 = me[9], me10 = me[10], me11 = me[11];
+    const me12 = me[12], me13 = me[13], me14 = me[14], me15 = me[15];
+    this.planes[0].setComponents(me3 - me0, me7 - me4, me11 - me8, me15 - me12).normalize();
+    this.planes[1].setComponents(me3 + me0, me7 + me4, me11 + me8, me15 + me12).normalize();
+    this.planes[2].setComponents(me3 + me1, me7 + me5, me11 + me9, me15 + me13).normalize();
+    this.planes[3].setComponents(me3 - me1, me7 - me5, me11 - me9, me15 - me13).normalize();
+    this.planes[4].setComponents(me3 - me2, me7 - me6, me11 - me10, me15 - me14).normalize();
+    // WebGPU [0, 1] near plane (z >= 0)
+    this.planes[5].setComponents(me2, me6, me10, me14).normalize();
+    return this;
+  }
+
+  containsPoint(point: Vector3): boolean {
+    for (let i = 0; i < 6; i++) {
+      if (this.planes[i].distanceToPoint(point) < 0) return false;
+    }
+    return true;
+  }
+
+  intersectsSphere(sphere: Sphere): boolean {
+    if (sphere.isEmpty()) return false;
+    const negR = -sphere.radius;
+    for (let i = 0; i < 6; i++) {
+      if (this.planes[i].distanceToPoint(sphere.center) < negR) return false;
+    }
+    return true;
+  }
+
+  intersectsBox(box: Box3): boolean {
+    if (box.isEmpty()) return false;
+    for (let i = 0; i < 6; i++) {
+      const plane = this.planes[i];
+      _tmpVec3.set(
+        plane.normal.x > 0 ? box.max.x : box.min.x,
+        plane.normal.y > 0 ? box.max.y : box.min.y,
+        plane.normal.z > 0 ? box.max.z : box.min.z,
+      );
+      if (plane.distanceToPoint(_tmpVec3) < 0) return false;
+    }
+    return true;
+  }
+
+  clone(): Frustum {
+    return new Frustum(
+      this.planes[0].clone(),
+      this.planes[1].clone(),
+      this.planes[2].clone(),
+      this.planes[3].clone(),
+      this.planes[4].clone(),
+      this.planes[5].clone(),
+    );
   }
 }
 
@@ -2297,6 +2675,9 @@ export class PerspectiveCamera extends Object3D {
   far: number;
   shiftX = 0;
   shiftY = 0;
+  readonly matrixWorldInverse = new Matrix4();
+  readonly projectionMatrix = new Matrix4();
+  readonly projectionMatrixInverse = new Matrix4();
   /** @internal */
   readonly _target = new Vector3(0, 0, 0);
 
@@ -2309,6 +2690,7 @@ export class PerspectiveCamera extends Object3D {
     this.aspect = aspect;
     this.near = near;
     this.far = far;
+    this.updateProjectionMatrix();
   }
 
   override lookAt(x: number | Vector3, y = 0, z = 0): void {
@@ -2318,6 +2700,13 @@ export class PerspectiveCamera extends Object3D {
     } else {
       this._target.set(x, y, z);
     }
+    this.updateMatrixWorld(true);
+  }
+
+  override updateMatrixWorld(force = false): void {
+    super.updateMatrixWorld(force);
+    const { eye, target, up } = resolveCameraWorldPose(this);
+    mat4LookAtRH(this.matrixWorldInverse.elements, eye, target, up);
   }
 
   override getWorldDirection(target: Vector3): Vector3 {
@@ -2376,9 +2765,20 @@ export class PerspectiveCamera extends Object3D {
     }
     this.shiftX = 0;
     this.shiftY = 0;
+    this.updateProjectionMatrix();
   }
 
-  updateProjectionMatrix(): void {}
+  updateProjectionMatrix(): void {
+    mat4PerspectiveWebGPU(
+      this.projectionMatrix.elements,
+      (this.fov * Math.PI) / 180,
+      Math.max(this.aspect, 1e-4),
+      this.near,
+      this.far,
+    );
+    applyCameraLensShift(this.projectionMatrix.elements, Math.max(this.aspect, 1e-4), this.shiftX, this.shiftY);
+    mat4Invert(this.projectionMatrixInverse.elements, this.projectionMatrix.elements);
+  }
 }
 
 export class OrthographicCamera extends Object3D {
@@ -2391,6 +2791,9 @@ export class OrthographicCamera extends Object3D {
   zoom = 1;
   shiftX = 0;
   shiftY = 0;
+  readonly matrixWorldInverse = new Matrix4();
+  readonly projectionMatrix = new Matrix4();
+  readonly projectionMatrixInverse = new Matrix4();
   /** @internal */
   readonly _target = new Vector3(0, 0, 0);
   /** @internal */
@@ -2404,6 +2807,7 @@ export class OrthographicCamera extends Object3D {
     this.bottom = bottom;
     this.near = near;
     this.far = far;
+    this.updateProjectionMatrix();
   }
 
   override lookAt(x: number | Vector3, y = 0, z = 0): void {
@@ -2413,6 +2817,13 @@ export class OrthographicCamera extends Object3D {
     } else {
       this._target.set(x, y, z);
     }
+    this.updateMatrixWorld(true);
+  }
+
+  override updateMatrixWorld(force = false): void {
+    super.updateMatrixWorld(force);
+    const { eye, target, up } = resolveCameraWorldPose(this);
+    mat4LookAtRH(this.matrixWorldInverse.elements, eye, target, up);
   }
 
   override getWorldDirection(target: Vector3): Vector3 {
@@ -2468,9 +2879,23 @@ export class OrthographicCamera extends Object3D {
     }
     this.shiftX = 0;
     this.shiftY = 0;
+    this.updateProjectionMatrix();
   }
 
-  updateProjectionMatrix(): void {}
+  updateProjectionMatrix(): void {
+    const z = Math.max(this.zoom, 1e-4);
+    const cx = (this.right + this.left) * 0.5;
+    const cy = (this.top + this.bottom) * 0.5;
+    const hw = ((this.right - this.left) * 0.5) / z;
+    const hh = ((this.top - this.bottom) * 0.5) / z;
+    mat4OrthoWebGPU(this.projectionMatrix.elements, cx - hw, cx + hw, cy - hh, cy + hh, this.near, this.far);
+    const asp = Math.abs(hw / Math.max(Math.abs(hh), 1e-4));
+    if (Math.abs(this.shiftX) > 1e-6 || Math.abs(this.shiftY) > 1e-6) {
+      this.projectionMatrix.elements[12] -= asp >= 1 ? 2 * this.shiftX : (2 * this.shiftX) / Math.max(asp, 1e-4);
+      this.projectionMatrix.elements[13] -= asp >= 1 ? 2 * this.shiftY * asp : 2 * this.shiftY;
+    }
+    mat4Invert(this.projectionMatrixInverse.elements, this.projectionMatrix.elements);
+  }
 }
 
 export interface RaycasterFace {
@@ -2528,10 +2953,7 @@ function resolveCameraWorldPose(
  * `DoubleSide` culling, `face`/`faceIndex`/`uv`, and `InstancedMesh` (`instanceId`).
  */
 export class Raycaster {
-  readonly ray = {
-    origin: new Vector3(0, 0, 0),
-    direction: new Vector3(0, 0, -1),
-  };
+  readonly ray = new Ray(new Vector3(0, 0, 0), new Vector3(0, 0, -1));
   near: number;
   far: number;
 

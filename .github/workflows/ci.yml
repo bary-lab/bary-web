@@ -86,12 +86,22 @@ jobs:
           echo "$OUT"
           node -e "
             const res = JSON.parse(process.argv[1]);
-            if (res.jsonrpc !== '2.0' || res.id !== 1 || !Array.isArray(res.result?.tools) || res.result.tools.length !== 7) {
+            const names = Array.isArray(res.result?.tools) ? res.result.tools.map((t) => t.name) : [];
+            if (res.jsonrpc !== '2.0' || res.id !== 1 || names.length < 8 || !names.includes('bary_inspect_scene')) {
               console.error('Unexpected bary-mcp tools/list response');
               process.exit(1);
             }
-            console.log('MCP smoke test passed: ' + res.result.tools.length + ' tools registered.');
+            console.log('MCP smoke test passed: ' + names.length + ' tools registered.');
           " "$OUT"
+          RES_OUT=$(echo '{"jsonrpc":"2.0","id":2,"method":"resources/list"}' | node packages/engine/bin/bary-mcp.mjs)
+          node -e "
+            const res = JSON.parse(process.argv[1]);
+            if (res.jsonrpc !== '2.0' || res.id !== 2 || !Array.isArray(res.result?.resources) || res.result.resources.length < 2) {
+              console.error('Unexpected bary-mcp resources/list response');
+              process.exit(1);
+            }
+            console.log('MCP resources smoke test passed: ' + res.result.resources.length + ' resources registered.');
+          " "$RES_OUT"
 
       - name: Run 30-second Killer Demo & verify standalone HTML export
         run: npm run demo:30s
