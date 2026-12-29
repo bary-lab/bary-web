@@ -1519,6 +1519,7 @@ export class BufferGeometry {
     }
     this._baryGeo.bounds = computeBoundingSphereFromVertices(verts);
     this.boundingBox = null;
+    this.boundingSphere = null;
     return this;
   }
 

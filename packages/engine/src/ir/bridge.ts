@@ -208,17 +208,33 @@ export function buildGeometryFromIR(geometry: IRGeometry): GeometryData {
         const rawIndices = numArrayParam(p, 'indices');
         const vCount = Math.floor(positions.length / 3);
         const vertices = new Float32Array(vCount * VERTEX_FLOATS);
+        const hasNormals = Boolean(normals && normals.length >= vCount * 3);
+        let indices: Uint32Array;
+        if (rawIndices && rawIndices.length > 0) {
+          const valid: number[] = [];
+          for (let t = 0; t + 2 < rawIndices.length; t += 3) {
+            const a = rawIndices[t] | 0;
+            const b = rawIndices[t + 1] | 0;
+            const c = rawIndices[t + 2] | 0;
+            if (a >= 0 && b >= 0 && c >= 0 && a < vCount && b < vCount && c < vCount) {
+              valid.push(a, b, c);
+            }
+          }
+          indices = new Uint32Array(valid);
+        } else {
+          indices = Uint32Array.from({ length: vCount }, (_, idx) => idx);
+        }
+
         for (let i = 0; i < vCount; i++) {
           const o = i * VERTEX_FLOATS;
           vertices[o] = positions[i * 3];
           vertices[o + 1] = positions[i * 3 + 1];
           vertices[o + 2] = positions[i * 3 + 2];
-          if (normals && normals.length >= (i + 1) * 3) {
-            vertices[o + 3] = normals[i * 3];
-            vertices[o + 4] = normals[i * 3 + 1];
-            vertices[o + 5] = normals[i * 3 + 2];
-          } else {
-            vertices[o + 4] = 1;
+          if (hasNormals && normals) {
+            const [nx, ny, nz] = normalize3(normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2]);
+            vertices[o + 3] = nx;
+            vertices[o + 4] = ny;
+            vertices[o + 5] = nz;
           }
           const u = uvs && uvs.length >= (i + 1) * 2 ? uvs[i * 2] : 0;
           const v = uvs && uvs.length >= (i + 1) * 2 ? uvs[i * 2 + 1] : 0;
@@ -226,9 +242,56 @@ export function buildGeometryFromIR(geometry: IRGeometry): GeometryData {
           vertices[o + 7] = v;
           vertices[o + 8] = u;
           vertices[o + 9] = v;
-          vertices[o + 10] = 1;
-          vertices[o + 11] = 0;
-          vertices[o + 12] = 0;
+        }
+        if (!hasNormals) {
+          for (let t = 0; t + 2 < indices.length; t += 3) {
+            const i0 = indices[t] * VERTEX_FLOATS;
+            const i1 = indices[t + 1] * VERTEX_FLOATS;
+            const i2 = indices[t + 2] * VERTEX_FLOATS;
+            const e1x = vertices[i1] - vertices[i0];
+            const e1y = vertices[i1 + 1] - vertices[i0 + 1];
+            const e1z = vertices[i1 + 2] - vertices[i0 + 2];
+            const e2x = vertices[i2] - vertices[i0];
+            const e2y = vertices[i2 + 1] - vertices[i0 + 1];
+            const e2z = vertices[i2 + 2] - vertices[i0 + 2];
+            const fx = e1y * e2z - e1z * e2y;
+            const fy = e1z * e2x - e1x * e2z;
+            const fz = e1x * e2y - e1y * e2x;
+            vertices[i0 + 3] += fx; vertices[i0 + 4] += fy; vertices[i0 + 5] += fz;
+            vertices[i1 + 3] += fx; vertices[i1 + 4] += fy; vertices[i1 + 5] += fz;
+            vertices[i2 + 3] += fx; vertices[i2 + 4] += fy; vertices[i2 + 5] += fz;
+          }
+          for (let i = 0; i < vCount; i++) {
+            const o = i * VERTEX_FLOATS;
+            const len = Math.hypot(vertices[o + 3], vertices[o + 4], vertices[o + 5]);
+            if (len > 1e-8) {
+              vertices[o + 3] /= len;
+              vertices[o + 4] /= len;
+              vertices[o + 5] /= len;
+            } else {
+              vertices[o + 3] = 0;
+              vertices[o + 4] = 1;
+              vertices[o + 5] = 0;
+            }
+          }
+        }
+        // Synthesize unit orthonormal tangents perpendicular to every vertex normal
+        for (let i = 0; i < vCount; i++) {
+          const o = i * VERTEX_FLOATS;
+          const nx = vertices[o + 3];
+          const ny = vertices[o + 4];
+          const nz = vertices[o + 5];
+          const ux = Math.abs(ny) < 0.9 ? 0 : 1;
+          const uy = Math.abs(ny) < 0.9 ? 1 : 0;
+          const uz = 0;
+          const [tx, ty, tz] = normalize3(
+            uy * nz - uz * ny,
+            uz * nx - ux * nz,
+            ux * ny - uy * nx,
+          );
+          vertices[o + 10] = tx;
+          vertices[o + 11] = ty;
+          vertices[o + 12] = tz;
           vertices[o + 13] = 1;
         }
         let colors: Float32Array | undefined;
@@ -244,9 +307,6 @@ export function buildGeometryFromIR(geometry: IRGeometry): GeometryData {
             colors[co + 3] = stride === 4 ? Math.max(0, Math.min(1, rawColors[ro + 3])) : 1.0;
           }
         }
-        const indices = rawIndices && rawIndices.length > 0
-          ? new Uint32Array(rawIndices)
-          : Uint32Array.from({ length: vCount }, (_, idx) => idx);
         return {
           vertices,
           indices,

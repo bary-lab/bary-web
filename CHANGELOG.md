@@ -2,6 +2,14 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.81] - 2026-12-29
+
+### Fixed — `BarySceneIR` `meshInline` Missing-Normal Synthesis, Orthonormal Tangents & `BufferGeometry` Stale `boundingSphere` (`0 B` WASM Growth)
+- **Inline Mesh Normal & Tangent Frame Fix (`packages/engine/src/ir/bridge.ts`, `vertex-colors.test.ts`)**:
+  - Fixed `buildGeometryFromIR()` hardcoding `[0, 1, 0]` normals whenever `meshInline` omits `params.normals` — now computes area-weighted vertex normals from triangle geometry, filters out-of-bounds indices safely, and generates unit orthonormal tangents perpendicular to every vertex normal (fixing degenerate TBN frames on `±X`-facing surfaces).
+- **`bary/three` `BufferGeometry.applyMatrix4()` Fix (`packages/engine/src/compat/three.ts`)**:
+  - Invalidated `this.boundingSphere = null` alongside `this.boundingBox = null` on `applyMatrix4()` so cached bounding spheres never go stale after `translate()`, `rotate*()`, `scale()`, or `center()` (**0 B WASM growth**).
+
 ## [2.4.80] - 2026-12-29
 
 ### Fixed & Added — Official 80th-Patch Release: Standalone HTML Camera-Basis Top-Down Pan & CAD ViewCube Hotkeys (`v2.4.76 → v2.4.80` Milestone, `0 B` WASM Growth)

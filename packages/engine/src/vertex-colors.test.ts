@@ -166,6 +166,36 @@ describe('glTF 2.0 COLOR_0 Per-Vertex Color Pipeline (v2.4.33)', () => {
       params: { positions: [0, 0, 0, 1, 0, 0, 0, 1, 0] },
     });
     expect(geoNoCol.colors).toBeUndefined();
+    // Missing normals synthesize exact triangle normal (+Z) and unit orthonormal tangent (v2.4.81)
+    expect(geoNoCol.vertices[3]).toBeCloseTo(0, 5);
+    expect(geoNoCol.vertices[4]).toBeCloseTo(0, 5);
+    expect(geoNoCol.vertices[5]).toBeCloseTo(1, 5);
+    const dotNT =
+      geoNoCol.vertices[3] * geoNoCol.vertices[10] +
+      geoNoCol.vertices[4] * geoNoCol.vertices[11] +
+      geoNoCol.vertices[5] * geoNoCol.vertices[12];
+    expect(Math.abs(dotNT)).toBeLessThan(1e-5);
+    expect(Math.hypot(geoNoCol.vertices[10], geoNoCol.vertices[11], geoNoCol.vertices[12])).toBeCloseTo(1, 5);
+
+    // +X facing triangle also receives a non-degenerate tangent perpendicular to +X, and OOB indices are filtered
+    const geoXFace = buildGeometryFromIR({
+      kind: 'meshInline',
+      params: {
+        positions: [0, 0, 0, 0, 1, 0, 0, 0, -1],
+        indices: [0, 1, 2, 0, 1, 999],
+      },
+    });
+    expect(geoXFace.indexCount).toBe(3);
+    expect(geoXFace.vertices[3]).toBeCloseTo(-1, 5);
+    expect(Math.abs(geoXFace.vertices[10])).toBeLessThan(1e-5);
+    expect(Math.hypot(geoXFace.vertices[10], geoXFace.vertices[11], geoXFace.vertices[12])).toBeCloseTo(1, 5);
+
+    // BufferGeometry.scale() invalidates cached boundingSphere
+    const scaledBox = new THREE.BoxGeometry(1, 1, 1);
+    const sBefore = scaledBox.computeBoundingSphere().radius;
+    scaledBox.scale(3, 3, 3);
+    expect(scaledBox.boundingSphere).toBeNull();
+    expect(scaledBox.computeBoundingSphere().radius).toBeCloseTo(sBefore * 3, 4);
 
     const ir: BarySceneIR = {
       schema: BARY_SCENE_IR_SCHEMA,
