@@ -31,6 +31,7 @@ export {
   type IRParseResult,
   type IRPhysics,
   type IRPhysicsBodyType,
+  type IRTexture,
   type IRToneMapping,
   type IRValidationIssue,
   type SerializeSceneIROptions,

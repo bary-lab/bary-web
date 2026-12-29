@@ -30,6 +30,7 @@ import {
   type IRMaterial,
   type IRMeta,
   type IRNode,
+  type IRTexture,
 } from './schema.js';
 
 export const BARY_SCENE_PATCH_SCHEMA = 'bary.scene.patch.v1' as const;
@@ -92,6 +93,11 @@ export interface IRSceneLike {
     ): number;
   };
   setMood?(preset: SceneMoodPreset): unknown;
+  uploadIRTextures?(
+    textures: readonly IRTexture[],
+    materials: readonly IRMaterial[],
+    materialIds: ReadonlyMap<string, number>,
+  ): void;
   registerMaterial(desc: PBRMaterialDescriptor): number;
   spawn(options: SpawnOptions): EntityHandle;
   spawnGroup(options?: SpawnGroupOptions): EntityHandle;
@@ -107,6 +113,7 @@ export interface SceneIRBinding {
   readonly materialIds: Map<string, number>;
   readonly nodeMetadata: Map<string, IRNode>;
   readonly materialMetadata: Map<string, IRMaterial>;
+  readonly textureMetadata: Map<string, IRTexture>;
   readonly activeCameraId: string | null;
 }
 
@@ -298,6 +305,7 @@ function materialToDescriptor(mat: IRMaterial): PBRMaterialDescriptor {
     attenuationDistance: mat.attenuationDistance,
     attenuationColor: mat.attenuationColor ? ([...mat.attenuationColor] as ColorRGB) : undefined,
     dispersion: mat.dispersion,
+    normalScale: mat.normalScale,
     alphaMode: alphaModeToNumber(mat.alphaMode),
     alphaCutoff: mat.alphaCutoff ?? 0.5,
     doubleSided: mat.doubleSided ?? false,
@@ -499,13 +507,22 @@ export function importSceneIR(
     }
   }
 
-  // 4. Materials
+  // 4. Materials & embedded textures
+  const textureMetadata = new Map<string, IRTexture>();
+  if (snapshot.textures) {
+    for (const tex of snapshot.textures) {
+      textureMetadata.set(tex.id, tex);
+    }
+  }
   const materialIds = new Map<string, number>();
   const materialMetadata = new Map<string, IRMaterial>();
   for (const mat of snapshot.materials) {
     const numericId = scene.registerMaterial(materialToDescriptor(mat));
     materialIds.set(mat.id, numericId);
     materialMetadata.set(mat.id, mat);
+  }
+  if (snapshot.textures && snapshot.textures.length > 0 && 'uploadIRTextures' in scene && typeof scene.uploadIRTextures === 'function') {
+    scene.uploadIRTextures(snapshot.textures, snapshot.materials, materialIds);
   }
 
   // 5. Nodes (topological order: parents before children)
@@ -590,6 +607,7 @@ export function importSceneIR(
     materialIds,
     nodeMetadata,
     materialMetadata,
+    textureMetadata,
     activeCameraId: activeCam ? activeCam.id : null,
   };
 }
@@ -939,6 +957,7 @@ export function exportSceneIR(
       const attCol = scene.materials.attenuationColorOf(numericId);
       const hasAttCol = attCol[0] < 0.999 || attCol[1] < 0.999 || attCol[2] < 0.999;
       const disp = roundClean(scene.materials.dispersionOf(numericId));
+      const nScale = roundClean(matData[o + 7]);
       return {
         ...orig,
         baseColor: [
@@ -984,6 +1003,7 @@ export function exportSceneIR(
         ...(Number.isFinite(attDist) && attDist > 0 ? { attenuationDistance: roundClean(attDist) } : {}),
         ...(hasAttCol ? { attenuationColor: [roundClean(attCol[0]), roundClean(attCol[1]), roundClean(attCol[2])] as ColorRGB } : {}),
         ...(disp > 0 ? { dispersion: disp } : {}),
+        ...(Math.abs(nScale - 1.0) > 1e-4 ? { normalScale: nScale } : {}),
         alphaCutoff: roundClean(matData[o + 12]),
         alphaMode: numberToAlphaMode(scene.materials.alphaModeOf(numericId)),
         doubleSided: scene.materials.isDoubleSided(numericId),
@@ -1006,6 +1026,7 @@ export function exportSceneIR(
       const attCol = scene.materials.attenuationColorOf(i);
       const hasAttCol = attCol[0] < 0.999 || attCol[1] < 0.999 || attCol[2] < 0.999;
       const disp = roundClean(scene.materials.dispersionOf(i));
+      const nScale = roundClean(matData[o + 7]);
       materials.push({
         id: `mat_${i}`,
         name: i === 0 ? 'DefaultMaterial' : `Material_${i}`,
@@ -1048,6 +1069,7 @@ export function exportSceneIR(
         ...(Number.isFinite(attDist) && attDist > 0 ? { attenuationDistance: roundClean(attDist) } : {}),
         ...(hasAttCol ? { attenuationColor: [roundClean(attCol[0]), roundClean(attCol[1]), roundClean(attCol[2])] as ColorRGB } : {}),
         ...(disp > 0 ? { dispersion: disp } : {}),
+        ...(Math.abs(nScale - 1.0) > 1e-4 ? { normalScale: nScale } : {}),
         alphaMode: numberToAlphaMode(scene.materials.alphaModeOf(i)),
         alphaCutoff: roundClean(matData[o + 12]),
         doubleSided: scene.materials.isDoubleSided(i),
@@ -1132,6 +1154,7 @@ export function exportSceneIR(
       cameras,
       lights,
       materials,
+      ...(binding?.sourceIR.textures ? { textures: binding.sourceIR.textures } : {}),
       nodes,
       ...(binding?.sourceIR.animations ? { animations: binding.sourceIR.animations } : {}),
     },
@@ -1353,7 +1376,7 @@ function diffRecord(
 }
 
 function diffIdCollection<T extends { id: string }>(
-  collectionName: 'cameras' | 'lights' | 'materials' | 'nodes',
+  collectionName: 'cameras' | 'lights' | 'materials' | 'textures' | 'nodes',
   before: T[],
   after: T[],
   ops: IRPatchOp[],
@@ -1396,6 +1419,7 @@ export function diffSceneIR(before: BarySceneIR, after: BarySceneIR): BarySceneI
   const ops: IRPatchOp[] = [];
   const touchedNodes = new Set<string>();
   const touchedMaterials = new Set<string>();
+  const touchedTextures = new Set<string>();
   const touchedCameras = new Set<string>();
   const touchedLights = new Set<string>();
 
@@ -1417,6 +1441,9 @@ export function diffSceneIR(before: BarySceneIR, after: BarySceneIR): BarySceneI
   diffIdCollection('cameras', before.cameras, after.cameras, ops, touchedCameras);
   diffIdCollection('lights', before.lights, after.lights, ops, touchedLights);
   diffIdCollection('materials', before.materials, after.materials, ops, touchedMaterials);
+  if (before.textures || after.textures) {
+    diffIdCollection('textures', before.textures ?? [], after.textures ?? [], ops, touchedTextures);
+  }
   diffIdCollection('nodes', before.nodes, after.nodes, ops, touchedNodes);
 
   let added = 0;
@@ -1444,7 +1471,7 @@ export function diffSceneIR(before: BarySceneIR, after: BarySceneIR): BarySceneI
   };
 }
 
-const ID_COLLECTIONS = new Set(['cameras', 'lights', 'materials', 'nodes']);
+const ID_COLLECTIONS = new Set(['cameras', 'lights', 'materials', 'textures', 'nodes']);
 
 function setNestedField(target: Record<string, unknown>, segments: string[], op: IRPatchOp): void {
   let cursor: Record<string, unknown> = target;
@@ -1483,6 +1510,9 @@ export function applySceneIRPatch(
     const rootKey = rawSegs[0];
 
     if (ID_COLLECTIONS.has(rootKey)) {
+      if (rootKey === 'textures' && draft[rootKey] === undefined && op.op === 'add') {
+        draft[rootKey] = [];
+      }
       const list = draft[rootKey] as Array<Record<string, unknown>>;
       if (!Array.isArray(list)) {
         throw new BaryError('INVALID_STATE', `Collection "${rootKey}" is missing on target IR.`);

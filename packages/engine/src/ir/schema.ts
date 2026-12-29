@@ -122,6 +122,15 @@ export interface IRLight {
   castShadow?: boolean;
 }
 
+export interface IRTexture {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  srgb: boolean;
+  dataUri: string;
+}
+
 export interface IRMaterial {
   id: string;
   name: string;
@@ -149,9 +158,15 @@ export interface IRMaterial {
   attenuationDistance?: number;
   attenuationColor?: ColorRGB;
   dispersion?: number;
+  normalScale?: number;
   alphaMode?: IRAlphaMode;
   alphaCutoff?: number;
   doubleSided?: boolean;
+  albedoTextureId?: string;
+  normalTextureId?: string;
+  metallicRoughnessTextureId?: string;
+  emissiveTextureId?: string;
+  anisotropyTextureId?: string;
 }
 
 export interface IRGeometry {
@@ -190,6 +205,7 @@ export interface BarySceneIR {
   cameras: IRCamera[];
   lights: IRLight[];
   materials: IRMaterial[];
+  textures?: IRTexture[];
   nodes: IRNode[];
   animations?: IRAnimationClip[];
 }
@@ -755,6 +771,61 @@ export function validateSceneIR(input: unknown): IRParseResult {
     }
   }
 
+  // textures (optional embedded data-URI PBR maps matching native bary BaryTexture 1:1)
+  const textureIds = new Set<string>();
+  if (input.textures !== undefined) {
+    if (!Array.isArray(input.textures)) {
+      errors.push({ path: '$.textures', code: 'INVALID_TEXTURES', message: 'textures must be an array.', severity: 'error' });
+    } else {
+      for (let i = 0; i < input.textures.length; i++) {
+        const tex = input.textures[i];
+        const base = `$.textures[${i}]`;
+        if (!isPlainObject(tex)) {
+          errors.push({ path: base, code: 'INVALID_TEXTURE', message: 'Texture entry must be an object.', severity: 'error' });
+          continue;
+        }
+        if (typeof tex.id !== 'string' || tex.id.length === 0) {
+          errors.push({ path: `${base}.id`, code: 'INVALID_ID', message: 'Texture id must be a non-empty string.', severity: 'error' });
+        } else if (textureIds.has(tex.id)) {
+          errors.push({ path: `${base}.id`, code: 'DUPLICATE_ID', message: `Duplicate texture id "${tex.id}".`, severity: 'error' });
+        } else {
+          textureIds.add(tex.id);
+        }
+        if (typeof tex.name !== 'string') {
+          errors.push({ path: `${base}.name`, code: 'INVALID_NAME', message: 'Texture name must be a string.', severity: 'error' });
+        }
+        if (
+          !isFiniteNumber(tex.width) ||
+          !Number.isInteger(tex.width) ||
+          tex.width < 1 ||
+          tex.width > 16384 ||
+          !isFiniteNumber(tex.height) ||
+          !Number.isInteger(tex.height) ||
+          tex.height < 1 ||
+          tex.height > 16384
+        ) {
+          errors.push({
+            path: `${base}.width`,
+            code: 'INVALID_TEXTURE_DIMENSIONS',
+            message: 'Texture width and height must be integers in [1, 16384].',
+            severity: 'error',
+          });
+        }
+        if (typeof tex.srgb !== 'boolean') {
+          errors.push({ path: `${base}.srgb`, code: 'INVALID_SRGB', message: 'Texture srgb must be boolean.', severity: 'error' });
+        }
+        if (typeof tex.dataUri !== 'string' || !tex.dataUri.startsWith('data:image/')) {
+          errors.push({
+            path: `${base}.dataUri`,
+            code: 'INVALID_DATA_URI',
+            message: 'Texture dataUri must be a data:image/* URI string.',
+            severity: 'error',
+          });
+        }
+      }
+    }
+  }
+
   // materials
   const materialIds = new Set<string>();
   if (!Array.isArray(input.materials)) {
@@ -830,6 +901,9 @@ export function validateSceneIR(input: unknown): IRParseResult {
       if (mat.dispersion !== undefined && (!isFiniteNumber(mat.dispersion) || mat.dispersion < 0 || mat.dispersion > 20)) {
         errors.push({ path: `${base}.dispersion`, code: 'INVALID_DISPERSION', message: 'Material dispersion must be in [0, 20].', severity: 'error' });
       }
+      if (mat.normalScale !== undefined && (!isFiniteNumber(mat.normalScale) || mat.normalScale < 0 || mat.normalScale > 10)) {
+        errors.push({ path: `${base}.normalScale`, code: 'INVALID_NORMAL_SCALE', message: 'Material normalScale must be in [0, 10].', severity: 'error' });
+      }
       if (mat.alphaMode !== undefined && (typeof mat.alphaMode !== 'string' || !VALID_ALPHA_MODES.has(mat.alphaMode))) {
         errors.push({ path: `${base}.alphaMode`, code: 'INVALID_ALPHA_MODE', message: 'alphaMode must be opaque|mask|blend.', severity: 'error' });
       }
@@ -838,6 +912,22 @@ export function validateSceneIR(input: unknown): IRParseResult {
       }
       if (mat.doubleSided !== undefined && typeof mat.doubleSided !== 'boolean') {
         errors.push({ path: `${base}.doubleSided`, code: 'INVALID_DOUBLE_SIDED', message: 'doubleSided must be boolean.', severity: 'error' });
+      }
+      for (const texKey of [
+        'albedoTextureId',
+        'normalTextureId',
+        'metallicRoughnessTextureId',
+        'emissiveTextureId',
+        'anisotropyTextureId',
+      ] as const) {
+        const ref = mat[texKey];
+        if (ref !== undefined && ref !== null) {
+          if (typeof ref !== 'string' || ref.length === 0) {
+            errors.push({ path: `${base}.${texKey}`, code: 'INVALID_TEXTURE_REF', message: `Material ${texKey} must be a non-empty string.`, severity: 'error' });
+          } else if (!textureIds.has(ref)) {
+            errors.push({ path: `${base}.${texKey}`, code: 'MISSING_TEXTURE_REF', message: `Material ${texKey} references missing texture "${ref}".`, severity: 'error' });
+          }
+        }
       }
     }
   }
@@ -1163,6 +1253,9 @@ export function cloneCanonicalIR(ir: BarySceneIR, sortCollectionsById = false): 
     cloned.cameras = [...cloned.cameras].sort((a, b) => a.id.localeCompare(b.id));
     cloned.lights = [...cloned.lights].sort((a, b) => a.id.localeCompare(b.id));
     cloned.materials = [...cloned.materials].sort((a, b) => a.id.localeCompare(b.id));
+    if (cloned.textures) {
+      cloned.textures = [...cloned.textures].sort((a, b) => a.id.localeCompare(b.id));
+    }
     cloned.nodes = [...cloned.nodes].sort((a, b) => a.id.localeCompare(b.id));
     if (cloned.animations) {
       cloned.animations = [...cloned.animations].sort((a, b) => a.id.localeCompare(b.id));

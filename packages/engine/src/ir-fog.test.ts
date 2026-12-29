@@ -3,10 +3,17 @@ import {
   BARY_SCENE_IR_SCHEMA,
   BARY_SCENE_IR_VERSION,
   irLightEffectiveRadiometricIntensity,
+  serializeSceneIR,
   validateSceneIR,
   type BarySceneIR,
 } from './ir/schema.js';
-import { exportSceneIR, importSceneIR, type IRSceneLike } from './ir/bridge.js';
+import {
+  applySceneIRPatch,
+  diffSceneIR,
+  exportSceneIR,
+  importSceneIR,
+  type IRSceneLike,
+} from './ir/bridge.js';
 import { exportSceneToHTML } from './export/htmlExporter.js';
 import { autoFixSceneIR } from './verify/autofix.js';
 import { verifySceneIR } from './verify/verify3d.js';
@@ -545,6 +552,91 @@ describe('BarySceneIR v1 atmospheric fog interop (v2.4.45)', () => {
     expect(htmlRes.verifyReport.passed).toBe(true);
     expect(htmlRes.html).toContain('const lRad=');
     expect(htmlRes.rawBytes).toBeLessThan(40_000);
+
+    world.dispose();
+  });
+
+  it('validates, imports, round-trips, and diffs BarySceneIR v1 embedded PBR textures & normalScale (v2.4.70)', async () => {
+    const base = makeBaseIR();
+    const png1x1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
+    const texturedIr: BarySceneIR = {
+      ...base,
+      textures: [
+        { id: 'tex_alb', name: 'AlbedoMap', width: 256, height: 256, srgb: true, dataUri: png1x1 },
+        { id: 'tex_nrm', name: 'NormalMap', width: 256, height: 256, srgb: false, dataUri: png1x1 },
+        { id: 'tex_aniso', name: 'AnisoMap', width: 128, height: 128, srgb: false, dataUri: png1x1 },
+      ],
+      materials: [
+        {
+          id: 'mat_textured',
+          name: 'TexturedMetal',
+          baseColor: [0.9, 0.85, 0.8, 1],
+          metallic: 0.9,
+          roughness: 0.25,
+          normalScale: 1.65,
+          albedoTextureId: 'tex_alb',
+          normalTextureId: 'tex_nrm',
+          anisotropyTextureId: 'tex_aniso',
+        },
+      ],
+    };
+    expect(validateSceneIR(texturedIr).ok).toBe(true);
+
+    // Reject dangling texture ref, bad dataUri, duplicate texture id, and invalid normalScale
+    const danglingRef = structuredClone(texturedIr);
+    danglingRef.materials[0].emissiveTextureId = 'tex_nonexistent';
+    expect(validateSceneIR(danglingRef).errors.some((e) => e.code === 'MISSING_TEXTURE_REF')).toBe(true);
+
+    const badUri = structuredClone(texturedIr);
+    badUri.textures![0].dataUri = 'https://evil.example/a.png';
+    expect(validateSceneIR(badUri).errors.some((e) => e.code === 'INVALID_DATA_URI')).toBe(true);
+
+    const dupTex = structuredClone(texturedIr);
+    dupTex.textures!.push({ ...dupTex.textures![0] });
+    expect(validateSceneIR(dupTex).errors.some((e) => e.code === 'DUPLICATE_ID')).toBe(true);
+
+    const badNormalScale = structuredClone(texturedIr);
+    badNormalScale.materials[0].normalScale = 25;
+    expect(validateSceneIR(badNormalScale).errors.some((e) => e.code === 'INVALID_NORMAL_SCALE')).toBe(true);
+
+    // importSceneIR -> uploadIRTextures hook + MaterialTable normalScale + lossless exportSceneIR roundtrip
+    const mod = await loadBaryWasm();
+    const world = new WasmWorld(mod, 32);
+    const matTable = new MaterialTable();
+    let uploadedCount = 0;
+    const sceneLike: IRSceneLike = {
+      world,
+      camera: new PerspectiveCamera(),
+      materials: matTable,
+      lights: new LightRig(),
+      uploadIRTextures(textures) {
+        uploadedCount = textures.length;
+      },
+      registerMaterial: (desc) => matTable.register(desc),
+      spawn: () => new EntityHandle(world, world.spawn(0, 0, 1)),
+      spawnGroup: () => new EntityHandle(world, world.spawn(0xffff_ffff, 0, 0)),
+    };
+
+    const binding = importSceneIR(texturedIr, sceneLike);
+    expect(uploadedCount).toBe(3);
+    expect(binding.textureMetadata.size).toBe(3);
+    const exported = exportSceneIR(sceneLike, { binding });
+    expect(exported.textures).toHaveLength(3);
+    expect(exported.materials[0].normalScale).toBeCloseTo(1.65, 4);
+    expect(exported.materials[0].albedoTextureId).toBe('tex_alb');
+    expect(exported.materials[0].normalTextureId).toBe('tex_nrm');
+    expect(exported.materials[0].anisotropyTextureId).toBe('tex_aniso');
+
+    // Semantic diff & patch on textures + normalScale
+    const mutated = structuredClone(exported);
+    mutated.materials[0].normalScale = 0.75;
+    mutated.textures!.push({ id: 'tex_em', name: 'EmissiveMap', width: 64, height: 64, srgb: true, dataUri: png1x1 });
+    mutated.materials[0].emissiveTextureId = 'tex_em';
+    const patch = diffSceneIR(exported, mutated);
+    const patched = applySceneIRPatch(exported, patch);
+    expect(serializeSceneIR(patched, { sortCollectionsById: true })).toBe(
+      serializeSceneIR(mutated, { sortCollectionsById: true }),
+    );
 
     world.dispose();
   });

@@ -2,6 +2,18 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.70] - 2026-12-29
+
+### Added — Official 70th-Patch Release: `BarySceneIR v1` Embedded PBR Textures & `normalScale` Wire Parity (`v2.4.66 → v2.4.70` Milestone, `0 B` WASM Growth)
+- **`BarySceneIR v1` Embedded `IRTexture` & Material Map Bindings (`packages/engine/src/ir/{schema,bridge,index}.ts`, `ir-fog.test.ts`)**:
+  - Added `IRTexture` (`{ id, name, width, height, srgb, dataUri }`), optional `textures?: IRTexture[]` on `BarySceneIR`, and `albedoTextureId`, `normalTextureId`, `metallicRoughnessTextureId`, `emissiveTextureId`, `anisotropyTextureId`, and `normalScale` on `IRMaterial`, matching native `bary` `BaryTexture` & `BaryMaterial` 1:1 on the wire.
+  - Added strict validation in `validateSceneIR()` (`INVALID_TEXTURES`, `INVALID_TEXTURE_DIMENSIONS`, `INVALID_DATA_URI`, `INVALID_NORMAL_SCALE`, `MISSING_TEXTURE_REF`), lossless preservation across `importSceneIR` / `exportSceneIR({ binding })` + `uploadIRTextures` hook, and ID-addressed semantic `diffSceneIR()` / `applySceneIRPatch()` support for `textures` (**0 B WASM growth**).
+- **Cumulative `v2.4.66 → v2.4.70` Official 70th-Patch Release Highlights**:
+  - **Triangle-Accurate `bary/three` Möller–Trumbore `Raycaster` (`v2.4.66`)**: Replaced coarse OBB picking with OBB quick-reject + exact triangle intersection, `FrontSide`/`BackSide`/`DoubleSide` culling, `face`, `faceIndex`, and barycentric `uv`.
+  - **`bary/three` `Object3D.attach()`, `clone()`/`copy()`, Traversal & Local-Axis Transforms (`v2.4.67`)**: World-preserving reparenting, `removeFromParent()`, `clear()`, `traverseVisible()`, `traverseAncestors()`, `getObjectByProperty()`, subclass-preserving `clone()`, and `rotateX/Y/Z`/`translateX/Y/Z`.
+  - **Pixel-Accurate `ALPHA_MASK` Cutout Shadows Across Static & Skinned WebGPU Batches (`v2.4.68`)**: Dedicated `SHADOW_STATIC_MASK_WGSL` & `SHADOW_SKINNED_MASK_WGSL` pipelines across CSM & spot shadows while keeping opaque meshes on zero-fragment early-Z depth paths.
+  - **Live `Group` Transform Flushing, Hierarchical Visibility, O(1) Reparenting & Material `clone()` (`v2.4.69`)**: Fixed frozen `Group`/`Object3D` pivots on frame 2+, propagated parent `visible` state, eliminated destroy/respawn churn on `add`/`attach`, and added `Material.clone()`/`copy()`.
+
 ## [2.4.69] - 2026-12-29
 
 ### Fixed & Added — `bary/three` Live `Group` Transform Flushing, Hierarchical Visibility, Live Reparenting, `scene.remove()` Sync & Material `clone()`/`copy()` (`0 B` WASM Growth)
