@@ -471,7 +471,220 @@ export const Geometries = {
     }
     return finalizeGeometry(verts, indices);
   },
+
+  /** Revolved 2D `(radius, y)` profile around `+Y` (vases, glasses, turned shafts, watch bezels). */
+  lathe(
+    points: ReadonlyArray<readonly [number, number] | { x: number; y: number }>,
+    segments = 24,
+    phiStart = 0,
+    phiLength = Math.PI * 2,
+  ): GeometryData {
+    const prof: Array<[number, number]> =
+      points.length >= 2
+        ? points.map((p) => (Array.isArray(p) ? [Math.max(0, p[0]), p[1]] : [Math.max(0, (p as { x: number; y: number }).x), (p as { x: number; y: number }).y]))
+        : [[0.5, -0.5], [0.5, 0.5]];
+    const segs = Math.max(3, Math.floor(segments));
+    const nPts = prof.length;
+    // Compute 2D profile normals in (r, y) plane
+    const profNormals: Array<[number, number]> = [];
+    for (let j = 0; j < nPts; j++) {
+      const prev = prof[Math.max(0, j - 1)];
+      const next = prof[Math.min(nPts - 1, j + 1)];
+      const dr = next[0] - prev[0];
+      const dy = next[1] - prev[1];
+      const len = Math.hypot(dr, dy) || 1;
+      // Outward normal for ascending profile (+y): (+dy, -dr)
+      profNormals.push([dy / len, -dr / len]);
+    }
+    const verts: number[] = [];
+    const indices: number[] = [];
+    for (let i = 0; i <= segs; i++) {
+      const u = i / segs;
+      const phi = phiStart + u * phiLength;
+      const sinP = Math.sin(phi);
+      const cosP = Math.cos(phi);
+      for (let j = 0; j < nPts; j++) {
+        const [r, y] = prof[j];
+        const [nr, ny] = profNormals[j];
+        const v = j / Math.max(1, nPts - 1);
+        pushVertex(
+          verts,
+          r * sinP, y, r * cosP,
+          nr * sinP, ny, nr * cosP,
+          u, v,
+          cosP, 0, -sinP, 1,
+        );
+      }
+    }
+    for (let i = 0; i < segs; i++) {
+      for (let j = 0; j < nPts - 1; j++) {
+        const a = i * nPts + j;
+        const b = (i + 1) * nPts + j;
+        const c = (i + 1) * nPts + j + 1;
+        const d = i * nPts + j + 1;
+        indices.push(a, b, d, b, c, d);
+      }
+    }
+    return finalizeGeometry(verts, indices);
+  },
+
+  /** Parametric `(p, q)` Torus Knot mesh with analytic Frenet frames, UVs & MikkTSpace tangents. */
+  torusKnot(
+    radius = 1,
+    tube = 0.4,
+    tubularSegments = 64,
+    radialSegments = 8,
+    p = 2,
+    q = 3,
+  ): GeometryData {
+    const tSegs = Math.max(8, Math.floor(tubularSegments));
+    const rSegs = Math.max(3, Math.floor(radialSegments));
+    const evalCurve = (u: number): [number, number, number] => {
+      const cu = Math.cos(u);
+      const su = Math.sin(u);
+      const quOverP = (q / p) * u;
+      const cs = Math.cos(quOverP);
+      return [
+        radius * (2 + cs) * 0.5 * cu,
+        radius * (2 + cs) * 0.5 * su,
+        radius * Math.sin(quOverP) * 0.5,
+      ];
+    };
+    const norm3 = (v: [number, number, number]): [number, number, number] => {
+      const l = Math.hypot(v[0], v[1], v[2]) || 1;
+      return [v[0] / l, v[1] / l, v[2] / l];
+    };
+    const verts: number[] = [];
+    const indices: number[] = [];
+    for (let i = 0; i <= tSegs; i++) {
+      const u = (i / tSegs) * p * Math.PI * 2;
+      const p1 = evalCurve(u);
+      const p2 = evalCurve(u + 0.01);
+      const T = norm3([p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]]);
+      const N0: [number, number, number] = [p1[0] + p2[0], p1[1] + p2[1], p1[2] + p2[2]];
+      const B = norm3([
+        T[1] * N0[2] - T[2] * N0[1],
+        T[2] * N0[0] - T[0] * N0[2],
+        T[0] * N0[1] - T[1] * N0[0],
+      ]);
+      const N = norm3([
+        B[1] * T[2] - B[2] * T[1],
+        B[2] * T[0] - B[0] * T[2],
+        B[0] * T[1] - B[1] * T[0],
+      ]);
+      for (let j = 0; j <= rSegs; j++) {
+        const v = (j / rSegs) * Math.PI * 2;
+        const cx = -tube * Math.cos(v);
+        const cy = tube * Math.sin(v);
+        const px = p1[0] + cx * N[0] + cy * B[0];
+        const py = p1[1] + cx * N[1] + cy * B[1];
+        const pz = p1[2] + cx * N[2] + cy * B[2];
+        const nn = norm3([px - p1[0], py - p1[1], pz - p1[2]]);
+        pushVertex(verts, px, py, pz, nn[0], nn[1], nn[2], i / tSegs, j / rSegs, T[0], T[1], T[2], 1);
+      }
+    }
+    const row = rSegs + 1;
+    for (let i = 0; i < tSegs; i++) {
+      for (let j = 0; j < rSegs; j++) {
+        const a = i * row + j;
+        const b = (i + 1) * row + j;
+        const c = (i + 1) * row + j + 1;
+        const d = i * row + j + 1;
+        indices.push(a, b, d, b, c, d);
+      }
+    }
+    return finalizeGeometry(verts, indices);
+  },
+
+  /** Regular octahedron (faceted when `detail = 0`, smoothly subdivided geodesic sphere when `detail > 0`). */
+  octahedron(radius = 0.5, detail = 0): GeometryData {
+    return buildSubdividedPolyhedron(
+      [
+        [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1],
+      ],
+      [
+        [0, 2, 4], [0, 4, 3], [0, 3, 5], [0, 5, 2],
+        [1, 2, 5], [1, 5, 3], [1, 3, 4], [1, 4, 2],
+      ],
+      radius,
+      detail,
+    );
+  },
+
+  /** Regular tetrahedron (faceted when `detail = 0`, smoothly subdivided when `detail > 0`). */
+  tetrahedron(radius = 0.5, detail = 0): GeometryData {
+    const s = 1 / Math.sqrt(3);
+    return buildSubdividedPolyhedron(
+      [
+        [s, s, s], [-s, -s, s], [-s, s, -s], [s, -s, -s],
+      ],
+      [
+        [2, 1, 0], [0, 3, 2], [1, 3, 0], [2, 3, 1],
+      ],
+      radius,
+      detail,
+    );
+  },
 };
+
+function buildSubdividedPolyhedron(
+  basePts: Array<[number, number, number]>,
+  baseTris: Array<[number, number, number]>,
+  radius: number,
+  detail: number,
+): GeometryData {
+  const normPt = (v: [number, number, number]): [number, number, number] => {
+    const l = Math.hypot(v[0], v[1], v[2]) || 1;
+    return [v[0] / l, v[1] / l, v[2] / l];
+  };
+  const pts: Array<[number, number, number]> = basePts.map(normPt);
+  let tris: Array<[number, number, number]> = baseTris.slice();
+  const clamped = Math.max(0, Math.min(4, Math.floor(detail)));
+  const cache = new Map<string, number>();
+  const midpoint = (a: number, b: number): number => {
+    const key = a < b ? `${a}_${b}` : `${b}_${a}`;
+    const hit = cache.get(key);
+    if (hit !== undefined) return hit;
+    const pa = pts[a], pb = pts[b];
+    const idx = pts.push(normPt([(pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5, (pa[2] + pb[2]) * 0.5])) - 1;
+    cache.set(key, idx);
+    return idx;
+  };
+  for (let d = 0; d < clamped; d++) {
+    const next: Array<[number, number, number]> = [];
+    for (const [a, b, c] of tris) {
+      const ab = midpoint(a, b), bc = midpoint(b, c), ca = midpoint(c, a);
+      next.push([a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]);
+    }
+    tris = next;
+  }
+  const verts: number[] = [];
+  const indices: number[] = [];
+  if (clamped === 0) {
+    for (const [ia, ib, ic] of tris) {
+      const a = pts[ia], b = pts[ib], c = pts[ic];
+      const e1: [number, number, number] = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+      const e2: [number, number, number] = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+      const fn = normPt([e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]]);
+      const tn = normPt(e1);
+      const base = verts.length / VERTEX_FLOATS;
+      pushVertex(verts, a[0] * radius, a[1] * radius, a[2] * radius, fn[0], fn[1], fn[2], 0, 0, tn[0], tn[1], tn[2], 1);
+      pushVertex(verts, b[0] * radius, b[1] * radius, b[2] * radius, fn[0], fn[1], fn[2], 1, 0, tn[0], tn[1], tn[2], 1);
+      pushVertex(verts, c[0] * radius, c[1] * radius, c[2] * radius, fn[0], fn[1], fn[2], 0.5, 1, tn[0], tn[1], tn[2], 1);
+      indices.push(base, base + 1, base + 2);
+    }
+  } else {
+    for (const p of pts) {
+      const u = Math.atan2(p[2], p[0]) / (Math.PI * 2) + 0.5;
+      const v = Math.acos(Math.max(-1, Math.min(1, p[1]))) / Math.PI;
+      const h: [number, number, number] = Math.abs(p[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+      const tn = normPt([h[1] * p[2] - h[2] * p[1], h[2] * p[0] - h[0] * p[2], h[0] * p[1] - h[1] * p[0]]);
+      pushVertex(verts, p[0] * radius, p[1] * radius, p[2] * radius, p[0], p[1], p[2], u, v, tn[0], tn[1], tn[2], 1);
+    }
+    for (const [a, b, c] of tris) indices.push(a, b, c);
+  }
+  return finalizeGeometry(verts, indices);
+}
 
 /**
  * Merges multiple `GeometryData` meshes into one unified GPU vertex/index buffer for single-draw-call batching,

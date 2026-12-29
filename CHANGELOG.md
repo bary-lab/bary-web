@@ -2,6 +2,14 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.86] - 2026-12-29
+
+### Added — Procedural `Lathe`, `TorusKnot`, `Octahedron`, `Tetrahedron` & `MeshLambertMaterial` / `MeshPhongMaterial` (`0 B` WASM Growth)
+- **Procedural Geometry Primitives (`packages/engine/src/geometry/primitives.ts`)**:
+  - Added `Geometries.lathe(points, segments, phiStart, phiLength)` (revolved 2D profiles around `+Y` with smooth profile normals & UVs), `Geometries.torusKnot(radius, tube, tubularSegments, radialSegments, p, q)` (analytic Frenet-frame `(p, q)` knots), plus `Geometries.octahedron()` and `Geometries.tetrahedron()` with optional geodesic subdivision (`detail`).
+- **`bary/three` Drop-In Parity (`packages/engine/src/compat/three.ts`, `compat-three.test.ts`)**:
+  - Exported `LatheGeometry`, `TorusKnotGeometry`, `OctahedronGeometry`, `TetrahedronGeometry`, `MeshLambertMaterial`, and `MeshPhongMaterial` (mapping `shininess` to physically-calibrated GGX PBR roughness, **0 B WASM growth**).
+
 ## [2.4.85] - 2026-12-29
 
 ### Added — Official 85th-Patch Release: Standalone HTML 2-Finger Touch Pinch/Pan & Synchronous PNG Snapshot (`v2.4.81 → v2.4.85` Milestone, `0 B` WASM Growth)

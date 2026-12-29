@@ -2465,6 +2465,35 @@ export class RingGeometry extends BufferGeometry {
   }
 }
 
+export class LatheGeometry extends BufferGeometry {
+  constructor(
+    points: ReadonlyArray<Vector2 | readonly [number, number]> = [new Vector2(0.5, -0.5), new Vector2(0.5, 0.5)],
+    segments = 24,
+    phiStart = 0,
+    phiLength = Math.PI * 2,
+  ) {
+    super(Geometries.lathe(points, segments, phiStart, phiLength));
+  }
+}
+
+export class TorusKnotGeometry extends BufferGeometry {
+  constructor(radius = 1, tube = 0.4, tubularSegments = 64, radialSegments = 8, p = 2, q = 3) {
+    super(Geometries.torusKnot(radius, tube, tubularSegments, radialSegments, p, q));
+  }
+}
+
+export class OctahedronGeometry extends BufferGeometry {
+  constructor(radius = 1, detail = 0) {
+    super(Geometries.octahedron(radius, detail));
+  }
+}
+
+export class TetrahedronGeometry extends BufferGeometry {
+  constructor(radius = 1, detail = 0) {
+    super(Geometries.tetrahedron(radius, detail));
+  }
+}
+
 export type ThreeTextureImage =
   | ImageBitmap
   | HTMLCanvasElement
@@ -3179,6 +3208,48 @@ export class MeshBasicMaterial extends MeshStandardMaterial {
 
   override clone(): MeshBasicMaterial {
     return new MeshBasicMaterial().copy(this) as MeshBasicMaterial;
+  }
+}
+
+/** Drop-in matte diffuse material mapped to non-metallic PBR (`metalness: 0`, `roughness: 0.92`). */
+export class MeshLambertMaterial extends MeshStandardMaterial {
+  constructor(params: MeshStandardMaterialParameters = {}) {
+    super({
+      ...params,
+      metalness: 0.0,
+      roughness: params.roughness ?? 0.92,
+    });
+  }
+
+  override clone(): MeshLambertMaterial {
+    return new MeshLambertMaterial().copy(this) as MeshLambertMaterial;
+  }
+}
+
+export interface MeshPhongMaterialParameters extends MeshStandardMaterialParameters {
+  shininess?: number;
+  specular?: number | string | Color;
+}
+
+/** Drop-in specular Blinn-Phong material mapped cleanly to GGX PBR via `shininess -> roughness`. */
+export class MeshPhongMaterial extends MeshStandardMaterial {
+  shininess: number;
+
+  constructor(params: MeshPhongMaterialParameters = {}) {
+    const shininess = params.shininess ?? 30;
+    const derivedRoughness = params.roughness ?? MathUtils.clamp(1 - Math.sqrt(Math.max(0, shininess) / 256), 0.08, 0.92);
+    super({
+      ...params,
+      metalness: params.metalness ?? 0.05,
+      roughness: derivedRoughness,
+    });
+    this.shininess = shininess;
+  }
+
+  override clone(): MeshPhongMaterial {
+    const out = new MeshPhongMaterial({ shininess: this.shininess });
+    out.copy(this);
+    return out;
   }
 }
 

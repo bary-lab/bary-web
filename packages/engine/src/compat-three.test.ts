@@ -1475,4 +1475,39 @@ describe('bary/three — v2.4.0 Drop-In Three.js Compatibility Layer', () => {
     expect(bg.boundingSphere).toBeNull();
     expect(bg.computeBoundingSphere().radius).toBeGreaterThan(5);
   });
+
+  it('supports LatheGeometry, TorusKnotGeometry, Octahedron/Tetrahedron & Lambert/Phong materials (v2.4.86)', () => {
+    const vase = new THREE.LatheGeometry([
+      new THREE.Vector2(0.3, 0),
+      new THREE.Vector2(0.6, 0.5),
+      new THREE.Vector2(0.4, 1.2),
+    ], 16);
+    const vaseBox = vase.computeBoundingBox();
+    expect(vaseBox.min.y).toBeCloseTo(0, 4);
+    expect(vaseBox.max.y).toBeCloseTo(1.2, 4);
+    expect(vaseBox.max.x).toBeCloseTo(0.6, 2);
+
+    const knot = new THREE.TorusKnotGeometry(1.0, 0.25, 48, 8, 2, 3);
+    expect(knot._baryGeo.vertexCount).toBeGreaterThan(300);
+    expect(knot._baryGeo.indexCount).toBe(48 * 8 * 6);
+    expect(knot.computeBoundingSphere().radius).toBeGreaterThan(1.2);
+
+    const oct = new THREE.OctahedronGeometry(2.0, 0);
+    expect(oct._baryGeo.indexCount).toBe(8 * 3);
+    expect(oct.computeBoundingSphere().radius).toBeCloseTo(2.0, 3);
+
+    const tet = new THREE.TetrahedronGeometry(1.5, 1);
+    expect(tet._baryGeo.indexCount).toBe(4 * 4 * 3);
+    expect(tet.computeBoundingSphere().radius).toBeCloseTo(1.5, 3);
+
+    const lambert = new THREE.MeshLambertMaterial({ color: 0xcc8844 });
+    expect(lambert.metalness).toBe(0);
+    expect(lambert.roughness).toBeCloseTo(0.92, 4);
+    expect(lambert.clone()).toBeInstanceOf(THREE.MeshLambertMaterial);
+
+    const phongGlossy = new THREE.MeshPhongMaterial({ color: 0x4488ff, shininess: 180 });
+    const phongMatte = new THREE.MeshPhongMaterial({ color: 0x4488ff, shininess: 10 });
+    expect(phongGlossy.roughness).toBeLessThan(phongMatte.roughness);
+    expect(phongGlossy.clone()).toBeInstanceOf(THREE.MeshPhongMaterial);
+  });
 });
