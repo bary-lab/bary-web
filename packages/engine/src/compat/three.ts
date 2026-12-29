@@ -11,6 +11,14 @@
 
 import { createEngine, type BaryEngine } from '../engine.js';
 import {
+  OrbitControls as EngineOrbitControls,
+  type OrbitControlsOptions,
+  type OrbitFlyToOptions,
+  type OrbitViewPreset,
+  type OrbitViewPresetOptions,
+} from '../controls/orbit.js';
+import { PerspectiveCamera as EngineCamera } from '../scene/camera.js';
+import {
   Geometries,
   VERTEX_FLOATS,
   computeBoundingSphereFromVertices,
@@ -4233,5 +4241,157 @@ export class Clock {
       this.elapsedTime += diff;
     }
     return diff;
+  }
+}
+
+/**
+ * Three.js-compatible `OrbitControls` adapter (`new THREE.OrbitControls(camera, domElement)`),
+ * powered directly by Bary's spherical orbit controller with CAD zoom-to-cursor, ViewCube presets,
+ * keyboard panning, and both `PerspectiveCamera` & `OrthographicCamera` support.
+ */
+export class OrbitControls {
+  readonly object: PerspectiveCamera | OrthographicCamera;
+  readonly domElement: HTMLElement;
+  readonly target = new Vector3();
+
+  private readonly engineCam: EngineCamera;
+  private readonly inner: EngineOrbitControls;
+  private targetDirty = false;
+
+  constructor(
+    object: PerspectiveCamera | OrthographicCamera,
+    domElement: HTMLElement,
+    options: OrbitControlsOptions = {},
+  ) {
+    this.object = object;
+    this.domElement = domElement;
+    const isOrtho = object instanceof OrthographicCamera;
+    const halfH = isOrtho
+      ? Math.max(0.1, Math.abs(object.top - object.bottom) * 0.5 / Math.max(0.01, object.zoom))
+      : 5;
+    this.engineCam = new EngineCamera({
+      position: [object.position.x, object.position.y, object.position.z],
+      target: [0, 0, 0],
+      fov: isOrtho ? 45 : object.fov,
+      aspect: isOrtho
+        ? Math.max(0.01, Math.abs(object.right - object.left) / Math.max(1e-5, Math.abs(object.top - object.bottom)))
+        : object.aspect,
+      near: object.near,
+      far: object.far,
+      projection: isOrtho ? 'orthographic' : 'perspective',
+      orthoHalfHeight: halfH,
+    });
+    this.inner = new EngineOrbitControls(this.engineCam, domElement, options);
+    this.target._onChange = () => {
+      this.targetDirty = true;
+    };
+    this.syncToThreeCamera();
+  }
+
+  get enabled(): boolean { return this.inner.enabled; }
+  set enabled(v: boolean) { this.inner.enabled = v; }
+  get enableDamping(): boolean { return this.inner.enableDamping; }
+  set enableDamping(v: boolean) { this.inner.enableDamping = v; }
+  get dampingFactor(): number { return this.inner.dampingFactor; }
+  set dampingFactor(v: number) { this.inner.dampingFactor = v; }
+  get enableRotate(): boolean { return this.inner.enableRotate; }
+  set enableRotate(v: boolean) { this.inner.enableRotate = v; }
+  get enableZoom(): boolean { return this.inner.enableZoom; }
+  set enableZoom(v: boolean) { this.inner.enableZoom = v; }
+  get enablePan(): boolean { return this.inner.enablePan; }
+  set enablePan(v: boolean) { this.inner.enablePan = v; }
+  get zoomToCursor(): boolean { return this.inner.zoomToCursor; }
+  set zoomToCursor(v: boolean) { this.inner.zoomToCursor = v; }
+  get autoRotate(): boolean { return this.inner.autoRotate; }
+  set autoRotate(v: boolean) { this.inner.autoRotate = v; }
+  get autoRotateSpeed(): number { return this.inner.autoRotateSpeed; }
+  set autoRotateSpeed(v: number) { this.inner.autoRotateSpeed = v; }
+  get minDistance(): number { return this.inner.minDistance; }
+  set minDistance(v: number) { this.inner.minDistance = v; }
+  get maxDistance(): number { return this.inner.maxDistance; }
+  set maxDistance(v: number) { this.inner.maxDistance = v; }
+  get minPolarAngle(): number { return this.inner.minPolarAngle; }
+  set minPolarAngle(v: number) { this.inner.minPolarAngle = v; }
+  get maxPolarAngle(): number { return this.inner.maxPolarAngle; }
+  set maxPolarAngle(v: number) { this.inner.maxPolarAngle = v; }
+  get minAzimuthAngle(): number { return this.inner.minAzimuthAngle; }
+  set minAzimuthAngle(v: number) { this.inner.minAzimuthAngle = v; }
+  get maxAzimuthAngle(): number { return this.inner.maxAzimuthAngle; }
+  set maxAzimuthAngle(v: number) { this.inner.maxAzimuthAngle = v; }
+  get keyPanSpeed(): number { return this.inner.keyPanSpeed; }
+  set keyPanSpeed(v: number) { this.inner.keyPanSpeed = v; }
+  get isFlying(): boolean { return this.inner.isFlying; }
+
+  getPolarAngle(): number { return this.inner.getPolarAngle(); }
+  getAzimuthalAngle(): number { return this.inner.getAzimuthalAngle(); }
+  getDistance(): number { return this.inner.getDistance(); }
+
+  saveState(): void { this.inner.saveState(); }
+
+  reset(durationSec = 0): void {
+    this.inner.reset(durationSec);
+    if (durationSec <= 0) this.syncToThreeCamera();
+  }
+
+  setViewPreset(preset: OrbitViewPreset, options?: OrbitViewPresetOptions): void {
+    this.inner.setViewPreset(preset, options);
+    if ((options?.durationSec ?? 0.45) <= 0) this.syncToThreeCamera();
+  }
+
+  flyTo(options: OrbitFlyToOptions): void {
+    this.inner.flyTo(options);
+    if ((options.durationSec ?? 0.75) <= 0) this.syncToThreeCamera();
+  }
+
+  focusBounds(box: Box3, padding = 1.25, instant = false): void {
+    this.inner.focusBounds(
+      [box.min.x, box.min.y, box.min.z],
+      [box.max.x, box.max.y, box.max.z],
+      padding,
+      instant,
+    );
+    if (instant) this.syncToThreeCamera();
+  }
+
+  listenToKeyEvents(target: EventTarget): void { this.inner.listenToKeyEvents(target); }
+  stopListenToKeyEvents(): void { this.inner.stopListenToKeyEvents(); }
+
+  update(deltaSec = 1 / 60): boolean {
+    if (this.targetDirty) {
+      this.targetDirty = false;
+      this.inner.setOrbit(
+        this.inner.getDistance(),
+        this.inner.getAzimuthalAngle(),
+        this.inner.getPolarAngle(),
+        [this.target.x, this.target.y, this.target.z],
+      );
+    }
+    this.inner.update(deltaSec);
+    this.syncToThreeCamera();
+    return true;
+  }
+
+  dispose(): void {
+    this.inner.dispose();
+  }
+
+  private syncToThreeCamera(): void {
+    const p = this.engineCam.position;
+    const t = this.inner.target;
+    this.target._onChange = undefined;
+    this.target.set(t[0], t[1], t[2]);
+    this.target._onChange = () => {
+      this.targetDirty = true;
+    };
+    this.targetDirty = false;
+
+    this.object.position.set(p[0], p[1], p[2]);
+    this.object.lookAt(t[0], t[1], t[2]);
+    if (this.object instanceof OrthographicCamera) {
+      const baseHalfH = Math.max(1e-5, Math.abs(this.object.top - this.object.bottom) * 0.5);
+      this.object.zoom = baseHalfH / Math.max(1e-5, this.engineCam.orthoHalfHeight);
+      this.object.updateProjectionMatrix();
+    }
+    this.object.updateMatrixWorld();
   }
 }

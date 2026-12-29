@@ -232,4 +232,49 @@ describe('OrbitControls Orthographic Zoom, Camera-Basis Pan, Multi-Touch & focus
       g.window = prevWindow;
     }
   });
+
+  it('supports zoomToCursor, keyboard navigation, enableDamping=false & spherical getters (v2.4.78)', () => {
+    const cam = new PerspectiveCamera({ position: [0, 0, 10], target: [0, 0, 0], fov: 45, aspect: 16 / 9 });
+    const el = Object.assign(createMockElement(), {
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+    });
+    const controls = new OrbitControls(cam, el as unknown as HTMLElement, {
+      enableDamping: false,
+      zoomToCursor: true,
+      keyPanSpeed: 20,
+    });
+
+    expect(controls.getDistance()).toBeCloseTo(10, 4);
+    expect(controls.getPolarAngle()).toBeCloseTo(Math.PI * 0.5, 4);
+    expect(controls.getAzimuthalAngle()).toBeCloseTo(0, 4);
+
+    // Wheel zoom IN at upper-right cursor quadrant (700, 100) shifts target toward +X, +Y
+    el.dispatch('wheel', { deltaY: -400, clientX: 700, clientY: 100, preventDefault() {} });
+    controls.update(1 / 60);
+    expect(controls.getDistance()).toBeLessThan(7);
+    expect(controls.target[0]).toBeGreaterThan(0.5);
+    expect(controls.target[1]).toBeGreaterThan(0.5);
+
+    // Keyboard navigation pans target on ArrowLeft and zooms on '-'
+    const keyBus = createMockElement();
+    controls.listenToKeyEvents(keyBus as unknown as EventTarget);
+    const txBefore = controls.target[0];
+    const distBefore = controls.getDistance();
+    keyBus.dispatch('keydown', { code: 'ArrowLeft', key: 'ArrowLeft', preventDefault() {} });
+    controls.update(1 / 60);
+    expect(controls.target[0]).toBeLessThan(txBefore);
+
+    keyBus.dispatch('keydown', { code: 'Minus', key: '-', preventDefault() {} });
+    controls.update(1 / 60);
+    expect(controls.getDistance()).toBeGreaterThan(distBefore);
+
+    // stopListenToKeyEvents cleanly detaches keyboard handling
+    controls.stopListenToKeyEvents();
+    const distAfterStop = controls.getDistance();
+    keyBus.dispatch('keydown', { code: 'Minus', key: '-', preventDefault() {} });
+    controls.update(1 / 60);
+    expect(controls.getDistance()).toBeCloseTo(distAfterStop, 5);
+
+    controls.dispose();
+  });
 });

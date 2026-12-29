@@ -22,7 +22,15 @@ export interface OrbitControlsOptions {
   enableZoom?: boolean;
   /** Enable right-drag, shift-drag, and 2-finger pinch pan (default `true`). */
   enablePan?: boolean;
+  /** Enable smooth velocity damping (`false` snaps immediately on `update()`; default `true`). */
+  enableDamping?: boolean;
+  /** Keep the 3D target-plane point beneath the mouse cursor fixed while wheel-zooming (default `false`). */
+  zoomToCursor?: boolean;
+  /** Pixels of screen-basis pan per arrow key press when `listenToKeyEvents()` is active (default `18`). */
+  keyPanSpeed?: number;
   damping?: number;
+  /** Three.js-compatible alias for `damping`. */
+  dampingFactor?: number;
   rotateSpeed?: number;
   zoomSpeed?: number;
   panSpeed?: number;
@@ -118,6 +126,10 @@ export class OrbitControls {
   enableRotate: boolean;
   enableZoom: boolean;
   enablePan: boolean;
+  enableDamping: boolean;
+  zoomToCursor: boolean;
+  keyPanSpeed: number;
+  keys: { LEFT: string; UP: string; RIGHT: string; BOTTOM: string };
   damping: number;
   rotateSpeed: number;
   zoomSpeed: number;
@@ -156,6 +168,7 @@ export class OrbitControls {
   private lastPinchMidX = 0;
   private lastPinchMidY = 0;
   private activeFly: ActiveFlyTo | null = null;
+  private keyTarget: EventTarget | null = null;
   private disposed = false;
 
   constructor(
@@ -175,7 +188,16 @@ export class OrbitControls {
     this.enableRotate = options.enableRotate ?? true;
     this.enableZoom = options.enableZoom ?? true;
     this.enablePan = options.enablePan ?? true;
-    this.damping = options.damping ?? 0.12;
+    this.enableDamping = options.enableDamping ?? true;
+    this.zoomToCursor = options.zoomToCursor ?? false;
+    this.keyPanSpeed = options.keyPanSpeed ?? 18;
+    this.keys = {
+      LEFT: 'ArrowLeft',
+      UP: 'ArrowUp',
+      RIGHT: 'ArrowRight',
+      BOTTOM: 'ArrowDown',
+    };
+    this.damping = options.damping ?? options.dampingFactor ?? 0.12;
     this.rotateSpeed = options.rotateSpeed ?? 0.006;
     this.zoomSpeed = options.zoomSpeed ?? 0.0012;
     this.panSpeed = options.panSpeed ?? 0.002;
@@ -239,6 +261,45 @@ export class OrbitControls {
       return Math.max(lo, Math.min(hi, theta));
     }
     return theta;
+  }
+
+  /** Three.js-compatible alias for `damping`. */
+  get dampingFactor(): number {
+    return this.damping;
+  }
+
+  set dampingFactor(v: number) {
+    if (Number.isFinite(v)) this.damping = Math.max(0.001, Math.min(1, v));
+  }
+
+  /** Returns the current vertical polar angle from `+Y` in radians (`[0, PI]`). */
+  getPolarAngle(): number {
+    return this.phi;
+  }
+
+  /** Returns the current horizontal azimuth angle around `+Y` in radians. */
+  getAzimuthalAngle(): number {
+    return this.theta;
+  }
+
+  /** Returns the current spherical distance from the camera to `target`. */
+  getDistance(): number {
+    return this.radius;
+  }
+
+  /** Attaches keyboard pan (`Arrow*`) and zoom (`+`/`-`) controls to `target` (typically `window`). */
+  listenToKeyEvents(target: EventTarget): void {
+    this.stopListenToKeyEvents();
+    this.keyTarget = target;
+    target.addEventListener('keydown', this.onKeyDown as EventListener);
+  }
+
+  /** Detaches keyboard listeners registered by `listenToKeyEvents()`. */
+  stopListenToKeyEvents(): void {
+    if (this.keyTarget) {
+      this.keyTarget.removeEventListener('keydown', this.onKeyDown as EventListener);
+      this.keyTarget = null;
+    }
   }
 
   /** Captures the current orbit target, angles, distance, and ortho scale for later `reset()`. */
@@ -540,7 +601,7 @@ export class OrbitControls {
     }
     this.targetTheta = this.clampAzimuth(this.targetTheta);
     this.targetPhi = this.clampPolar(this.targetPhi);
-    const alpha = 1 - Math.pow(1 - this.damping, Math.min(dt * 60, 4));
+    const alpha = this.enableDamping ? 1 - Math.pow(1 - this.damping, Math.min(dt * 60, 4)) : 1;
     this.radius += (this.targetRadius - this.radius) * alpha;
     this.theta = this.clampAzimuth(this.theta + (this.targetTheta - this.theta) * alpha);
     this.phi = this.clampPolar(this.phi + (this.targetPhi - this.phi) * alpha);
@@ -551,9 +612,11 @@ export class OrbitControls {
     this.applyToCamera();
   }
 
-  private applyZoomFactor(factor: number): void {
+  private applyZoomFactor(factor: number, cursorClient?: { x: number; y: number }): void {
     if (!Number.isFinite(factor) || factor <= 0) return;
-    if (this.camera.projection === 'orthographic') {
+    const isOrtho = this.camera.projection === 'orthographic';
+    const prevScale = isOrtho ? this.targetOrthoHalfHeight : this.targetRadius;
+    if (isOrtho) {
       this.targetOrthoHalfHeight = Math.max(
         this.minOrthoHalfHeight,
         Math.min(this.maxOrthoHalfHeight, this.targetOrthoHalfHeight * factor),
@@ -563,6 +626,34 @@ export class OrbitControls {
         this.minDistance,
         Math.min(this.maxDistance, this.targetRadius * factor),
       );
+    }
+    const nextScale = isOrtho ? this.targetOrthoHalfHeight : this.targetRadius;
+    const actualRatio = prevScale > 1e-6 ? nextScale / prevScale : 1;
+
+    if (this.zoomToCursor && cursorClient && Math.abs(1 - actualRatio) > 1e-6) {
+      const rect =
+        typeof this.domElement.getBoundingClientRect === 'function'
+          ? this.domElement.getBoundingClientRect()
+          : null;
+      if (rect && rect.width > 0 && rect.height > 0) {
+        const ndcX = ((cursorClient.x - rect.left) / rect.width) * 2 - 1;
+        const ndcY = 1 - ((cursorClient.y - rect.top) / rect.height) * 2;
+        const aspect = rect.width / rect.height;
+        const halfH = isOrtho
+          ? prevScale
+          : prevScale * Math.tan((Math.max(5, Math.min(150, this.camera.fov || 45)) * Math.PI) / 360);
+        const halfW = halfH * aspect;
+        const sinT = Math.sin(this.theta);
+        const cosT = Math.cos(this.theta);
+        const sinP = Math.sin(this.phi);
+        const cosP = Math.cos(this.phi);
+        const shift = 1 - actualRatio;
+        const dxWorld = ndcX * halfW * shift;
+        const dyWorld = ndcY * halfH * shift;
+        this.targetGoal[0] += cosT * dxWorld - cosP * sinT * dyWorld;
+        this.targetGoal[1] += sinP * dyWorld;
+        this.targetGoal[2] += -sinT * dxWorld - cosP * cosT * dyWorld;
+      }
     }
   }
 
@@ -727,12 +818,56 @@ export class OrbitControls {
     e.preventDefault();
     this.cancelFlyTo();
     const factor = Math.exp(e.deltaY * this.zoomSpeed);
-    this.applyZoomFactor(factor);
+    const cursor =
+      this.zoomToCursor && Number.isFinite(e.clientX) && Number.isFinite(e.clientY)
+        ? { x: e.clientX, y: e.clientY }
+        : undefined;
+    this.applyZoomFactor(factor, cursor);
+  };
+
+  private readonly onKeyDown = (e: KeyboardEvent) => {
+    if (!this.enabled) return;
+    const code = e.code || e.key;
+    let handled = false;
+    if (this.enablePan) {
+      if (code === this.keys.LEFT) {
+        this.cancelFlyTo();
+        this.panByPixels(this.keyPanSpeed, 0);
+        handled = true;
+      } else if (code === this.keys.RIGHT) {
+        this.cancelFlyTo();
+        this.panByPixels(-this.keyPanSpeed, 0);
+        handled = true;
+      } else if (code === this.keys.UP) {
+        this.cancelFlyTo();
+        this.panByPixels(0, this.keyPanSpeed);
+        handled = true;
+      } else if (code === this.keys.BOTTOM) {
+        this.cancelFlyTo();
+        this.panByPixels(0, -this.keyPanSpeed);
+        handled = true;
+      }
+    }
+    if (!handled && this.enableZoom) {
+      if (code === 'Equal' || code === 'NumpadAdd' || e.key === '+') {
+        this.cancelFlyTo();
+        this.applyZoomFactor(0.85);
+        handled = true;
+      } else if (code === 'Minus' || code === 'NumpadSubtract' || e.key === '-') {
+        this.cancelFlyTo();
+        this.applyZoomFactor(1 / 0.85);
+        handled = true;
+      }
+    }
+    if (handled) {
+      e.preventDefault?.();
+    }
   };
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.stopListenToKeyEvents();
     this.activePointers.clear();
     this.domElement.removeEventListener('pointerdown', this.onPointerDown);
     if (typeof window !== 'undefined') {

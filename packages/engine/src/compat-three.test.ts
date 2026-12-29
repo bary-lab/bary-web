@@ -1101,4 +1101,54 @@ describe('bary/three — v2.4.0 Drop-In Three.js Compatibility Layer', () => {
     expect(merged.colors![g1.vertexCount * 4]).toBeCloseTo(1.0, 4);
     expect(merged.colors![g1.vertexCount * 4 + 1]).toBeCloseTo(1.0, 4);
   });
+
+  it('provides drop-in THREE.OrbitControls with Perspective & Orthographic cameras (v2.4.78)', () => {
+    const listeners = new Map<string, Array<(e: unknown) => void>>();
+    const mockEl = {
+      addEventListener(type: string, fn: (e: unknown) => void) {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      },
+      removeEventListener(type: string, fn: (e: unknown) => void) {
+        const list = listeners.get(type);
+        if (!list) return;
+        const i = list.indexOf(fn);
+        if (i >= 0) list.splice(i, 1);
+      },
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+    };
+    const emit = (type: string, ev: unknown) => {
+      for (const fn of listeners.get(type) ?? []) fn(ev);
+    };
+
+    const cam = new THREE.PerspectiveCamera(45, 800 / 600, 0.1, 100);
+    cam.position.set(0, 0, 10);
+    const controls = new THREE.OrbitControls(cam, mockEl as unknown as HTMLElement, {
+      enableDamping: false,
+      zoomToCursor: true,
+    });
+    expect(controls.getDistance()).toBeCloseTo(10, 4);
+    controls.setViewPreset('right', { durationSec: 0, radius: 10 });
+    expect(cam.position.x).toBeCloseTo(10, 3);
+    expect(cam.position.z).toBeCloseTo(0, 3);
+
+    controls.target.set(2, 1, -1);
+    controls.update(1 / 60);
+    expect(controls.target.x).toBeCloseTo(2, 4);
+    expect(cam.position.x).toBeCloseTo(12, 3);
+
+    // Orthographic camera wheel zoom updates THREE.OrthographicCamera.zoom cleanly
+    const ortho = new THREE.OrthographicCamera(-8, 8, 6, -6, 0.1, 100);
+    ortho.position.set(0, 0, 10);
+    const orthoCtrl = new THREE.OrbitControls(ortho, mockEl as unknown as HTMLElement, {
+      enableDamping: false,
+    });
+    emit('wheel', { deltaY: -400, clientX: 400, clientY: 300, preventDefault() {} });
+    orthoCtrl.update(1 / 60);
+    expect(ortho.zoom).toBeGreaterThan(1.3);
+
+    controls.dispose();
+    orthoCtrl.dispose();
+  });
 });

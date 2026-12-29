@@ -2,6 +2,16 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.78] - 2026-12-29
+
+### Added — `OrbitControls` CAD Zoom-to-Cursor, Keyboard Navigation, Inspection Getters & `bary/three` `OrbitControls` Adapter (`0 B` WASM Growth)
+- **`OrbitControls` Ergonomics & Three.js Parity (`packages/engine/src/controls/orbit.ts`, `orbit-controls.test.ts`)**:
+  - Added CAD-grade `zoomToCursor` wheel zooming (keeping the 3D point beneath the pointer locked in screen space in both perspective & orthographic modes with zero drift at distance limits).
+  - Added keyboard navigation (`listenToKeyEvents(target)` / `stopListenToKeyEvents()`, `keyPanSpeed`, arrow-key camera-basis panning and `+/-` zooming, auto-cleaned on `dispose()`).
+  - Added standard Three.js inspection getters (`getPolarAngle()`, `getAzimuthalAngle()`, `getDistance()`) plus `enableDamping` and `dampingFactor` properties.
+- **`bary/three` `OrbitControls` (`packages/engine/src/compat/three.ts`, `compat-three.test.ts`)**:
+  - Added drop-in `OrbitControls` in `bary/three` accepting `THREE.PerspectiveCamera` and `THREE.OrthographicCamera` directly (`target: Vector3`, `update()`, `saveState()`, `reset()`, `setViewPreset()`, `flyTo()`, `zoomToCursor`, `listenToKeyEvents()`, `dispose()`) (**0 B WASM growth**).
+
 ## [2.4.77] - 2026-12-29
 
 ### Added — `Geometries.capsule`/`cone`/`circle`/`ring`, `mergeGeometries()` & `bary/three` `CapsuleGeometry`/`CircleGeometry`/`RingGeometry`/`computeBoundingSphere()` (`0 B` WASM Growth)
