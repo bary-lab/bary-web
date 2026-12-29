@@ -2,6 +2,18 @@
 
 All notable changes to Bary will be documented in this file.
 
+## [2.4.75] - 2026-12-29
+
+### Added — Official 75th-Patch Release: Zero-Stride Subsurface Scattering in `<40 KB` Standalone HTML Viewer (`v2.4.71 → v2.4.75` Milestone, `0 B` WASM Growth)
+- **Standalone Interactive HTML Viewer Subsurface Scattering (`packages/engine/src/export/htmlExporter.ts`, `cross-repo-interop.test.ts`)**:
+  - Packed MFP-weighted Principled Subsurface Scattering (`subsurface`, `subsurfaceColor`, `subsurfaceRadius`) into the unused negative-`w` half of `@location(7) vol` with **0 extra vertex bytes** (preserving the 120 B vertex stride and `< 40 KB` offline zero-CDN HTML budget).
+  - Added `evalSss()` wrap-diffuse + view-dependent backlit translucency across directional and local lights plus back-hemisphere IBL scatter in the embedded WebGPU WGSL shader, achieving 1:1 parity with native `bary v2.5.75` HTML export (**0 B WASM growth**).
+- **Cumulative `v2.4.71 → v2.4.75` Official 75th-Patch Release Highlights**:
+  - **MCP `bary_inspect_scene`, `resources/list` + `resources/read` & Multi-Header `Content-Length` Framing Fix (`v2.4.71`)**: Compact scene manifest tool, `bary://server/info` & `bary://schema/ir-v1` resources, and LSP/MCP multi-header framing fix.
+  - **Real-Time WebGPU Subsurface Scattering (`v2.4.72`)**: MFP-weighted wrap-diffuse + backlit translucency across HDR PMREM & Direct-SDR WebGPU pipelines (`MaterialTable` `176 B`) and `BarySceneIR v1`.
+  - **glTF 2.0 `normalTexture.scale` & Subsurface `.glb` Import + Hierarchical `GLBInstance.setNodeVisible` + `bary/three` SSS Parity (`v2.4.73`)**: Zero-WASM `extractGlbMaterialExtras()`, recursive multi-primitive node visibility/material restoration, and `MeshStandardMaterial.normalScale` / `MeshPhysicalMaterial.subsurface`.
+  - **`verify-3d` & `autoFixSceneIR` Dangling Texture / Orphan Animation Repair & Physical HDRI Dome Awareness (`v2.4.74`)**: Catches & repairs `DANGLING_TEXTURE` and `DANGLING_ANIMATION_NODE`, and honors physical HDRI domes without false `DARK_SCENE` errors.
+
 ## [2.4.74] - 2026-12-29
 
 ### Fixed & Added — `verify-3d` / `autoFixSceneIR` Dangling Texture & Orphan Animation Repair + Physical HDRI Dome Lighting Awareness (`0 B` WASM Growth)

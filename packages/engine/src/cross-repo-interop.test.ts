@@ -461,6 +461,23 @@ describe('Cross-Repo bary-studio <-> bary (bary.scene.v1) Contract Parity', () =
     expect(rawGlass?.attenuationColor?.[1]).toBeCloseTo(0.88, 4);
     expect(rawGlass?.dispersion).toBeCloseTo(0.42, 4);
 
+    // v2.4.75: Verify standalone single-file HTML embeds zero-stride WebGPU subsurface scattering (< 40 KB, 0 CDN)
+    ir.materials.push({
+      id: 'mat_jade',
+      name: 'ImperialJade',
+      baseColor: [0.22, 0.72, 0.42, 1.0],
+      metallic: 0.0,
+      roughness: 0.24,
+      subsurface: 0.85,
+      subsurfaceColor: [0.25, 0.92, 0.48],
+      subsurfaceRadius: [0.35, 1.0, 0.4],
+    });
+    const htmlRes = await exportSceneToHTMLWithMetrics(ir);
+    expect(htmlRes.html).toContain('fn evalSss(');
+    expect(htmlRes.html).toContain('"subsurface":0.85');
+    expect(htmlRes.rawBytes).toBeLessThan(40_000);
+    expect(htmlRes.html).not.toMatch(/https?:\/\/(cdn|unpkg|jsdelivr)/i);
+
     world.dispose();
   });
 });
